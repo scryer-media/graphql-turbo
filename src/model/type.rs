@@ -2,9 +2,9 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 #[cfg(feature = "resolvers")]
-use crate::registry::is_visible;
+use crate::registry::{has_visible_type, is_visible};
 use crate::{
-    Context, Object,
+    Context, Error, ErrorCode, Object, Result,
     hash::HashSet,
     model::{__EnumValue, __Field, __InputValue, __TypeKind},
     registry,
@@ -36,32 +36,37 @@ impl<'a> __Type<'a> {
         }
     }
 
+    /// `None` if the schema has no such type.
     #[inline]
     pub fn new(
         registry: &'a registry::Registry,
         visible_types: &'a HashSet<&'a str>,
         type_name: &'a str,
-    ) -> __Type<'a> {
-        match registry::MetaTypeName::create(type_name) {
-            registry::MetaTypeName::NonNull(ty) => __Type {
-                registry,
-                visible_types,
-                detail: TypeDetail::NonNull(ty),
-            },
-            registry::MetaTypeName::List(ty) => __Type {
-                registry,
-                visible_types,
-                detail: TypeDetail::List(ty),
-            },
-            registry::MetaTypeName::Named(ty) => __Type {
-                registry,
-                visible_types,
-                detail: TypeDetail::Named(match registry.types.get(ty) {
-                    Some(t) => t,
-                    None => panic!("Type '{}' not found!", ty),
-                }),
-            },
-        }
+    ) -> Option<__Type<'a>> {
+        let detail = match registry::MetaTypeName::create(type_name) {
+            registry::MetaTypeName::NonNull(ty) => TypeDetail::NonNull(ty),
+            registry::MetaTypeName::List(ty) => TypeDetail::List(ty),
+            registry::MetaTypeName::Named(ty) => TypeDetail::Named(registry.types.get(ty)?),
+        };
+        Some(__Type {
+            registry,
+            visible_types,
+            detail,
+        })
+    }
+
+    /// The type of a field or an argument, which always has one.
+    pub fn of(
+        registry: &'a registry::Registry,
+        visible_types: &'a HashSet<&'a str>,
+        type_name: &'a str,
+    ) -> Result<__Type<'a>> {
+        Self::new(registry, visible_types, type_name).ok_or_else(|| {
+            Error::coded(
+                ErrorCode::InternalServerError,
+                "internal: the schema does not have the type",
+            )
+        })
     }
 }
 
@@ -104,14 +109,7 @@ impl<'a> __Type<'a> {
     #[inline]
     async fn description(&self) -> Option<&str> {
         match &self.detail {
-            TypeDetail::Named(ty) => match ty {
-                registry::MetaType::Scalar { description, .. }
-                | registry::MetaType::Object { description, .. }
-                | registry::MetaType::Interface { description, .. }
-                | registry::MetaType::Union { description, .. }
-                | registry::MetaType::Enum { description, .. }
-                | registry::MetaType::InputObject { description, .. } => description.as_deref(),
-            },
+            TypeDetail::Named(ty) => ty.description(),
             TypeDetail::NonNull(_) => None,
             TypeDetail::List(_) => None,
         }
@@ -119,13 +117,9 @@ impl<'a> __Type<'a> {
 
     #[graphql(name = "specifiedByURL")]
     async fn specified_by_url(&self) -> Option<&'a str> {
-        if let TypeDetail::Named(registry::MetaType::Scalar {
-            specified_by_url, ..
-        }) = &self.detail
-        {
-            specified_by_url.as_deref()
-        } else {
-            None
+        match &self.detail {
+            TypeDetail::Named(ty) => ty.specified_by_url(),
+            TypeDetail::NonNull(_) | TypeDetail::List(_) => None,
         }
     }
 
@@ -138,10 +132,11 @@ impl<'a> __Type<'a> {
             ty.fields().map(|fields| {
                 fields
                     .values()
-                    .filter(|field| is_visible(ctx, &field.visible))
+                    .filter(|field| is_visible(ctx, field.visible()))
+                    .filter(|field| has_visible_type(self.visible_types, field.ty()))
                     .filter(|field| {
-                        (include_deprecated || !field.deprecation.is_deprecated())
-                            && !field.name.starts_with("__")
+                        (include_deprecated || !field.deprecation().is_deprecated())
+                            && !field.name().starts_with("__")
                     })
                     .map(|field| __Field {
                         registry: self.registry,
@@ -157,17 +152,17 @@ impl<'a> __Type<'a> {
 
     async fn interfaces(&self) -> Option<Vec<__Type<'a>>> {
         if let TypeDetail::Named(
-            registry::MetaType::Object { name, .. } | registry::MetaType::Interface { name, .. },
+            ty @ (registry::MetaType::Object { .. } | registry::MetaType::Interface { .. }),
         ) = &self.detail
         {
             Some(
                 self.registry
                     .implements
-                    .get(name)
+                    .get(ty.name())
                     .into_iter()
                     .flatten()
                     .filter(|ty| self.visible_types.contains(ty.as_ref()))
-                    .map(|ty| __Type::new(self.registry, self.visible_types, ty))
+                    .filter_map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),
             )
         } else {
@@ -176,14 +171,14 @@ impl<'a> __Type<'a> {
     }
 
     async fn possible_types(&self) -> Option<Vec<__Type<'a>>> {
-        if let TypeDetail::Named(registry::MetaType::Interface { possible_types, .. })
-        | TypeDetail::Named(registry::MetaType::Union { possible_types, .. }) = &self.detail
+        if let TypeDetail::Named(ty) = &self.detail
+            && let Some(possible_types) = ty.possible_types()
         {
             Some(
                 possible_types
                     .iter()
                     .filter(|ty| self.visible_types.contains(ty.as_ref()))
-                    .map(|ty| __Type::new(self.registry, self.visible_types, ty))
+                    .filter_map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),
             )
         } else {
@@ -200,8 +195,8 @@ impl<'a> __Type<'a> {
             Some(
                 enum_values
                     .values()
-                    .filter(|value| is_visible(ctx, &value.visible))
-                    .filter(|value| include_deprecated || !value.deprecation.is_deprecated())
+                    .filter(|value| is_visible(ctx, value.visible()))
+                    .filter(|value| include_deprecated || !value.deprecation().is_deprecated())
                     .map(|value| __EnumValue { value })
                     .collect(),
             )
@@ -218,20 +213,13 @@ impl<'a> __Type<'a> {
         if let TypeDetail::Named(registry::MetaType::InputObject { input_fields, .. }) =
             &self.detail
         {
-            Some(
-                input_fields
-                    .values()
-                    .filter(|input_value| {
-                        include_deprecated || !input_value.deprecation.is_deprecated()
-                    })
-                    .filter(|input_value| is_visible(ctx, &input_value.visible))
-                    .map(|input_value| __InputValue {
-                        registry: self.registry,
-                        visible_types: self.visible_types,
-                        input_value,
-                    })
-                    .collect(),
-            )
+            Some(__InputValue::visible(
+                self.registry,
+                self.visible_types,
+                input_fields,
+                ctx,
+                include_deprecated,
+            ))
         } else {
             None
         }
@@ -240,9 +228,9 @@ impl<'a> __Type<'a> {
     #[inline]
     async fn of_type(&self) -> Option<__Type<'a>> {
         if let TypeDetail::List(ty) = &self.detail {
-            Some(__Type::new(self.registry, self.visible_types, ty))
+            __Type::new(self.registry, self.visible_types, ty)
         } else if let TypeDetail::NonNull(ty) = &self.detail {
-            Some(__Type::new(self.registry, self.visible_types, ty))
+            __Type::new(self.registry, self.visible_types, ty)
         } else {
             None
         }

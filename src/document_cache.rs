@@ -4,31 +4,46 @@
 use std::{
     ops::Deref,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
-use graphql_turbo_value::ConstValue;
+use graphql_turbo_value::{ConstValue, Value};
 
 use crate::{
-    ErrorCode, InputType, Name, Pos, Positioned, ServerError, Variables,
+    ErrorCode, Name, Pos, Positioned, ServerError, Variables,
     hash::{HashMap, HashSet, IndexMap},
     parser::types::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
         Selection, SelectionSet, VariableDefinition,
     },
-    validation::{DefinitionIndex, Definitions, Misfits, ValidationResult},
+    validation::{
+        DefinitionIndex, Definitions, LimitMode, Measured, Misfits, PerMode, ValidationResult,
+    },
 };
 
+#[cfg(feature = "incremental-delivery")]
+use crate::{
+    parser::__private::plan::LaterDirective,
+    resolver_utils::{InitialCount, count_of, initial_count},
+};
+
+mod conditions;
 mod kept;
+#[cfg(feature = "resolvers")]
+mod live;
 mod size;
 
+use conditions::ConditionIndex;
+
 pub(crate) use kept::DocumentCache;
+#[cfg(feature = "resolvers")]
+pub(crate) use live::LiveDocuments;
 #[cfg(feature = "persisted-queries")]
 pub(crate) use size::of_text as size_of_text;
-pub(crate) use size::request as size_of_request;
+pub(crate) use size::{RequestSize, request as size_of_request};
 
 /// How many ways to run one document are kept. A client picks between a few
 /// with the variables of its `@skip` and `@include`.
@@ -81,6 +96,12 @@ pub(crate) struct Passed {
     pub(crate) document: Arc<ExecutableDocument>,
     /// Which values of its variables have to be looked for.
     pub(crate) misfits: Misfits,
+    /// Which limits it passed.
+    pub(crate) mode: LimitMode,
+    /// How many items the parser counted in it.
+    pub(crate) items: usize,
+    /// How many steps the rules took to compare its fields.
+    pub(crate) compared: usize,
 }
 
 /// A document that passed validation, and its operations as they were run, with
@@ -89,18 +110,31 @@ pub(crate) struct KnownDocument {
     pub(crate) document: Arc<ExecutableDocument>,
     /// Which values of its variables have to be looked for.
     pub(crate) misfits: Misfits,
+    /// How many items the parser counted in it.
+    pub(crate) items: usize,
+    /// How many steps the rules took to compare its fields.
+    pub(crate) compared: usize,
+    /// Whether it passed the limits of a mode. It is checked as a new one with those that
+    /// it did not pass yet.
+    passed: PerMode<AtomicBool>,
     /// What each operation costs that was run, by where it is, unless a field works
-    /// that out from its arguments.
-    costs: Mutex<HashMap<Pos, ValidationResult>>,
-    /// Every `@skip` and `@include` in the document.
-    conditions: Vec<Directive>,
+    /// that out from its arguments. It is there for a mode only if the document passed its
+    /// limits, so nothing else has to say that it did.
+    costs: Mutex<HashMap<Pos, OperationCosts>>,
+    /// What the `@skip` and `@include` in the document depend on.
+    conditions: ConditionIndex,
     /// About how many bytes it takes without what is in `prepared`. Zero if
     /// nothing counts it.
     base_size: usize,
     account: Mutex<Account>,
     /// From the one used longest ago to the last one.
     prepared: Mutex<Vec<(PreparedKey, Arc<PreparedOperation>)>>,
+    /// Where it is among those of the subscriptions that run, once it was.
+    #[cfg(feature = "resolvers")]
+    live: OnceLock<live::Entry>,
 }
+
+type OperationCosts = PerMode<Option<(ValidationResult, Measured)>>;
 
 /// Where the size of a document is counted, while it is in a table.
 #[derive(Default)]
@@ -109,33 +143,49 @@ struct Account {
     counted: usize,
 }
 
-/// What decides how a document runs: the operation asked for, and which of the
-/// conditions hold: `None` is one that is null.
+/// What decides how a document runs: the operation asked for, and the values of the
+/// variables in its conditions.
 struct PreparedKey {
     /// Shared with the document, as a client may make it long.
     operation_name: Option<Name>,
-    skipped: Vec<Option<bool>>,
+    values: Vec<Given>,
+}
+
+/// What a request says about a variable that a condition asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Given {
+    Is(bool),
+    /// Which a variable with a default may be, but no condition.
+    Null,
+    /// Neither the request nor the operation has a value.
+    Absent,
 }
 
 impl KnownDocument {
     pub(crate) fn new(passed: Passed) -> Self {
-        let Passed { document, misfits } = passed;
-        let mut conditions = Vec::new();
-        for (_, operation) in document.operations.iter() {
-            collect_conditions(&operation.node.selection_set.node, &mut conditions);
-        }
-        for fragment in document.fragments.values() {
-            collect_conditions(&fragment.node.selection_set.node, &mut conditions);
-        }
-        Self {
-            misfits,
-            costs: Mutex::default(),
+        let Passed {
             document,
-            conditions,
+            misfits,
+            mode,
+            items,
+            compared,
+        } = passed;
+        let known = Self {
+            misfits,
+            items,
+            compared,
+            passed: PerMode::default(),
+            costs: Mutex::default(),
+            conditions: ConditionIndex::new(&document),
+            document,
             base_size: 0,
             account: Mutex::default(),
             prepared: Mutex::default(),
-        }
+            #[cfg(feature = "resolvers")]
+            live: OnceLock::new(),
+        };
+        known.set_passed(mode);
+        known
     }
 
     /// One that knows its size, with `beside` more bytes.
@@ -145,27 +195,60 @@ impl KnownDocument {
         let size = beside
             + size_of::<Self>()
             + size::document(&document.document)
-            + operations * size_of::<(Pos, ValidationResult)>();
+            + operations * size_of::<(Pos, OperationCosts)>();
         let known = Self::new(document);
         Self {
-            base_size: size + known.conditions.len() * (size_of::<Directive>() + MAX_PREPARED),
+            base_size: size + known.conditions.size(MAX_PREPARED),
             ..known
         }
+    }
+
+    /// Whether it passed with the limits of this mode.
+    pub(crate) fn has_passed(&self, mode: LimitMode) -> bool {
+        self.passed.of(mode).load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_passed(&self, mode: LimitMode) {
+        self.passed.of(mode).store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn costs(
         &self,
         operation: &Positioned<OperationDefinition>,
+        mode: LimitMode,
     ) -> Option<ValidationResult> {
-        lock(&self.costs).get(&operation.pos).copied()
+        let known = lock(&self.costs);
+        known.get(&operation.pos)?.of(mode).map(|(costs, _)| costs)
+    }
+
+    /// What else was found with these costs.
+    pub(crate) fn measured_costs(
+        &self,
+        operation: &Positioned<OperationDefinition>,
+        mode: LimitMode,
+    ) -> Option<Measured> {
+        let known = lock(&self.costs);
+        let costs = known.get(&operation.pos)?.of(mode);
+        costs.map(|(_, measured)| measured)
+    }
+
+    /// With the steps of the rules, which are those of all operations together.
+    pub(crate) fn with_compared(&self, measured: Measured) -> Measured {
+        Measured {
+            comparisons: measured.comparisons.saturating_add(self.compared),
+            ..measured
+        }
     }
 
     pub(crate) fn set_costs(
         &self,
         operation: &Positioned<OperationDefinition>,
+        mode: LimitMode,
         costs: ValidationResult,
+        measured: Measured,
     ) {
-        lock(&self.costs).insert(operation.pos, costs);
+        let mut known = lock(&self.costs);
+        *known.entry(operation.pos).or_default().of_mut(mode) = Some((costs, measured));
     }
 
     /// Counts it in a table that it is in from now on.
@@ -186,6 +269,11 @@ impl KnownDocument {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn prepared_count(&self) -> usize {
+        lock(&self.prepared).len()
+    }
+
     /// The operation to run, made the first time.
     pub(crate) fn prepare(
         self: Arc<Self>,
@@ -204,36 +292,63 @@ impl KnownDocument {
         operation_name: Option<&str>,
         variables: &Variables,
     ) -> Result<Arc<PreparedOperation>, ServerError> {
-        let definitions = selected_operation(&self.document, operation_name)
-            .map_or(&[][..], |operation| &operation.node.variable_definitions);
-        let skipped: Vec<_> = if self.conditions.is_empty() {
-            Vec::new()
+        let selected = Selected::new(&self.document, operation_name)
+            .ok_or_else(|| no_operation(operation_name))?;
+        // What the others skip is not looked at.
+        let values = if self.conditions.is_empty() {
+            None
         } else {
-            let values = Conditions::new(variables, definitions);
-            let conditions = self.conditions.iter();
-            conditions.map(|it| values.is_skipped(it)).collect()
+            let definitions = &selected.operation.node.variable_definitions;
+            let conditions = Conditions::new(variables, definitions);
+            let value = |name: &Name| conditions.variable(name);
+            self.conditions.values(selected.at, value)
         };
+        // Without conditions nothing is taken out, and all of it stays shared.
+        let variables = values.is_some().then_some(variables);
+        let values = values.unwrap_or_default();
         let mut prepared = lock(&self.prepared);
         if let Some(at) = prepared.iter().position(|(key, _)| {
-            key.operation_name.as_deref() == operation_name && key.skipped == skipped
+            key.operation_name.as_deref() == operation_name && key.values == values
         }) {
             let last = prepared.len() - 1;
             prepared[at..].rotate_left(1);
             return Ok(prepared[last].1.clone());
         }
-        let document = ExecutableDocument::clone(&self.document);
-        // Without conditions nothing is taken out, and all of it stays shared.
-        let variables = (!self.conditions.is_empty()).then_some(variables);
-        let operation = Arc::new(PreparedOperation::new(document, operation_name, variables)?);
+        let operation = Arc::new(PreparedOperation::of(
+            selected.name.cloned(),
+            selected.operation.clone(),
+            self.document.fragments.clone(),
+            variables,
+            #[cfg(feature = "incremental-delivery")]
+            true,
+        )?);
         if prepared.len() == MAX_PREPARED {
             prepared.remove(0);
         }
         let key = PreparedKey {
             operation_name: operation_name.and(operation.name.clone()),
-            skipped,
+            values,
         };
+        if prepared.is_empty() {
+            // Most documents have one.
+            prepared.reserve_exact(1);
+        }
         prepared.push((key, operation.clone()));
         Ok(operation)
+    }
+
+    /// A document that only the subscriptions that run have, and no table, keeps nothing for
+    /// a next one. So an operation goes with the last of them that has it.
+    #[cfg(feature = "resolvers")]
+    fn let_go_of(&self, done: &Arc<PreparedOperation>) {
+        if self.live.get().is_none() {
+            return;
+        }
+        let mut prepared = lock(&self.prepared);
+        if lock(&self.account).table.is_none() {
+            // The list has it, and the request that is done.
+            prepared.retain(|(_, it)| !Arc::ptr_eq(it, done) || Arc::strong_count(it) > 2);
+        }
     }
 
     /// Lets go of what was used longest ago while all of it is too large, and
@@ -267,8 +382,7 @@ impl KnownDocument {
 
 /// The operation of one request. The plans are made while it runs, so what is
 /// too large to keep is let go of when the request is done with it.
-#[doc(hidden)]
-pub struct Prepared {
+pub(crate) struct Prepared {
     operation: Arc<PreparedOperation>,
     known: Option<Arc<KnownDocument>>,
 }
@@ -279,6 +393,30 @@ impl Prepared {
         Self {
             operation: Arc::new(operation),
             known: None,
+        }
+    }
+
+    /// The operation, if other requests may have it as well.
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn shared(&self) -> Option<Weak<PreparedOperation>> {
+        self.known.as_ref()?;
+        Some(Arc::downgrade(&self.operation))
+    }
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl Prepared {
+    /// The same operation with all of it in one response.
+    pub(crate) fn in_one(self) -> Self {
+        let Some(later) = &self.operation.later else {
+            return self;
+        };
+        let operation = later
+            .in_one
+            .get_or_init(|| Arc::new(self.operation.without_later()));
+        Self {
+            operation: operation.clone(),
+            known: self.known.clone(),
         }
     }
 }
@@ -294,14 +432,15 @@ impl Deref for Prepared {
 impl Drop for Prepared {
     fn drop(&mut self) {
         if let Some(known) = &self.known {
+            #[cfg(feature = "resolvers")]
+            known.let_go_of(&self.operation);
             known.trim();
         }
     }
 }
 
 /// An operation ready to run: what its variables skip is gone.
-#[doc(hidden)]
-pub struct PreparedOperation {
+pub(crate) struct PreparedOperation {
     /// Its name in the document, also when the request did not say it.
     pub name: Option<Name>,
     pub operation: Positioned<OperationDefinition>,
@@ -310,6 +449,22 @@ pub struct PreparedOperation {
     variables: DefinitionIndex,
     /// About how many bytes it takes beside the document it came from.
     size: AtomicUsize,
+    /// Boxed, as few operations have something that comes later.
+    #[cfg(feature = "incremental-delivery")]
+    later: Option<Box<HasLater>>,
+}
+
+/// What there is to know of an operation of which some comes later.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Default)]
+struct HasLater {
+    /// The same operation with all of it in one response. It is made when a request asks for
+    /// it.
+    in_one: OnceLock<Arc<PreparedOperation>>,
+    /// The variables that say how many items of a list come first.
+    counts: Vec<Positioned<Name>>,
+    /// Where the query says something else than how many.
+    no_count: Option<Pos>,
 }
 
 impl PreparedOperation {
@@ -318,39 +473,44 @@ impl PreparedOperation {
         document: ExecutableDocument,
         operation_name: Option<&str>,
         variables: Option<&Variables>,
+        #[cfg(feature = "incremental-delivery")] may_have_later: bool,
     ) -> Result<Self, ServerError> {
-        let (name, mut operation) = if let Some(name) = operation_name {
-            match document.operations {
-                DocumentOperations::Single(_) => None,
-                DocumentOperations::Multiple(mut operations) => operations
-                    .swap_remove_entry(name)
-                    .map(|(name, operation)| (Some(name), operation)),
-            }
-            .ok_or_else(|| {
-                ServerError::coded(
-                    ErrorCode::OperationResolutionFailure,
-                    format!(r#"Unknown operation named "{}""#, crate::echo(&name)),
-                    None,
-                )
-            })?
-        } else {
-            match document.operations {
-                DocumentOperations::Single(operation) => (None, operation),
-                DocumentOperations::Multiple(map) if map.len() == 1 => {
-                    let (name, operation) = map.into_iter().next().unwrap();
-                    (Some(name), operation)
-                }
-                DocumentOperations::Multiple(_) => {
-                    return Err(ServerError::coded(
-                        ErrorCode::OperationResolutionFailure,
-                        "Operation name required in request.",
-                        None,
-                    ));
-                }
+        let ExecutableDocument {
+            operations,
+            fragments,
+        } = document;
+        let selected = match (operations, operation_name) {
+            (DocumentOperations::Single(operation), None) => Some((None, operation)),
+            (DocumentOperations::Single(_), Some(_)) => None,
+            (DocumentOperations::Multiple(mut operations), Some(name)) => operations
+                .swap_remove_entry(name)
+                .map(|(name, operation)| (Some(name), operation)),
+            (DocumentOperations::Multiple(operations), None) => {
+                let mut operations = operations.into_iter();
+                let first = operations.next().filter(|_| operations.len() == 0);
+                first.map(|(name, operation)| (Some(name), operation))
             }
         };
+        let (name, operation) = selected.ok_or_else(|| no_operation(operation_name))?;
+        Self::of(
+            name,
+            operation,
+            fragments,
+            variables,
+            #[cfg(feature = "incremental-delivery")]
+            may_have_later,
+        )
+    }
 
-        let mut fragments = document.fragments;
+    /// The same for an operation that was found already.
+    fn of(
+        name: Option<Name>,
+        mut operation: Positioned<OperationDefinition>,
+        mut fragments: IndexMap<Name, Positioned<FragmentDefinition>>,
+        variables: Option<&Variables>,
+        // If not, nothing in it comes later, and it is not looked for.
+        #[cfg(feature = "incremental-delivery")] may_have_later: bool,
+    ) -> Result<Self, ServerError> {
         // The maps are not shared with the document.
         let mut size = size_of::<Self>() + size::map(&fragments);
         // Most have nothing to skip, and all of it stays shared then.
@@ -385,7 +545,18 @@ impl PreparedOperation {
         }
         let variables = DefinitionIndex::new(&operation.node.variable_definitions);
         size += variables.size();
+        #[cfg(feature = "incremental-delivery")]
+        let later = may_have_later
+            .then(|| HasLater::of(&operation.node.selection_set.node, &fragments))
+            .flatten()
+            .map(Box::new);
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(later) = &later {
+            size += size_of::<HasLater>() + size_of_val(&*later.counts);
+        }
         Ok(Self {
+            #[cfg(feature = "incremental-delivery")]
+            later,
             name,
             operation,
             fragments,
@@ -405,8 +576,87 @@ impl PreparedOperation {
         self.size.fetch_add(bytes, Ordering::Relaxed);
     }
 
+    /// Does not keep it for other requests, as it was not to be prepared to its end.
+    pub(crate) fn let_go(&self) {
+        self.grew(MAX_PREPARED_SIZE + 1);
+    }
+
     fn size(&self) -> usize {
-        self.size.load(Ordering::Relaxed)
+        let size = self.size.load(Ordering::Relaxed);
+        #[cfg(feature = "incremental-delivery")]
+        let size = match self.later.as_ref().and_then(|later| later.in_one.get()) {
+            Some(in_one) => size + in_one.size(),
+            None => size,
+        };
+        size
+    }
+
+    /// Whether something in it comes later than the first response.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) const fn has_later(&self) -> bool {
+        self.later.is_some()
+    }
+
+    /// Checks how many items of its lists come first, once for each request: whether it then
+    /// gets them so or not, and whether there are such lists or not.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn check_counts(&self, variables: &Variables) -> Result<(), ServerError> {
+        let Some(later) = &self.later else {
+            return Ok(());
+        };
+        let mut counts = later.counts.iter();
+        let wrong = counts.find(|name| self.count_of(variables, &name.node).is_none());
+        match later.no_count.or(wrong.map(|name| name.pos)) {
+            None => Ok(()),
+            Some(pos) => Err(ServerError::coded(
+                ErrorCode::BadUserInput,
+                "`initialCount` of `@stream` must be a number that is not negative.",
+                Some(pos),
+            )),
+        }
+    }
+
+    /// How many items a variable says. `None` if its value is something else.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn count_of(&self, variables: &Variables, name: &Name) -> Option<usize> {
+        let value = variables.get(name).or_else(|| {
+            let default = &self.variable(name)?.node.default_value;
+            default.as_ref().map(|it| &it.node)
+        });
+        match value {
+            // Then the argument has its default.
+            None => Some(0),
+            Some(ConstValue::Number(number)) => count_of(number),
+            Some(_) => None,
+        }
+    }
+
+    /// The same without the directives that leave something for later.
+    #[cfg(feature = "incremental-delivery")]
+    fn without_later(&self) -> Self {
+        let mut size = size_of::<Self>() + size::map(&self.fragments);
+        let mut operation = self.operation.clone();
+        let selection_set = &mut operation.node.selection_set.node;
+        if let Some(all) = without_later(selection_set, &mut size) {
+            *selection_set = all;
+        }
+        let mut fragments = self.fragments.clone();
+        for fragment in fragments.values_mut() {
+            let selection_set = &mut fragment.node.selection_set.node;
+            if let Some(all) = without_later(selection_set, &mut size) {
+                *selection_set = all;
+            }
+        }
+        let variables = DefinitionIndex::new(&operation.node.variable_definitions);
+        size += variables.size();
+        Self {
+            name: self.name.clone(),
+            operation,
+            fragments,
+            variables,
+            size: AtomicUsize::new(size),
+            later: None,
+        }
     }
 }
 
@@ -416,7 +666,109 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The directives that decide whether a selection is there at all.
 fn is_condition(directive: &Directive) -> bool {
+    // Once it is decided they have no condition any more.
+    #[cfg(feature = "incremental-delivery")]
+    if is_later(directive) {
+        return directive.get_argument("if").is_some();
+    }
     matches!(&*directive.name.node, "skip" | "include")
+}
+
+/// The directives that leave what they are on for later.
+#[cfg(feature = "incremental-delivery")]
+fn is_later(directive: &Directive) -> bool {
+    LaterDirective::named(&directive.name.node).is_some()
+}
+
+/// What there is of a selection set if nothing in it comes later, `None` if that is this
+/// one. What spreads a fragment is another one, as the fragment may have something. `size`
+/// grows by the size of the lists that are copied.
+#[cfg(feature = "incremental-delivery")]
+fn without_later(selection_set: &SelectionSet, size: &mut usize) -> Option<SelectionSet> {
+    let mut is_same = true;
+    let items = selection_set.items.iter().map(|selection| {
+        let mut selection = selection.clone();
+        let inside = match &mut selection.node {
+            Selection::Field(field) => Some(&mut field.node.selection_set.node),
+            Selection::InlineFragment(fragment) => Some(&mut fragment.node.selection_set.node),
+            Selection::FragmentSpread(_) => {
+                is_same = false;
+                None
+            }
+        };
+        if let Some(inside) = inside
+            && let Some(all) = without_later(inside, size)
+        {
+            *inside = all;
+            is_same = false;
+        }
+        if selection
+            .node
+            .directives()
+            .iter()
+            .any(|it| is_later(&it.node))
+        {
+            let directives = selection.node.directives_mut().to_mut();
+            directives.retain(|directive| !is_later(&directive.node));
+            is_same = false;
+        }
+        selection
+    });
+    let items: Vec<_> = items.collect();
+    if is_same {
+        return None;
+    }
+    *size += size_of_val(items.as_slice());
+    Some(SelectionSet {
+        items: items.into(),
+        plans: Default::default(),
+    })
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl HasLater {
+    /// Goes through all that an operation leads to. That is not a fragment that only others
+    /// spread. `None` if nothing is deferred or streamed.
+    fn of(
+        operation: &SelectionSet,
+        fragments: &IndexMap<Name, Positioned<FragmentDefinition>>,
+    ) -> Option<Self> {
+        let mut later: Option<Self> = None;
+        let mut seen = HashSet::default();
+        let mut next = vec![operation];
+        while let Some(selection_set) = next.pop() {
+            for selection in &selection_set.items {
+                for directive in selection.node.directives() {
+                    if let Some(kind) = LaterDirective::named(&directive.node.name.node) {
+                        let later = later.get_or_insert_with(Self::default);
+                        if kind == LaterDirective::Stream {
+                            later.add(directive);
+                        }
+                    }
+                }
+                next.extend(match &selection.node {
+                    Selection::Field(field) => Some(&field.node.selection_set.node),
+                    Selection::InlineFragment(fragment) => Some(&fragment.node.selection_set.node),
+                    Selection::FragmentSpread(spread) => {
+                        let name = &spread.node.fragment_name.node;
+                        let fragment = fragments.get(name).filter(|_| seen.insert(name));
+                        fragment.map(|fragment| &fragment.node.selection_set.node)
+                    }
+                });
+            }
+        }
+        later
+    }
+
+    fn add(&mut self, stream: &Positioned<Directive>) {
+        match initial_count(&stream.node) {
+            Some(InitialCount::Literal(_)) => {}
+            Some(InitialCount::Variable(name)) => {
+                self.counts.push(Positioned::new(name.clone(), stream.pos));
+            }
+            None => self.no_count = self.no_count.or(Some(stream.pos)),
+        }
+    }
 }
 
 /// Whether something in it can be skipped.
@@ -435,26 +787,13 @@ fn has_condition(selection_set: &SelectionSet) -> bool {
     })
 }
 
-fn collect_conditions(selection_set: &SelectionSet, conditions: &mut Vec<Directive>) {
-    for selection in &selection_set.items {
-        conditions.extend(
-            selection
-                .node
-                .directives()
-                .iter()
-                .filter(|directive| is_condition(&directive.node))
-                .map(|directive| directive.node.clone()),
-        );
-        match &selection.node {
-            Selection::Field(field) => {
-                collect_conditions(&field.node.selection_set.node, conditions);
-            }
-            Selection::FragmentSpread(_) => {}
-            Selection::InlineFragment(inline_fragment) => {
-                collect_conditions(&inline_fragment.node.selection_set.node, conditions);
-            }
-        }
-    }
+#[cold]
+fn no_operation(name: Option<&str>) -> ServerError {
+    let message = match name {
+        Some(name) => format!(r#"Unknown operation named "{}""#, crate::echo(&name)),
+        None => "Operation name required in request.".to_owned(),
+    };
+    ServerError::coded(ErrorCode::OperationResolutionFailure, message, None)
 }
 
 /// The operation a request asks for. None if there is no such operation, or more
@@ -464,14 +803,37 @@ pub(crate) fn selected_operation<'a>(
     document: &'a ExecutableDocument,
     operation_name: Option<&str>,
 ) -> Option<&'a Positioned<OperationDefinition>> {
-    match (&document.operations, operation_name) {
-        (DocumentOperations::Single(operation), None) => Some(operation),
-        (DocumentOperations::Single(_), Some(_)) => None,
-        (DocumentOperations::Multiple(operations), Some(name)) => operations.get(name),
-        (DocumentOperations::Multiple(operations), None) => {
-            let mut operations = operations.values();
-            operations.next().filter(|_| operations.next().is_none())
-        }
+    Selected::new(document, operation_name).map(|selected| selected.operation)
+}
+
+struct Selected<'a> {
+    /// Which of the operations it is.
+    at: usize,
+    name: Option<&'a Name>,
+    operation: &'a Positioned<OperationDefinition>,
+}
+
+impl<'a> Selected<'a> {
+    #[inline]
+    fn new(document: &'a ExecutableDocument, operation_name: Option<&str>) -> Option<Self> {
+        let (at, name, operation) = match (&document.operations, operation_name) {
+            (DocumentOperations::Single(operation), None) => (0, None, operation),
+            (DocumentOperations::Single(_), Some(_)) => return None,
+            (DocumentOperations::Multiple(operations), Some(name)) => {
+                let (at, name, operation) = operations.get_full(name)?;
+                (at, Some(name), operation)
+            }
+            (DocumentOperations::Multiple(operations), None) => {
+                let mut operations = operations.iter();
+                let (name, operation) = operations.next().filter(|_| operations.len() == 0)?;
+                (0, Some(name), operation)
+            }
+        };
+        Some(Self {
+            at,
+            name,
+            operation,
+        })
     }
 }
 
@@ -501,25 +863,70 @@ impl<'a> Conditions<'a> {
         let Some(condition) = directive.get_argument("if") else {
             return Some(false);
         };
-        let value = condition
-            .node
-            .clone()
-            .into_const_with(|name| {
-                self.variables
-                    .get(&name)
-                    .cloned()
-                    .or_else(|| self.default(&name))
-                    .ok_or(())
-            })
-            .ok();
-        if value == Some(ConstValue::Null) {
-            return None;
-        }
-        let value: bool = InputType::parse(value).unwrap_or_default();
+        let value = match &condition.node {
+            Value::Boolean(value) => *value,
+            Value::Null => return None,
+            Value::Variable(name) => match self.variable(name) {
+                Given::Is(value) => value,
+                Given::Null => return None,
+                Given::Absent => false,
+            },
+            // The validation has an error for any other.
+            _ => false,
+        };
         Some(include != value)
     }
 
-    fn default(&self, name: &Name) -> Option<ConstValue> {
+    /// Takes out the directives that leave something for later but have a condition that is
+    /// false, and the condition of the others. Fails with one whose condition is null.
+    #[cfg(feature = "incremental-delivery")]
+    fn decide_later<'d>(
+        &self,
+        directives: &'d mut Vec<Positioned<Directive>>,
+    ) -> Result<(), &'d Positioned<Directive>> {
+        let mut at = 0;
+        while let Some(directive) = directives.get(at) {
+            let condition = directive.node.get_argument("if");
+            let Some(condition) = condition.filter(|_| is_later(&directive.node)) else {
+                at += 1;
+                continue;
+            };
+            let applies = match &condition.node {
+                Value::Boolean(value) => Given::Is(*value),
+                Value::Null => Given::Null,
+                Value::Variable(name) => self.variable(name),
+                // The validation has an error for any other.
+                _ => Given::Is(false),
+            };
+            match applies {
+                Given::Is(false) => {
+                    directives.remove(at);
+                }
+                // Without a value the argument has its default.
+                Given::Is(true) | Given::Absent => {
+                    if let Some(directive) = directives.get_mut(at) {
+                        let arguments = directive.node.arguments.to_mut();
+                        arguments.retain(|(name, _)| name.node != "if");
+                    }
+                    at += 1;
+                }
+                Given::Null => return directives.get(at).map_or(Ok(()), Err),
+            }
+        }
+        Ok(())
+    }
+
+    /// The value of a variable. It is only looked at, as it is whatever the client sent.
+    fn variable(&self, name: &Name) -> Given {
+        match self.variables.get(name) {
+            Some(ConstValue::Boolean(value)) => Given::Is(*value),
+            Some(ConstValue::Null) => Given::Null,
+            Some(_) => Given::Is(false),
+            None => self.default(name).map_or(Given::Absent, Given::Is),
+        }
+    }
+
+    fn default(&self, name: &Name) -> Option<bool> {
         match self
             .definitions
             .get(name)?
@@ -528,7 +935,7 @@ impl<'a> Conditions<'a> {
             .as_ref()?
             .node
         {
-            ConstValue::Boolean(value) => Some(ConstValue::Boolean(value)),
+            ConstValue::Boolean(value) => Some(value),
             _ => None,
         }
     }
@@ -566,6 +973,10 @@ impl<'a> Conditions<'a> {
             if !is_skipped {
                 let mut selection = selection.clone();
                 let directives = selection.node.directives_mut().to_mut();
+                #[cfg(feature = "incremental-delivery")]
+                if let Err(directive) = self.decide_later(directives) {
+                    is_null.get_or_insert_with(|| null_condition(directive));
+                }
                 directives.retain(|directive| !is_condition(&directive.node));
                 left.push(selection);
             }
@@ -625,3 +1036,6 @@ fn null_condition(directive: &Positioned<Directive>) -> ServerError {
         Some(directive.pos),
     )
 }
+
+#[cfg(all(test, feature = "resolvers"))]
+mod tests;

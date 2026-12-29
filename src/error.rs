@@ -22,7 +22,8 @@ use serde_core::{
 #[cfg(feature = "resolvers")]
 use crate::members::read_members;
 use crate::{
-    DeserializerError, ErrorCode, InputType, Pos, UploadError, Value, members::transparent, parser,
+    DeserializerError, ErrorCode, InputType, Pos, UploadError, Value, members::transparent,
+    misfit::Misfit, parser,
 };
 
 #[cfg(feature = "resolvers")]
@@ -91,10 +92,36 @@ impl IntoIterator for ErrorExtensionValues {
 #[derive(Clone, Default)]
 struct Detail {
     source: Option<Arc<dyn Any + Send + Sync>>,
-    locations: Vec<Pos>,
-    path: Vec<PathSegment>,
-    extensions: ErrorExtensionValues,
-    shown: Shown,
+    locations: Locations,
+    path: Box<[PathSegment]>,
+    extensions: Option<Box<ErrorExtensionValues>>,
+    shown: Option<Box<Range<usize>>>,
+}
+
+// A response may have 100,000 errors.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Detail>() == 64);
+
+/// Where an error is. Nearly every one is at one place, which takes no memory of its own.
+#[derive(Clone)]
+enum Locations {
+    One(Pos),
+    Any(Box<[Pos]>),
+}
+
+impl Default for Locations {
+    fn default() -> Self {
+        Self::Any(Box::default())
+    }
+}
+
+impl Locations {
+    fn as_slice(&self) -> &[Pos] {
+        match self {
+            Self::One(pos) => std::slice::from_ref(pos),
+            Self::Any(all) => all,
+        }
+    }
 }
 
 /// The bytes of a message that show a value of the request, if it does. For a
@@ -130,15 +157,27 @@ pub(crate) fn hide_value(
 struct Details(Option<Box<Detail>>);
 
 impl Details {
-    fn get(&self) -> &Detail {
-        static NONE: Detail = Detail {
-            source: None,
-            locations: Vec::new(),
-            path: Vec::new(),
-            extensions: ErrorExtensionValues(BTreeMap::new()),
-            shown: None,
-        };
-        self.0.as_deref().unwrap_or(&NONE)
+    fn get(&self) -> Option<&Detail> {
+        self.0.as_deref()
+    }
+
+    fn extensions(&self) -> &ErrorExtensionValues {
+        static NONE: ErrorExtensionValues = ErrorExtensionValues(BTreeMap::new());
+        let extensions = self.get().and_then(|detail| detail.extensions.as_deref());
+        extensions.unwrap_or(&NONE)
+    }
+
+    fn extensions_mut(&mut self) -> &mut ErrorExtensionValues {
+        self.get_mut().extensions.get_or_insert_default()
+    }
+
+    /// Sets all of them, in place of those it has.
+    fn set_extensions(&mut self, extensions: ErrorExtensionValues) {
+        if !extensions.is_empty() {
+            self.get_mut().extensions = Some(Box::new(extensions));
+        } else if let Some(detail) = &mut self.0 {
+            detail.extensions = None;
+        }
     }
 
     fn get_mut(&mut self) -> &mut Detail {
@@ -146,7 +185,7 @@ impl Details {
     }
 
     fn source<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.get().source.as_ref()?.downcast_ref()
+        self.get()?.source.as_ref()?.downcast_ref()
     }
 }
 
@@ -322,12 +361,15 @@ impl ServerError {
 
     /// Create a new server error with the message, and without a code.
     pub fn new(message: impl Into<String>, pos: Option<Pos>) -> Self {
+        let mut details = Details::default();
+        if let Some(pos) = pos {
+            details.get_mut().locations = Locations::One(pos);
+        }
         Self {
             message: message.into(),
             code: None,
-            details: Details::default(),
+            details,
         }
-        .with_locations(pos.map_or_else(Vec::new, |pos| vec![pos]))
     }
 
     /// Create a new server error with a code and the message.
@@ -360,25 +402,39 @@ impl ServerError {
     /// Where the error occurred in the document.
     #[must_use]
     pub fn locations(&self) -> &[Pos] {
-        &self.details.get().locations
+        let detail = self.details.get();
+        detail.map_or(&[], |detail| detail.locations.as_slice())
     }
 
     /// The path to the field that the error is about, if a resolver caused it or
     /// what it returned.
     #[must_use]
     pub fn path(&self) -> &[PathSegment] {
-        &self.details.get().path
+        self.details.get().map_or(&[], |detail| &detail.path)
+    }
+
+    /// The [`path`](Self::path) as text, with a dot between two segments, or none if the
+    /// error is about no field.
+    #[must_use]
+    pub fn path_text(&self) -> Option<String> {
+        let (first, rest) = self.path().split_first()?;
+        let mut text = first.to_string();
+        for segment in rest {
+            text.push('.');
+            text.push_str(&segment.to_string());
+        }
+        Some(text)
     }
 
     /// The extensions of the error, without the [`code`](Self::code).
     #[must_use]
     pub fn extensions(&self) -> &ErrorExtensionValues {
-        &self.details.get().extensions
+        self.details.extensions()
     }
 
     /// The extensions of the error, to change them.
     pub fn extensions_mut(&mut self) -> &mut ErrorExtensionValues {
-        &mut self.details.get_mut().extensions
+        self.details.extensions_mut()
     }
 
     /// Sets the code.
@@ -398,9 +454,7 @@ impl ServerError {
     /// Sets all of the extensions, in place of those it has.
     #[must_use]
     pub fn with_extensions(mut self, extensions: ErrorExtensionValues) -> Self {
-        if !extensions.is_empty() || !self.extensions().is_empty() {
-            self.details.get_mut().extensions = extensions;
-        }
+        self.details.set_extensions(extensions);
         self
     }
 
@@ -408,7 +462,10 @@ impl ServerError {
     #[must_use]
     pub fn with_locations(mut self, locations: Vec<Pos>) -> Self {
         if !locations.is_empty() || !self.locations().is_empty() {
-            self.details.get_mut().locations = locations;
+            self.details.get_mut().locations = match *locations {
+                [pos] => Locations::One(pos),
+                _ => Locations::Any(locations.into()),
+            };
         }
         self
     }
@@ -417,7 +474,7 @@ impl ServerError {
     #[must_use]
     pub fn with_path(mut self, path: Vec<PathSegment>) -> Self {
         if !path.is_empty() || !self.path().is_empty() {
-            self.details.get_mut().path = path;
+            self.details.get_mut().path = path.into();
         }
         self
     }
@@ -432,18 +489,32 @@ impl ServerError {
     /// Takes the value of an argument that is secret out of the error about it.
     #[doc(hidden)]
     pub fn hide_value(&mut self) {
-        let detail = self.details.get_mut();
-        hide_value(&mut self.message, &mut detail.shown, &mut detail.extensions);
+        let Some(detail) = &mut self.details.0 else {
+            return;
+        };
+        let mut shown = detail.shown.take().map(|shown| *shown);
+        let extensions = detail.extensions.as_deref_mut();
+        let none = &mut ErrorExtensionValues::default();
+        hide_value(&mut self.message, &mut shown, extensions.unwrap_or(none));
     }
 
-    /// Sets the `limit` that something is past, and the `actual` value where it
-    /// is known.
-    pub(crate) fn with_limit(self, limit: usize, actual: Option<usize>) -> Self {
-        let err = self.with_extension("limit", limit);
-        match actual {
-            Some(actual) => err.with_extension("actual", actual),
-            None => err,
+    /// The error for something that is past a `limit`, with the `actual` value if all of it
+    /// was counted. What stops at the limit does not know it.
+    #[cold]
+    pub(crate) fn past_limit(
+        code: ErrorCode,
+        message: impl Into<String>,
+        pos: Option<Pos>,
+        limit: Option<usize>,
+        actual: Option<usize>,
+    ) -> Self {
+        let mut err = Self::coded(code, message, pos);
+        for (name, number) in [("limit", limit), ("actual", actual)] {
+            if let Some(number) = number {
+                err = err.with_extension(name, number);
+            }
         }
+        err
     }
 
     /// Get the source of the error.
@@ -497,8 +568,13 @@ impl From<ServerError> for Vec<ServerError> {
 
 impl From<parser::Error> for ServerError {
     fn from(e: parser::Error) -> Self {
-        Self::coded(ErrorCode::ParseFailed, e.to_string(), None)
-            .with_locations(e.positions().collect())
+        let code = match e {
+            parser::Error::TooManyItems { .. } => ErrorCode::TooManyDocumentItems,
+            parser::Error::TooManyNestedSelections { .. } => ErrorCode::TooManyNestedSelections,
+            parser::Error::RecursionLimitExceeded { .. } => ErrorCode::RecursionLimitExceeded,
+            _ => ErrorCode::ParseFailed,
+        };
+        Self::coded(code, e.to_string(), None).with_locations(e.positions().collect())
     }
 }
 
@@ -506,12 +582,21 @@ impl From<parser::Error> for ServerError {
 ///
 /// This is like [`QueryPathSegment`](enum.QueryPathSegment.html), but owned and
 /// used as a part of errors instead of during execution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PathSegment {
     /// A field in an object.
     Field(String),
     /// An index in a list.
     Index(usize),
+}
+
+impl Display for PathSegment {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(name) => f.write_str(name),
+            Self::Index(index) => Display::fmt(index, f),
+        }
+    }
 }
 
 impl Serialize for PathSegment {
@@ -572,6 +657,25 @@ pub struct InputValueError<T> {
     phantom: PhantomData<T>,
 }
 
+/// What an [`InputValueError`] is about.
+#[derive(Debug, Clone, Copy)]
+enum Refused {
+    /// Something is wrong with the value.
+    Value(ErrorCode),
+    /// The request read too many of them, and the last one is no more to blame than the
+    /// others.
+    TooManyValues,
+}
+
+impl Refused {
+    const fn code(self) -> ErrorCode {
+        match self {
+            Self::Value(code) => code,
+            Self::TooManyValues => ErrorCode::TooManyInputValues,
+        }
+    }
+}
+
 /// What an [`InputValueError`] holds. Behind one pointer, because results with
 /// such an error are passed along in code that is compiled for every type.
 #[derive(Debug)]
@@ -580,7 +684,7 @@ pub struct InputErrorParts {
     /// Where in the message it says why. From there to the end, unless it says
     /// no more than which type was expected.
     reason: Option<usize>,
-    code: ErrorCode,
+    refused: Refused,
     extensions: ErrorExtensionValues,
     shown: Shown,
     /// The way to the wrong part of the value, which begins with the last step.
@@ -592,16 +696,33 @@ impl InputErrorParts {
         Box::new(Self {
             message,
             reason,
-            code: ErrorCode::BadUserInput,
+            refused: Refused::Value(ErrorCode::BadUserInput),
             extensions: ErrorExtensionValues::default(),
             shown: None,
             path: Vec::new(),
         })
     }
 
+    /// The error of a request that reads more values than the `limit`.
+    pub(crate) fn too_many_values(message: String, limit: usize) -> Box<Self> {
+        let mut parts = Self::new(message, None);
+        parts.refused = Refused::TooManyValues;
+        parts.set_extension("limit", limit.into());
+        parts
+    }
+
     /// Adds the step before those that are in the path.
     pub(crate) fn push_step(&mut self, step: PathSegment) {
-        self.path.push(step);
+        if self.is_about_value() {
+            self.path.push(step);
+        }
+    }
+
+    fn is_about_value(&self) -> bool {
+        match self.refused {
+            Refused::Value(_) => true,
+            Refused::TooManyValues => false,
+        }
     }
 
     pub(crate) fn hide_value(&mut self) {
@@ -617,8 +738,11 @@ impl InputErrorParts {
     }
 
     #[cfg(feature = "regex")]
-    pub(crate) fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<Self> {
-        custom(&type_name, msg)
+    pub(crate) fn custom(
+        type_name: &dyn Fn() -> Cow<'static, str>,
+        msg: &dyn Display,
+    ) -> Box<Self> {
+        custom(type_name, msg)
     }
 
     /// Like [`custom`](Self::custom), for a message with `value` in the middle.
@@ -630,6 +754,20 @@ impl InputErrorParts {
     ) -> Box<Self> {
         let mut parts = custom(type_name, before);
         parts.show(value, after);
+        parts
+    }
+
+    /// That it is a value of the right kind, and not one of the type.
+    #[cold]
+    pub(crate) fn misfit(
+        type_name: &dyn Fn() -> Cow<'static, str>,
+        misfit: &Misfit<'_>,
+    ) -> Box<Self> {
+        let mut parts = custom(type_name, &"");
+        let start = parts.message.len();
+        let (text, shown) = misfit.text();
+        parts.message.push_str(&text);
+        parts.shown = shown.map(|shown| start + shown.start..start + shown.end);
         parts
     }
 
@@ -655,13 +793,9 @@ impl InputErrorParts {
         let _ = write!(self.message, "{after}");
     }
 
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn message(&self) -> &str {
-        &self.message
-    }
-
+    /// Says what is wrong with the value.
     pub(crate) fn set_code(&mut self, code: ErrorCode) {
-        self.code = code;
+        self.refused = Refused::Value(code);
     }
 
     pub(crate) fn set_extension(&mut self, name: &str, value: Value) {
@@ -678,6 +812,69 @@ impl InputErrorParts {
             Some(Reason { text, shown })
         });
         (reason, self.extensions)
+    }
+
+    /// The error of an item, as that of the `list`. A value that stands for a list of one
+    /// has no `index`.
+    #[cold]
+    pub(crate) fn in_list(
+        self: Box<Self>,
+        index: Option<usize>,
+        item: Cow<'static, str>,
+        list: Cow<'static, str>,
+    ) -> Box<Self> {
+        let mut parts = self.propagated(item, list);
+        if let Some(index) = index {
+            parts.push_step(PathSegment::Index(index));
+        }
+        parts
+    }
+
+    /// The error of a field of the type `from`, as that of the input object. One that has all
+    /// fields of the object has no `name`.
+    #[cold]
+    pub(crate) fn in_object(
+        mut self: Box<Self>,
+        name: Option<&str>,
+        from: Cow<'static, str>,
+        object: Cow<'static, str>,
+    ) -> Box<Self> {
+        if let Some(name) = name {
+            self.push_step(PathSegment::Field(name.to_owned()));
+        }
+        self.propagated(from, object)
+    }
+
+    /// The error of a scalar that is not known where it is refused. If it only says why, this
+    /// adds of which type.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn of_type(mut self: Box<Self>, type_name: &str) -> Box<Self> {
+        if self.reason == Some(0) {
+            let start = failed(type_name);
+            let by = start.len();
+            self.reason = Some(by);
+            self.shown = self
+                .shown
+                .map(|shown| shown.start.saturating_add(by)..shown.end.saturating_add(by));
+            self.message.insert_str(0, &start);
+        }
+        self
+    }
+
+    /// The error of one of its types without that type, which [`of_type`](Self::of_type)
+    /// adds as the schema has it.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn without_type(mut self: Box<Self>, type_name: &str) -> Box<Self> {
+        let start = failed(type_name);
+        if self.reason == Some(start.len()) && self.message.starts_with(&start) {
+            let by = start.len();
+            self.reason = Some(0);
+            self.shown = self
+                .shown
+                .map(|shown| shown.start.saturating_sub(by)..shown.end.saturating_sub(by));
+            self.message.drain(..by);
+        }
+        self
     }
 
     pub(crate) fn propagated(
@@ -697,7 +894,7 @@ fn propagated(
     from: Cow<'static, str>,
     to: Cow<'static, str>,
 ) -> Box<InputErrorParts> {
-    if from != to {
+    if from != to && parts.is_about_value() {
         parts.message = format!(r#"{} (occurred while parsing "{}")"#, parts.message, to);
     }
     parts
@@ -811,9 +1008,13 @@ fn expected_type(type_name: &str, actual: Value) -> Box<InputErrorParts> {
     parts
 }
 
+fn failed(type_name: &str) -> String {
+    format!(r#"Failed to parse "{type_name}": "#)
+}
+
 #[inline(never)]
 fn custom(type_name: &dyn Fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputErrorParts> {
-    let mut message = format!(r#"Failed to parse "{}": "#, type_name());
+    let mut message = failed(&type_name());
     let reason = message.len();
     // A `Display` that fails leaves the message short.
     let _ = write!(message, "{msg}");
@@ -824,7 +1025,7 @@ fn custom(type_name: &dyn Fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<I
 pub(crate) fn input_server_error(parts: InputErrorParts, pos: Pos) -> ServerError {
     let InputErrorParts {
         message,
-        code,
+        refused,
         mut extensions,
         shown,
         path,
@@ -837,9 +1038,10 @@ pub(crate) fn input_server_error(parts: InputErrorParts, pos: Pos) -> ServerErro
         });
         extensions.set("path", Value::List(steps.collect()));
     }
-    let mut err = ServerError::coded(code, message, Some(pos)).with_extensions(extensions);
-    if shown.is_some() {
-        err.details.get_mut().shown = shown;
+    let mut err =
+        ServerError::coded(refused.code(), message, Some(pos)).with_extensions(extensions);
+    if let Some(shown) = shown {
+        err.details.get_mut().shown = Some(Box::new(shown));
     }
     err
 }
@@ -951,12 +1153,12 @@ impl Error {
     /// The extensions of the error, without the [`code`](Self::code).
     #[must_use]
     pub fn extensions(&self) -> &ErrorExtensionValues {
-        &self.details.get().extensions
+        self.details.extensions()
     }
 
     /// The extensions of the error, to change them.
     pub fn extensions_mut(&mut self) -> &mut ErrorExtensionValues {
-        &mut self.details.get_mut().extensions
+        self.details.extensions_mut()
     }
 
     /// Sets the code.
@@ -976,9 +1178,7 @@ impl Error {
     /// Sets all of the extensions, in place of those it has.
     #[must_use]
     pub fn with_extensions(mut self, extensions: ErrorExtensionValues) -> Self {
-        if !extensions.is_empty() || !self.extensions().is_empty() {
-            self.details.get_mut().extensions = extensions;
-        }
+        self.details.set_extensions(extensions);
         self
     }
 
@@ -1089,5 +1289,37 @@ where
             Err(err) => Err(err.extend()),
             Ok(value) => Ok(value),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_has_no_more_memory_than_its_places() {
+        let pos = |line| Pos { line, column: 1 };
+        for (locations, is_one) in [(0, false), (1, true), (2, false), (5, false)] {
+            let mut places = Vec::with_capacity(8);
+            places.extend((0..locations).map(pos));
+            let mut path = Vec::with_capacity(8);
+            path.extend((0..3).map(PathSegment::Index));
+            let error = ServerError::new("message", Some(pos(9)))
+                .with_locations(places.clone())
+                .with_path(path.clone());
+            assert_eq!(error.locations(), places);
+            assert_eq!(error.path(), path);
+            let detail = error.details.get().unwrap();
+            assert_eq!(matches!(detail.locations, Locations::One(_)), is_one);
+            // Setting none takes away what there was, and no memory.
+            let error = error
+                .with_extension("a", 1)
+                .with_extensions([("b", 2)].into_iter().collect());
+            assert_eq!(error.extensions().iter().count(), 1);
+            let error = error.with_extensions(ErrorExtensionValues::default());
+            assert!(error.details.get().unwrap().extensions.is_none());
+        }
+        assert_eq!(ServerError::new("", Some(pos(9))).locations(), [pos(9)]);
+        assert!(ServerError::new("", None).details.0.is_none());
     }
 }

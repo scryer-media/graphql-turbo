@@ -61,6 +61,8 @@ assert_eq!(
 
 `Object`, `InputObject`, `Enum`, `Interface`, `Union`, `Scalar` and `Subscription` are builders, and `register` adds each to the schema. The names of the operation types go to `Schema::build`. `finish` checks the whole, and returns a `SchemaError` that says what is wrong.
 
+Every type that you register is in the schema, also one that nothing leads to: the SDL and introspection have it. A [schema of Rust types](define_schema.md) finds its types itself, so it has only those that its roots lead to, those with a federation key, and those you register by hand.
+
 `TypeRef` names a type, with or without `null` and lists:
 
 | | |
@@ -86,6 +88,58 @@ A resolver returns a `FieldValue`:
 
 `ctx.args` has the arguments, with the defaults filled in. `ResolverContext` also is a [`Context`](context.md), so `ctx.data` and `ctx.look_ahead` are there.
 
+## Guards
+
+A [guard](field_guard.md) goes to `guard` of a `Field` or a `SubscriptionField`. That of an `Object` or a `Subscription` is for each of its fields, and is asked before the guard of the field itself. Both have to agree. `skip_object_guard` of a `Field` or a `SubscriptionField` leaves out the guard of its type. On the query object the guard is for the entity resolver as well.
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Context, Request, Result, Value, dynamic::*, value};
+
+struct Admin;
+
+fn admins_only(ctx: &Context<'_>) -> Result<()> {
+    match ctx.data_opt::<Admin>() {
+        Some(_) => Ok(()),
+        None => Err("Admins only.".into()),
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let query = Object::new("Query")
+    .guard(admins_only)
+    .field(Field::new("users", TypeRef::named(TypeRef::INT), |_| {
+        FieldFuture::from_value(Some(Value::from(3)))
+    }));
+let schema = Schema::build("Query", None, None)
+    .register(query)
+    .finish()
+    .unwrap();
+
+let response = schema.execute("{ users }").await;
+assert_eq!(response.errors[0].message, "Admins only.");
+
+let response = schema.execute(Request::new("{ users }").data(Admin)).await;
+assert_eq!(response.data, value!({ "users": 3 }));
+# }
+```
+
+## Validators
+
+`InputValue::validator` and `InputObject::validator` [check a value](input_value_validators.md) before the resolver runs. They take the functions of `graphql_turbo::validators`, or one of your own. `InputValue::item_validator` is for each item of a list, as `list` in the attribute is:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{dynamic::*, validators::{max_items, maximum}};
+
+let ids = InputValue::new("ids", TypeRef::named_nn_list_nn(TypeRef::INT))
+    .validator(|ids: &Vec<i32>| max_items(ids, 10))
+    .item_validator(|id: &i32| maximum(id, 100));
+```
+
 ## What is the same
 
 [Extensions](extensions.md), [limits](limits.md), [persisted queries](persisted_queries.md), [uploads](query_and_mutation.md#file-uploads) and the integrations take a dynamic schema like any other. `Schema::execute` takes a request, and `Request::root_value` gives the fields of the operation type a parent.
+
+The builders have setters for [Apollo Federation](apollo_federation.md) with the names of the attributes, such as `key`, `shareable` and `requires_scopes`. `DirectiveDefinition::composable` keeps a directive in the supergraph.

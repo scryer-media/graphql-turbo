@@ -636,20 +636,14 @@ fn time_agrees() {
         let back = DateTime::try_from(theirs).unwrap_or_else(|err| panic!("{text}: {err}"));
         assert_eq!(back, value);
         assert_eq!(back.offset_seconds(), value.offset_seconds());
-        // The scalar is written in UTC, where the year may be another one.
-        if (FIRST..=LAST).contains(&value.unix_seconds()) {
-            let written = ScalarType::to_value(&theirs);
-            assert_eq!(<DateTime as ScalarType>::parse(written).ok(), Some(value));
-        } else {
-            assert!(ScalarType::try_to_value(&theirs, None).is_err());
-        }
+        assert_eq!(ScalarType::to_value(&theirs), Value::from(text));
     }
 }
 
 #[cfg(feature = "jiff")]
 #[test]
 fn jiff_agrees() {
-    use jiff::{SignedDuration, Timestamp, Zoned};
+    use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
     let mut numbers = Numbers(9);
     for _ in 0..4000 {
@@ -667,7 +661,7 @@ fn jiff_agrees() {
             let written = ScalarType::to_value(&theirs);
             assert_eq!(<DateTime as ScalarType>::parse(written).ok(), Some(value));
         }
-        let zoned = Zoned::try_from(value).unwrap();
+        let zoned = ZonedDateTime::try_from(value).unwrap();
         assert_eq!(zoned.offset().seconds(), value.offset_seconds());
 
         let (seconds, nanos) = (numbers.next() >> (1 + numbers.below(63)), numbers.nanos());

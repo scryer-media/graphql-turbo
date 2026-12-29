@@ -5,9 +5,12 @@ use std::borrow::Cow;
 
 use crate::{
     Context, Name, OutputType, Positioned, SelectionField,
-    context::{is_about, selected_on},
-    hash::{HashSet, IndexMap},
-    parser::types::{Field, FragmentDefinition, Selection},
+    context::{SeenFragments, is_about, selected_on},
+    hash::IndexMap,
+    parser::{
+        types::{Field, FragmentDefinition, Selection},
+        with_stack,
+    },
 };
 
 /// A selection performed by a query.
@@ -48,9 +51,12 @@ impl<'a> Lookahead<'a> {
     #[must_use]
     pub fn field(&self, name: &str) -> Self {
         let mut fields = Vec::new();
+        let mut walk = Walk::default();
         for field in &self.fields {
-            self.filter(&mut fields, &field.selection_set.node.items, name)
+            let items = &field.selection_set.node.items;
+            self.filter(&mut fields, &mut walk, items, name);
         }
+        walk.count(self.context);
 
         Self {
             fragments: self.fragments,
@@ -180,20 +186,22 @@ impl<'a> Lookahead<'a> {
     #[must_use]
     pub fn type_conditions(&self) -> Vec<&'a str> {
         let mut types = IndexMap::default();
-        let mut seen = HashSet::default();
+        let mut walk = Walk::default();
         for field in &self.fields {
-            self.conditions(&mut types, &mut seen, &field.selection_set.node.items);
+            self.conditions(&mut types, &mut walk, &field.selection_set.node.items);
         }
+        walk.count(self.context);
         types.into_keys().collect()
     }
 
-    /// Goes into each fragment once, as spreads can lead to one in very many ways.
+    /// Goes into each fragment once, as [`Self::filter`] does.
     fn conditions(
         &self,
         types: &mut IndexMap<&'a str, ()>,
-        seen: &mut HashSet<*const FragmentDefinition>,
+        walk: &mut Walk,
         items: &'a [Positioned<Selection>],
     ) {
+        walk.selections += items.len();
         for item in items {
             let (condition, selection_set) = match &item.node {
                 Selection::Field(_) => continue,
@@ -202,12 +210,9 @@ impl<'a> Lookahead<'a> {
                     &fragment.node.selection_set,
                 ),
                 Selection::FragmentSpread(spread) => {
-                    match self.fragments.get(&spread.node.fragment_name.node) {
-                        Some(fragment) if seen.insert(std::ptr::from_ref(&fragment.node)) => (
-                            Some(&fragment.node.type_condition),
-                            &fragment.node.selection_set,
-                        ),
-                        _ => continue,
+                    match walk.fragments.first(self.fragments, spread) {
+                        Some(fragment) => (Some(&fragment.type_condition), &fragment.selection_set),
+                        None => continue,
                     }
                 }
             };
@@ -217,7 +222,7 @@ impl<'a> Lookahead<'a> {
             if let Some(condition) = condition {
                 types.insert(condition.node.on.node.as_str(), ());
             }
-            self.conditions(types, seen, &selection_set.node.items);
+            with_stack!(self.conditions(types, walk, &selection_set.node.items));
         }
     }
 
@@ -231,7 +236,8 @@ impl<'a> Lookahead<'a> {
     /// `Lookahead`.
     ///
     /// There will be multiple fields in situations where the same field is
-    /// queried twice. After [`for_type`](Self::for_type) their
+    /// queried twice. One in a fragment is there once, however many spreads lead to it.
+    /// After [`for_type`](Self::for_type) their
     /// [`selection_set`](SelectionField::selection_set) is for that type too.
     pub fn selection_fields(&self) -> Vec<SelectionField<'a>> {
         self.fields
@@ -245,7 +251,14 @@ impl<'a> Lookahead<'a> {
             .collect()
     }
 
-    fn filter(&self, fields: &mut Vec<&'a Field>, items: &'a [Positioned<Selection>], name: &str) {
+    fn filter(
+        &self,
+        fields: &mut Vec<&'a Field>,
+        walk: &mut Walk,
+        items: &'a [Positioned<Selection>],
+        name: &str,
+    ) {
+        walk.selections += items.len();
         for item in items {
             let (condition, selection_set) = match &item.node {
                 Selection::Field(field) => {
@@ -259,18 +272,30 @@ impl<'a> Lookahead<'a> {
                     &fragment.node.selection_set,
                 ),
                 Selection::FragmentSpread(spread) => {
-                    match self.fragments.get(&spread.node.fragment_name.node) {
-                        Some(fragment) => (
-                            Some(&fragment.node.type_condition),
-                            &fragment.node.selection_set,
-                        ),
+                    match walk.fragments.first(self.fragments, spread) {
+                        Some(fragment) => (Some(&fragment.type_condition), &fragment.selection_set),
                         None => continue,
                     }
                 }
             };
             let selected = selected_on(self.context, self.on, condition, selection_set);
-            self.filter(fields, selected, name);
+            with_stack!(self.filter(fields, walk, selected, name));
         }
+    }
+}
+
+/// One walk over the selections of a field.
+#[derive(Default)]
+struct Walk {
+    fragments: SeenFragments,
+    /// How many selections it came by.
+    selections: usize,
+}
+
+impl Walk {
+    fn count(self, context: &Context<'_>) {
+        let counters = context.query_env.counters();
+        counters.add_looked_at(self.selections, context.limits());
     }
 }
 

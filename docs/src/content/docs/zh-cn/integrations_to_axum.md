@@ -19,9 +19,30 @@ let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema));
 ```
 
+## 监听器
+
+为服务端接受的连接开启 `TCP_NODELAY`。`axum::serve` 默认不开启它：
+
+```rust,no_run
+# extern crate axum;
+# extern crate tokio;
+use axum::{Router, serve::ListenerExt};
+
+# #[tokio::main]
+# async fn main() -> std::io::Result<()> {
+# let app = Router::new();
+let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?.tap_io(|connection| {
+    let _ = connection.set_nodelay(true);
+});
+axum::serve(listener, app).await
+# }
+```
+
+如果不开启，系统可能会留住一次小的写入，直到客户端确认了前一次写入，这在 Linux 上大约需要 40 毫秒。受影响的是分多次发送的响应：[分部分的响应](http_requests.md#分部分的响应)、订阅，或通过 HTTP/2 发送的很大的正文，它可能要等待很多次。actix-web 会自己开启它。
+
 ## HTTP 请求中的数据
 
-`GraphQL::request_data` 和 `GraphQLSubscription::request_data` 接受一个函数。它能看到正文之前的内容，例如请求头、URI 和某个层设置的扩展，并把数据放进请求或连接。Resolver 用 `Context::data` 取得它。`on_connection_init` 返回的内容会加到连接的数据中，并代替相同类型的数据。后者需要特性 `ws`：
+`GraphQL::request_data` 和 `GraphQLSubscription::request_data` 接受一个函数。它能看到正文之前的内容，例如请求头、URI 和某个层设置的扩展，并把数据放进请求或连接。Resolver 用 `Context::data` 取得它。`WebSocketOptions::on_connection_init` 返回的内容会加到连接的数据中，并代替相同类型的数据。后者需要特性 `ws`：
 
 ```rust
 # extern crate graphql_turbo_axum;
@@ -36,7 +57,7 @@ let app: Router = Router::new()
 #     }
 # }
 # let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
-use graphql_turbo::{Data, Value};
+use graphql_turbo::{Data, Value, http::WebSocketOptions};
 use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 use axum::{Router, http::{header::AUTHORIZATION, request::Parts}};
 
@@ -61,7 +82,7 @@ async fn on_connection_init(payload: Value) -> Result<Data> {
 
 let subscriptions = GraphQLSubscription::new(schema.clone())
     .request_data(token)
-    .on_connection_init(on_connection_init);
+    .options(WebSocketOptions::default().on_connection_init(on_connection_init));
 let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema).request_data(token))
     .route_service("/ws", subscriptions);
@@ -71,7 +92,28 @@ let app: Router = Router::new()
 
 ## 服务和处理函数
 
-`GraphQL` 和 `GraphQLSubscription` 是服务。你自己的处理函数可以用提取器 `GraphQLRequest`、`GraphQLBatchRequest` 和 `GraphQLProtocol` 做同样的事，还可以做更多。[快速开始](quickstart.md)中有一个例子。如果服务已经够用，请优先使用服务：axum 会针对处理函数的类型重新编译它，而且是在你的服务端的 crate 中。
+`GraphQL` 和 `GraphQLSubscription` 是服务。你自己的处理函数可以用提取器 `GraphQLRequest` 和 `GraphQLBatchRequest` 做同样的事，还可以做更多。[快速开始](quickstart.md)中有一个例子。如果服务已经够用，请优先使用服务：axum 会针对处理函数的类型重新编译它，而且是在你的服务端的 crate 中。
+
+如果处理函数只是有自己的数据要交给 WebSocket，例如它等待得到的会话，可以由它启动 `GraphQLSubscription` 的连接，检查和选项与服务相同：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use axum::{extract::State, http::request::Parts, response::Response};
+# use graphql_turbo::Data;
+# use graphql_turbo_axum::GraphQLSubscription;
+# struct Session;
+# async fn session(_: &Parts) -> Result<Session, Response> { Ok(Session) }
+async fn subscribe(
+    State(subscriptions): State<GraphQLSubscription>,
+    parts: Parts,
+) -> Result<Response, Response> {
+    let mut data = Data::default();
+    data.insert(session(&parts).await?);
+    Ok(subscriptions.start_with_data(parts, data).await)
+}
+```
 
 ## 选项
 
@@ -142,7 +184,7 @@ axum 的 `DefaultBodyLimit` 不适用于这个处理函数或它的提取器。�
 
 ```toml
 [dependencies]
-graphql-turbo-axum = { version = "1.0.0", features = ["ws"] }
+graphql-turbo-axum = { version = "2.0.0", features = ["ws"] }
 ```
 
 ```rust
@@ -160,6 +202,6 @@ let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
 
-协议、限制以及改变它们的方法见 [WebSocket](websockets.md)。
+协议、限制以及改变它们的 `WebSocketOptions` 见 [WebSocket](websockets.md)。默认只有同一主机的网页可以建立连接，见[其他网站的页面](websockets.md#其他网站的页面)。
 
-`GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0`，每个事件就作为响应的一个部分发送。
+`GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` 而不是 JSON 类型，每个事件就作为响应的一个部分发送，结果在 `payload` 中：`{"payload":{"data":{"value":1}}}`。查询的响应只有一个这样的部分。这种响应的计时器见[分部分的响应](http_requests.md#分部分的响应)。

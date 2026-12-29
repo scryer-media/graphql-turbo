@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::borrow::Cow;
+use std::{any::TypeId, borrow::Cow};
 
 use super::Supplied;
 use crate::{
     InputType, InputValueResult, Name, Value,
     error::InputErrorParts,
+    misfit::Misfit,
     registry::{EnumDesc, EnumValueDef, EnumValues, TypeKind, TypeRef, TypeTable},
     resolver_utils::layout::whole_name,
 };
@@ -39,8 +40,8 @@ pub trait EnumType: Sized + Eq + Send + Copy + 'static {
 #[doc(hidden)]
 pub struct EnumTable<T: 'static> {
     rust_typename: &'static str,
-    /// The name in the schema, with a `!` at the end.
-    pub(super) qualified: &'static str,
+    /// The name in the schema, in that of a list: `[Name!]!`.
+    pub(super) listed: &'static str,
     description: &'static str,
     names: &'static [&'static str],
     pub(super) values: &'static [T],
@@ -55,14 +56,14 @@ impl<T> EnumTable<T> {
     /// There may be fewer `texts`, the descriptions of the values, than there are values.
     #[must_use]
     pub const fn new(
-        [rust_typename, qualified, description]: [&'static str; 3],
+        [rust_typename, listed, description]: [&'static str; 3],
         names: &'static [&'static str],
         values: &'static [T],
         texts: &'static [&'static str],
     ) -> Self {
         Self {
             rust_typename,
-            qualified,
+            listed,
             description,
             names,
             values,
@@ -96,15 +97,15 @@ pub const fn enum_ref<T: EnumType>() -> TypeRef {
         const {
             let EnumTable {
                 rust_typename,
-                qualified,
+                listed,
                 description,
                 ..
             } = T::TABLE;
             &TypeTable::of(
                 rust_typename,
-                qualified,
+                listed,
                 description,
-                const { &TypeKind::Enum(T::TABLE.described, T::TABLE.more) },
+                const { &TypeKind::Enum(T::TABLE.described, T::TABLE.more, TypeId::of::<T>()) },
             )
         },
     )
@@ -125,7 +126,7 @@ pub const fn enum_ref<T: EnumType>() -> TypeRef {
 ///     const ONE: Self = Self(std::mem::MaybeUninit::uninit());
 /// }
 ///
-/// graphql_turbo::__enum! { [value] Byte "Byte!" "" ["ONE"] [ONE] [] }
+/// graphql_turbo::__enum! { [value] Byte "[Byte!]!" "" ["ONE"] [ONE] [] }
 /// # fn main() {}
 /// ```
 ///
@@ -137,7 +138,7 @@ pub const fn enum_ref<T: EnumType>() -> TypeRef {
 ///     One,
 /// }
 ///
-/// graphql_turbo::__enum! { [value] One "One!" "" ["ONE"] [One] [] .with(std::mem::zeroed()) }
+/// graphql_turbo::__enum! { [value] One "[One!]!" "" ["ONE"] [One] [] .with(std::mem::zeroed()) }
 /// # fn main() {}
 /// ```
 #[doc(hidden)]
@@ -149,8 +150,8 @@ macro_rules! __enum {
         [$($names:literal)*] [$($values:ident)*] [$($texts:literal)*] $($more:tt)*
     ) => {
         $(#[allow($allow)])?
-        impl $crate::resolver_utils::EnumType for $ty {
-            const TABLE: $crate::resolver_utils::EnumTable<Self> =
+        impl $crate::__private::EnumType for $ty {
+            const TABLE: $crate::__private::EnumTable<Self> =
                 $crate::__enum_table! {
                     [$($value)?] [$ty $name $description]
                     [$($names)*] [$(Self::$values),*] [$($texts)*]
@@ -168,7 +169,7 @@ macro_rules! __enum_table {
         [] [$ty:ident $name:literal $description:literal]
         [$($names:literal)*] $values:tt [$($texts:literal)*]
     ) => {
-        $crate::resolver_utils::EnumTable::new(
+        $crate::__private::EnumTable::new(
             [$crate::__rust_name!($ty), $name, $description],
             &[$($names),*],
             &$values,
@@ -185,7 +186,7 @@ macro_rules! __enum_table {
         // SAFETY: as it can be cast, all bytes of a value have been written if it has
         // but one. What comes from outside is not in here, but for literals.
         unsafe {
-            $crate::resolver_utils::EnumTable::whole(
+            $crate::__private::EnumTable::whole(
                 [$crate::__rust_name!($ty), $name, $description],
                 &[$($names),*],
                 __gql_values,
@@ -204,31 +205,28 @@ macro_rules! __enum_type {
         impl $crate::InputType for $ty {
             type RawValueType = Self;
 
-            const TYPE_REF: $crate::registry::TypeRef = $crate::resolver_utils::enum_ref::<Self>();
-            const READS: $crate::resolver_utils::Reads<Self> =
-                $crate::resolver_utils::Reads::named();
+            const TYPE_REF: $crate::__private::TypeRef = $crate::__private::enum_ref::<Self>();
+            const READS: $crate::__private::Reads<Self> = $crate::__private::Reads::named();
         }
         impl $crate::OutputType for $ty {
-            const TYPE_REF: $crate::registry::TypeRef = $crate::resolver_utils::enum_ref::<Self>();
+            const TYPE_REF: $crate::__private::TypeRef = $crate::__private::enum_ref::<Self>();
         }
-        impl $crate::resolver_utils::Output for $ty {}
+        impl $crate::__private::Output for $ty {}
     };
     ([$value:ident] $ty:ident) => {
         impl $crate::InputType for $ty {
             type RawValueType = Self;
 
-            const READS: $crate::resolver_utils::Reads<Self> =
-                $crate::resolver_utils::Reads::named();
+            const READS: $crate::__private::Reads<Self> = $crate::__private::Reads::named();
         }
         impl $crate::OutputType for $ty {}
-        impl $crate::resolver_utils::Output for $ty {
-            const HELD: $crate::resolver_utils::Shows<Self> =
-                $crate::resolver_utils::Shows::named();
+        impl $crate::__private::Output for $ty {
+            const HELD: $crate::__private::Shows<Self> = $crate::__private::Shows::named();
         }
         impl ::core::convert::From<$ty> for $crate::Value {
             #[inline]
             fn from($value: $ty) -> Self {
-                $crate::resolver_utils::enum_value($value)
+                $crate::__private::enum_value($value)
             }
         }
     };
@@ -238,7 +236,7 @@ macro_rules! __enum_type {
 ///
 /// This can be used to implement `InputType::parse`.
 pub fn parse_enum<T: EnumType + InputType>(value: Value) -> InputValueResult<T> {
-    super::from_read(read_enum(&mut Supplied::Owned(value)))
+    super::from_read(read_enum(&mut Supplied::from(Some(value))))
 }
 
 /// The same for a value that stays where it is.
@@ -263,21 +261,20 @@ pub(super) fn find_name(
     type_name: &dyn Fn() -> Cow<'static, str>,
     index: &mut usize,
 ) -> Option<Box<InputErrorParts>> {
-    let name = match value.get() {
-        Value::Enum(name) => name.as_str(),
-        Value::String(name) => name.as_str(),
-        _ => return Some(value.unexpected(type_name())),
+    let Some(name) = value.enum_name() else {
+        return Some(value.unexpected(type_name()));
     };
     match names.iter().take(len).position(|other| *other == name) {
         Some(found) => {
             *index = found;
             None
         }
-        None => Some(InputErrorParts::about(
+        None => Some(InputErrorParts::misfit(
             type_name,
-            &"Enumeration type does not contain value \"",
-            &crate::echo(&name),
-            &"\".",
+            &Misfit::EnumValue {
+                type_name: &type_name(),
+                name,
+            },
         )),
     }
 }

@@ -333,8 +333,9 @@ impl<'de> Deserialize<'de> for Number {
                 self,
                 mut fields: A,
             ) -> Result<Number, A::Error> {
-                match fields.next_entry::<String, String>()? {
-                    Some((name, text)) if name == crate::serde_json_compat::NUMBER_TOKEN => {
+                match fields.next_key_seed(crate::serde_json_compat::AnyKey)? {
+                    Some((_, true)) => {
+                        let text: String = fields.next_value()?;
                         crate::serde_json_compat::number(&text).map_err(A::Error::custom)
                     }
                     _ => Err(A::Error::invalid_type(

@@ -3,15 +3,17 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use graphql_turbo_value::{ConstValue, Name, Number, Value, Variables};
+use graphql_turbo_value::{ConstValue, Name, Number, Value};
 
 use crate::{
-    ErrorExtensionValues, QueryPathSegment,
-    context::{QueryPathNode, find_field},
+    ErrorExtensionValues, Pos, QueryPathSegment, ServerError,
+    budget::{Values, literal_weight},
+    context::{FindVariable, QueryPathNode, find_field, resolve_input_value},
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
-    registry::{MetaInputValue, MetaType, MetaTypeName, Registry},
-    spent::{Values, literal_weight, weight},
+    int_width::{InputRules, IntWidth},
+    misfit::{Misfit, enum_name},
+    registry::{MetaInputValue, MetaType, MetaTypeName, Registry, ScalarCheckFn},
 };
 
 /// What is wrong with a value for a type.
@@ -97,6 +99,12 @@ impl<'a> UniqueNames<'a> {
             .get_or_insert_with(|| self.names.iter().copied().collect());
         many.insert(name)
     }
+
+    #[cfg(feature = "incremental-delivery")]
+    pub fn contains(&self, name: &str) -> bool {
+        let is_in_many = |many: &HashSet<&str>| many.contains(name);
+        self.names.contains(&name) || self.many.as_ref().is_some_and(is_in_many)
+    }
 }
 
 /// A value, and where it is from.
@@ -118,6 +126,32 @@ impl<'a> Input<'a> {
         }
     }
 
+    fn is_list(self) -> bool {
+        match self {
+            Input::Literal(value) => matches!(value, Value::List(_)),
+            Input::Const(value) | Input::Variable(value) => matches!(value, ConstValue::List(_)),
+        }
+    }
+
+    /// The item of a list.
+    fn item(self, at: usize) -> Option<Self> {
+        match self {
+            Input::Literal(Value::List(items)) => items.get(at).map(Input::Literal),
+            Input::Const(ConstValue::List(items)) => items.get(at).map(Input::Const),
+            Input::Variable(ConstValue::List(items)) => items.get(at).map(Input::Variable),
+            _ => None,
+        }
+    }
+
+    fn fields(self) -> Option<Fields<'a>> {
+        match self {
+            Input::Literal(Value::Object(fields)) => Some(Fields::Literal(fields)),
+            Input::Const(ConstValue::Object(fields)) => Some(Fields::Const(fields)),
+            Input::Variable(ConstValue::Object(fields)) => Some(Fields::Variable(fields)),
+            _ => None,
+        }
+    }
+
     fn number(self) -> Option<&'a Number> {
         match self {
             Input::Literal(Value::Number(number))
@@ -130,11 +164,10 @@ impl<'a> Input<'a> {
     /// The name of an enum value.
     fn enum_name(self) -> Option<&'a str> {
         match self {
-            Input::Literal(Value::Enum(name))
-            | Input::Const(ConstValue::Enum(name))
-            | Input::Variable(ConstValue::Enum(name)) => Some(name),
-            Input::Variable(ConstValue::String(name)) => Some(name),
-            _ => None,
+            Input::Literal(Value::Enum(name)) => Some(name),
+            Input::Literal(_) => None,
+            Input::Const(value) => enum_name(value, || true),
+            Input::Variable(value) => enum_name(value, || false),
         }
     }
 }
@@ -147,22 +180,25 @@ enum Fields<'a> {
     Variable(&'a IndexMap<Name, ConstValue>),
 }
 
-/// How many fields that an input object does not have take as much as one value.
+/// How many fields of a type take as much to look at as one value, see [`Check::object`].
 const FIELDS_PER_VALUE: usize = 4;
 
 impl<'a> Fields<'a> {
-    fn iter(self) -> impl Iterator<Item = (&'a Name, Input<'a>)> {
-        (0..).map_while(move |at| match self {
-            Fields::Literal(fields) => fields
-                .get_index(at)
-                .map(|(name, value)| (name, Input::Literal(value))),
-            Fields::Const(fields) => fields
-                .get_index(at)
-                .map(|(name, value)| (name, Input::Const(value))),
-            Fields::Variable(fields) => fields
-                .get_index(at)
-                .map(|(name, value)| (name, Input::Variable(value))),
-        })
+    fn at(self, at: usize) -> Option<(&'a Name, Input<'a>)> {
+        match self {
+            Fields::Literal(fields) => {
+                let (name, value) = fields.get_index(at)?;
+                Some((name, Input::Literal(value)))
+            }
+            Fields::Const(fields) => {
+                let (name, value) = fields.get_index(at)?;
+                Some((name, Input::Const(value)))
+            }
+            Fields::Variable(fields) => {
+                let (name, value) = fields.get_index(at)?;
+                Some((name, Input::Variable(value)))
+            }
+        }
     }
 
     fn get(self, name: &str) -> Option<Input<'a>> {
@@ -185,7 +221,7 @@ impl<'a> Fields<'a> {
 }
 
 fn is_required(field: &MetaInputValue) -> bool {
-    field.default_value.is_none() && field.ty.ends_with('!')
+    field.default_value().is_none() && field.ty().ends_with('!')
 }
 
 /// Says what is wrong with the default of an argument or input field.
@@ -196,18 +232,34 @@ pub(crate) fn invalid_default(
 ) -> Option<String> {
     let path_node = QueryPathNode {
         parent: None,
-        segment: QueryPathSegment::Name(&definition.name),
+        segment: QueryPathSegment::Name(definition.name()),
     };
     is_valid_input_value(
-        registry,
+        &InputCheck {
+            registry,
+            rules: registry.input,
+            values: Values::UNCOUNTED,
+        },
         None,
-        Values::UNCOUNTED,
-        &definition.ty,
+        definition.ty(),
         definition.concrete_type(registry),
         Input::Const(default),
         path_node,
     )
     .map(|reason| reason.to_string())
+}
+
+/// Finds the value of a variable, `None` for one that is left out. It is not counted.
+pub(crate) type FindValue<'a, 'v> =
+    dyn Fn(&str, Pos) -> Result<Option<&'v ConstValue>, Box<ServerError>> + 'a;
+
+/// What a value is checked against, which is the same for all that is in it.
+pub(crate) struct InputCheck<'a> {
+    pub(crate) registry: &'a Registry,
+    /// For its scalars: those of a request, or those of the schema for what is in it.
+    pub(crate) rules: InputRules,
+    /// Where it is counted what is read for it.
+    pub(crate) values: Values<'a>,
 }
 
 /// Says what is wrong with a value for a type, if anything is.
@@ -217,221 +269,312 @@ pub(crate) fn invalid_default(
 /// Nothing is said about the place of a variable. Its value is checked against the
 /// type of the variable, and that one fits the place. Only null may still not, which
 /// is an error of the field. `variables` is for those in the literal of a scalar,
-/// which have no type there.
+/// which have no type there. The literal is not checked without it, or if it does not
+/// have one of them.
 ///
 /// Nothing is said about a type that the schema does not have either, or once
-/// `values` are used up.
+/// the values are used up.
 pub(crate) fn is_valid_input_value(
-    registry: &Registry,
-    variables: Option<&Variables>,
-    values: Values<'_>,
+    against: &InputCheck<'_>,
+    variables: Option<&FindValue<'_, '_>>,
     type_name: &str,
     ty: Option<&MetaType>,
     value: Input<'_>,
     path_node: QueryPathNode,
 ) -> Option<InvalidValue> {
-    if let Input::Literal(Value::Variable(_)) = value {
+    let check = Check { against, variables };
+    check
+        .value(type_name, ty, value, &path_node)
+        .map(|invalid| *invalid)
+}
+
+/// What is wrong with a value. It is in a box, as each level of a value has room for it on
+/// the stack.
+type Fault = Option<Box<InvalidValue>>;
+
+/// The check of a value. A value has as many levels as whoever sends it likes, up to what
+/// JSON can have, so what calls itself here has little on the stack: what is said about a
+/// value, and what is done with a scalar, are functions of their own that are not inlined.
+#[derive(Copy, Clone)]
+struct Check<'a, 'v> {
+    against: &'a InputCheck<'a>,
+    variables: Option<&'a FindValue<'a, 'v>>,
+}
+
+impl Check<'_, '_> {
+    /// Lists and non-nulls around the type take no call each.
+    fn value(
+        &self,
+        mut type_name: &str,
+        ty: Option<&MetaType>,
+        value: Input<'_>,
+        path_node: &QueryPathNode<'_>,
+    ) -> Fault {
+        if let Input::Literal(Value::Variable(_)) = value {
+            return None;
+        }
+        if value.is_null() {
+            return match MetaTypeName::create(type_name) {
+                MetaTypeName::NonNull(type_name) => expected(path_node, type_name),
+                MetaTypeName::List(_) | MetaTypeName::Named(_) => None,
+            };
+        }
+        loop {
+            type_name = match MetaTypeName::create(type_name) {
+                MetaTypeName::NonNull(type_name) => type_name,
+                MetaTypeName::List(type_name) if value.is_list() => {
+                    return self.items(type_name, ty, value, path_node);
+                }
+                // One value stands for a list of one.
+                MetaTypeName::List(type_name) => type_name,
+                MetaTypeName::Named(type_name) => {
+                    return match ty? {
+                        MetaType::InputObject { .. } => {
+                            self.object(type_name, ty?, value, path_node)
+                        }
+                        // Whichever Rust type is behind it.
+                        MetaType::Scalar { .. } if type_name == "Int" => {
+                            let number = value
+                                .number()
+                                .filter(|number| self.against.rules.int_width.fits(number));
+                            match number {
+                                Some(_) => None,
+                                None => not_an_int(path_node, value, self.against.rules.int_width),
+                            }
+                        }
+                        MetaType::Scalar {
+                            check: Some(check), ..
+                        } => self.scalar(type_name, check, value, path_node),
+                        MetaType::Enum { .. } => enum_value(type_name, ty?, value, path_node),
+                        _ => None,
+                    };
+                }
+            };
+        }
+    }
+
+    fn items(
+        &self,
+        type_name: &str,
+        ty: Option<&MetaType>,
+        list: Input<'_>,
+        parent: &QueryPathNode<'_>,
+    ) -> Fault {
+        let mut path_node = QueryPathNode {
+            parent: Some(parent),
+            segment: QueryPathSegment::Index(0),
+        };
+        let mut at = 0;
+        while let Some(item) = list.item(at) {
+            path_node.segment = QueryPathSegment::Index(at);
+            let fault = self.value(type_name, ty, item, &path_node);
+            if fault.is_some() {
+                return fault;
+            }
+            at += 1;
+        }
+        None
+    }
+
+    /// `ty` is an input object.
+    fn object(
+        &self,
+        type_name: &str,
+        ty: &MetaType,
+        value: Input<'_>,
+        path_node: &QueryPathNode<'_>,
+    ) -> Fault {
+        let MetaType::InputObject {
+            input_fields,
+            oneof,
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        let Some(fields) = value.fields() else {
+            return expected(path_node, type_name);
+        };
+        if *oneof {
+            let fault = one_of_fault(path_node, fields);
+            if fault.is_some() {
+                return fault;
+            }
+        }
+
+        // All fields of the type are looked at, whichever are given. What the Rust type takes
+        // counts where it is read.
+        let _ = self
+            .against
+            .values
+            .add(input_fields.len() / FIELDS_PER_VALUE)?;
+
+        // A type may have a lot more fields than are written. Each is looked up once, as
+        // long as there is nothing wrong.
+        let (mut required, mut unknown) = (0, None);
+        let mut at = 0;
+        while let Some((name, value)) = fields.at(at) {
+            at += 1;
+            let Some(field) = input_fields.get(name.as_str()) else {
+                unknown = unknown.or(Some(name));
+                continue;
+            };
+            required += usize::from(is_required(field));
+            let fault = self.field(field, value, path_node);
+            if fault.is_some() {
+                return fault;
+            }
+        }
+        incomplete(path_node, ty, fields, required, unknown)
+    }
+
+    fn field(&self, field: &MetaInputValue, value: Input<'_>, parent: &QueryPathNode<'_>) -> Fault {
+        let path_node = QueryPathNode {
+            parent: Some(parent),
+            segment: QueryPathSegment::Name(field.name()),
+        };
+        let ty = field.concrete_type(self.against.registry);
+        let mut fault = self.value(field.ty(), ty, value, &path_node);
+        if let Some(invalid) = &mut fault
+            && field.is_secret()
+        {
+            invalid.hide_value();
+        }
+        fault
+    }
+
+    #[inline(never)]
+    fn scalar(
+        &self,
+        type_name: &str,
+        check: &ScalarCheckFn,
+        value: Input<'_>,
+        path_node: &QueryPathNode<'_>,
+    ) -> Fault {
+        // It may be made of integers.
+        let check = |value: &_| self.against.rules.apply(|| check(value));
+        let checked = match value {
+            Input::Const(value) | Input::Variable(value) => check(value),
+            Input::Literal(value) => {
+                // A scalar may be an object with variables in it.
+                let values = &self.against.values;
+                let charged = values.add(literal_weight(value))?;
+                let value = match self.variables {
+                    // As the field will have it.
+                    Some(variables) => {
+                        let counted: &FindVariable<'_, '_> = &|name, pos| {
+                            let value = variables(name, pos)?;
+                            value.map(|value| values.lend(value, pos)).transpose()
+                        };
+                        resolve_input_value(value, Pos::default(), counted, charged).ok()??
+                    }
+                    None => value.clone().into_const()?,
+                };
+                check(&value)
+            }
+        };
+        let (reason, extensions) = checked.err()?.parts.into_reason();
+        let mut invalid = valid_error(path_node, format!("expected type \"{type_name}\""));
+        if let Some(Reason { text, shown }) = reason {
+            invalid = invalid.go_on(": ", None).go_on(&text, shown);
+        }
+        Some(Box::new(InvalidValue {
+            extensions,
+            ..invalid
+        }))
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn fault(path_node: &QueryPathNode<'_>, message: &str) -> Fault {
+    Some(Box::new(valid_error(path_node, message.to_owned())))
+}
+
+#[cold]
+#[inline(never)]
+fn expected(path_node: &QueryPathNode<'_>, type_name: &str) -> Fault {
+    fault(path_node, &format!("expected type \"{type_name}\""))
+}
+
+/// What the readers of a value say as well.
+#[cold]
+#[inline(never)]
+fn misfit(path_node: &QueryPathNode<'_>, before: &str, misfit: &Misfit<'_>) -> Fault {
+    let (text, shown) = misfit.text();
+    let invalid = valid_error(path_node, before.to_owned());
+    Some(Box::new(invalid.go_on(&text, shown)))
+}
+
+/// `width` is that of an `Int`.
+#[cold]
+#[inline(never)]
+fn not_an_int(path_node: &QueryPathNode<'_>, value: Input<'_>, width: IntWidth) -> Fault {
+    match value.number().and_then(|number| width.misfit(number)) {
+        Some(why) => misfit(path_node, "expected type \"Int\": ", &why),
+        None => expected(path_node, "Int"),
+    }
+}
+
+/// `ty` is an enum.
+#[inline(never)]
+fn enum_value(
+    type_name: &str,
+    ty: &MetaType,
+    value: Input<'_>,
+    path_node: &QueryPathNode<'_>,
+) -> Fault {
+    let MetaType::Enum { enum_values, .. } = ty else {
+        return None;
+    };
+    let Some(name) = value.enum_name() else {
+        return expected(path_node, type_name);
+    };
+    if enum_values.contains_key(name) {
         return None;
     }
-    let is_null = value.is_null();
-    let expected = |type_name: &str| {
-        Some(valid_error(
-            &path_node,
-            format!("expected type \"{type_name}\""),
-        ))
+    let type_name = ty.name();
+    misfit(path_node, "", &Misfit::EnumValue { type_name, name })
+}
+
+/// What an input object does not have, or has and its type does not. `required` is how many
+/// of the required fields it has.
+#[inline(never)]
+fn incomplete(
+    path_node: &QueryPathNode<'_>,
+    ty: &MetaType,
+    fields: Fields<'_>,
+    required: usize,
+    unknown: Option<&Name>,
+) -> Fault {
+    let MetaType::InputObject { input_fields, .. } = ty else {
+        return None;
     };
-
-    match MetaTypeName::create(type_name) {
-        MetaTypeName::NonNull(type_name) if is_null => expected(type_name),
-        _ if is_null => None,
-        MetaTypeName::NonNull(type_name) => {
-            is_valid_input_value(registry, variables, values, type_name, ty, value, path_node)
-        }
-        MetaTypeName::List(type_name) => {
-            let check = |(idx, elem)| {
-                let path_node = QueryPathNode {
-                    parent: Some(&path_node),
-                    segment: QueryPathSegment::Index(idx),
-                };
-                is_valid_input_value(registry, variables, values, type_name, ty, elem, path_node)
-            };
-            match value {
-                Input::Literal(Value::List(elems)) => {
-                    elems.iter().map(Input::Literal).enumerate().find_map(check)
-                }
-                Input::Const(ConstValue::List(elems)) => {
-                    elems.iter().map(Input::Const).enumerate().find_map(check)
-                }
-                Input::Variable(ConstValue::List(elems)) => elems
-                    .iter()
-                    .map(Input::Variable)
-                    .enumerate()
-                    .find_map(check),
-                _ => is_valid_input_value(
-                    registry, variables, values, type_name, ty, value, path_node,
-                ),
-            }
-        }
-        MetaTypeName::Named(type_name) => {
-            match ty? {
-                // Whichever Rust type is behind it.
-                MetaType::Scalar { .. } if type_name == "Int" => {
-                    let number = value.number();
-                    if number.is_some_and(|number| registry.int_width.fits(number)) {
-                        None
-                    } else if number.is_some_and(|number| !number.is_f64()) {
-                        Some(valid_error(
-                            &path_node,
-                            format!(
-                                "expected type \"Int\", which is from {} to {}",
-                                i32::MIN,
-                                i32::MAX
-                            ),
-                        ))
-                    } else {
-                        expected(type_name)
-                    }
-                }
-                MetaType::Scalar {
-                    check: Some(check), ..
-                } => {
-                    // It may be made of integers.
-                    let check = |value: &_| registry.input.apply(|| check(value));
-                    let checked = match value {
-                        Input::Const(value) | Input::Variable(value) => check(value),
-                        Input::Literal(value) => {
-                            // A scalar may be an object with variables in it.
-                            if !values.add(literal_weight(value)) {
-                                return None;
-                            }
-                            let value = value.clone().into_const_with(|name| {
-                                variables
-                                    .and_then(|variables| variables.get(&name))
-                                    .filter(|value| values.add(weight(value)))
-                                    .cloned()
-                                    .ok_or(())
-                            });
-                            check(&value.ok()?)
-                        }
-                    };
-                    let (reason, extensions) = checked.err()?.parts.into_reason();
-                    let mut invalid =
-                        valid_error(&path_node, format!("expected type \"{type_name}\""));
-                    if let Some(Reason { text, shown }) = reason {
-                        invalid = invalid.go_on(": ", None).go_on(&text, shown);
-                    }
-                    Some(InvalidValue {
-                        extensions,
-                        ..invalid
-                    })
-                }
-                MetaType::Enum {
-                    enum_values,
-                    name: enum_name,
-                    ..
-                } => {
-                    let Some(name) = value.enum_name() else {
-                        return expected(type_name);
-                    };
-                    (!enum_values.contains_key(name)).then(|| {
-                        let name = crate::echo(&name).to_string();
-                        valid_error(
-                            &path_node,
-                            format!(
-                                "enumeration type \"{enum_name}\" does not contain the value \""
-                            ),
-                        )
-                        .go_on(&format!("{name}\""), Some(0..name.len()))
-                    })
-                }
-                MetaType::InputObject {
-                    input_fields,
-                    name: object_name,
-                    oneof,
-                    ..
-                } => {
-                    let fields = match value {
-                        Input::Literal(Value::Object(fields)) => Fields::Literal(fields),
-                        Input::Const(ConstValue::Object(fields)) => Fields::Const(fields),
-                        Input::Variable(ConstValue::Object(fields)) => Fields::Variable(fields),
-                        _ => return expected(type_name),
-                    };
-                    if *oneof && let Some(reason) = one_of_error(fields) {
-                        return Some(valid_error(&path_node, reason.to_string()));
-                    }
-
-                    // The Rust type has room for all fields, whichever there are.
-                    if !values.add(input_fields.len() / FIELDS_PER_VALUE) {
-                        return None;
-                    }
-
-                    // A type may have a lot more fields than are written. Each is
-                    // looked up once, as long as there is nothing wrong.
-                    let (mut required, mut unknown) = (0, None);
-                    for (name, value) in fields.iter() {
-                        let Some(field) = input_fields.get(name.as_str()) else {
-                            unknown = unknown.or(Some(name));
-                            continue;
-                        };
-                        required += usize::from(is_required(field));
-                        let path_node = QueryPathNode {
-                            parent: Some(&path_node),
-                            segment: QueryPathSegment::Name(&field.name),
-                        };
-                        if let Some(mut invalid) = is_valid_input_value(
-                            registry,
-                            variables,
-                            values,
-                            &field.ty,
-                            field.concrete_type(registry),
-                            value,
-                            path_node,
-                        ) {
-                            if field.is_secret {
-                                invalid.hide_value();
-                            }
-                            return Some(invalid);
-                        }
-                    }
-                    let all_required = input_fields.values().filter(|field| is_required(field));
-                    if all_required.clone().count() != required
-                        && let Some(field) = all_required
-                            .into_iter()
-                            .find(|field| fields.get(&field.name).is_none())
-                    {
-                        return Some(valid_error(
-                            &path_node,
-                            format!(
-                                r#"field "{}" of type "{}" is required but not provided"#,
-                                field.name, field.ty,
-                            ),
-                        ));
-                    }
-
-                    unknown.map(|name| {
-                        valid_error(
-                            &path_node,
-                            format!(
-                                "unknown field \"{}\" of type \"{}\"",
-                                crate::echo(name),
-                                object_name
-                            ),
-                        )
-                    })
-                }
-                _ => None,
-            }
-        }
+    let mut all_required = input_fields.values().filter(|field| is_required(field));
+    if all_required.clone().count() != required
+        && let Some(field) = all_required.find(|field| fields.get(field.name()).is_none())
+    {
+        let message = format!(
+            r#"field "{}" of type "{}" is required but not provided"#,
+            field.name(),
+            field.ty(),
+        );
+        return fault(path_node, &message);
     }
+    unknown.and_then(|name| {
+        let type_name = ty.name();
+        misfit(path_node, "", &Misfit::UnknownField { type_name, name })
+    })
 }
 
 /// What is wrong with the fields of a OneOf input object. All that are written
 /// count, whether or not their variables have a value. A variable that is null is
 /// an error of the field that has the argument.
-fn one_of_error(fields: Fields<'_>) -> Option<&'static str> {
+fn one_of_fault(path_node: &QueryPathNode<'_>, fields: Fields<'_>) -> Fault {
     match fields.only() {
-        None => Some("Oneof input objects requires have exactly one field"),
-        Some(value) if value.is_null() => Some(
+        None => misfit(path_node, "", &Misfit::NotOneField),
+        Some(value) if value.is_null() => fault(
+            path_node,
             "Oneof Input Objects require that exactly one field must be supplied and that field must not be null",
         ),
         Some(_) => None,

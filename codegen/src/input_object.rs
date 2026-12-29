@@ -9,16 +9,16 @@ use syn::{Error, ext::IdentExt};
 use crate::{
     Mode,
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
-    assertion::{Also, Derived, TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
     entry::{InputMap, InputObject, InputValue},
     item::Ty,
     static_desc::{self, FieldTable},
     table::{allow_unsafe, fields_impl, made_places, places, slot, where_self},
     utils::{
-        GeneratorResult, Names, default_text, gen_directive_calls, generate_default,
-        get_crate_path, get_rustdoc, plain_default, quiet, some_text, texts, type_name_of,
-        visible_fn,
+        GeneratorResult, Named, Names, converted_number, default_text, description_if_any,
+        gen_directive_calls, generate_default, get_crate_path, get_rustdoc, plain_default, quiet,
+        texts, type_name_of, visible_fn,
     },
     validators::Check,
 };
@@ -52,12 +52,12 @@ fn expand(
         &crate_name,
         &object_args.directives,
         TypeDirectiveLocation::InputObject,
-    );
+    )?;
     let s = match &object_args.data {
         Data::Struct(s) => s,
         _ => {
             return Err(
-                Error::new_spanned(ident, "InputObject can only be applied to an struct.").into(),
+                Error::new_spanned(ident, "InputObject can only be applied to a struct.").into(),
             );
         }
     };
@@ -73,9 +73,15 @@ fn expand(
         .clone()
         .or_else(|| object_args.name.clone())
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
-    let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
+    let desc = description_if_any(&object_args.attrs)?;
 
     // The table with all that is known of the fields.
     let mut read_fields = Vec::new();
@@ -102,9 +108,13 @@ fn expand(
     // All that is needed then is the table and the names of the fields.
     let only_table = tabled && mode == Mode::SchemaOnly;
 
-    let mut names = Names::of("a field");
+    let mut names = Names::of(Named::Field);
     for field in &s.fields {
-        let ident = field.ident.as_ref().unwrap();
+        let Some(ident) = &field.ident else {
+            return Err(
+                Error::new_spanned(&field.ty, "A field of an input object has a name.").into(),
+            );
+        };
         let ty = &field.ty;
         let name = field.name.clone().unwrap_or_else(|| {
             object_args
@@ -135,6 +145,7 @@ fn expand(
                 name: &name,
                 default: default.transpose()?.flatten(),
                 default_text: ty.and_then(|ty| default_text(&field.default, ty)),
+                number: ty.and_then(|ty| converted_number(&field.default, ty)),
                 deprecation: &field.deprecation,
                 visible: &field.visible,
                 inaccessible: field.inaccessible,
@@ -181,7 +192,7 @@ fn expand(
                     let Check { result, complete } = check;
                     code! {[result, crate_name, complete]
                         if let ::std::result::Result::Err(error) = #result {
-                            return #crate_name::resolver_utils::refusal(error #complete);
+                            return #crate_name::__private::refusal(error #complete);
                         }
                     }
                 },
@@ -205,7 +216,7 @@ fn expand(
             if named {
                 code! {[params, crate_name, body]
                     .check({
-                        fn __gql_check(#params) -> ::std::option::Option<#crate_name::resolver_utils::Refusal> {
+                        fn __gql_check(#params) -> ::std::option::Option<#crate_name::__private::Refusal> {
                             #body
                         }
                         __gql_check
@@ -224,17 +235,17 @@ fn expand(
         if field.flatten {
             flatten_fields.push((ident, ty));
 
-            let params = &object_args.generics.params;
             let assertion = assert_kind(
                 &crate_name,
-                &quote!(#params),
+                &parameters(&object_args.generics),
                 &quote!(#ty),
                 TypeKind::InputObject,
             );
 
-            schema_fields.push(code! {[assertion, ty]
+            let is_secret = field.secret;
+            schema_fields.push(code! {[assertion, ty, is_secret]
                 #assertion
-                registry.flatten_input::<#ty>(&mut fields);
+                registry.flatten_input::<#ty>(&mut fields, #is_secret);
             });
 
             read_options.push((read_fields.len(), quote!(.flattened() #check #secret)));
@@ -315,7 +326,7 @@ fn expand(
                     &crate_name,
                     &field.directives,
                     TypeDirectiveLocation::InputFieldDefinition,
-                ),
+                )?,
             ));
         }
 
@@ -353,16 +364,13 @@ fn expand(
 
     let visible = visible_fn(&object_args.visible);
 
-    let read_object = quote!(#crate_name::resolver_utils::read_object(value));
-    let read_object = match &object_args.validator {
-        Some(expr) => code! {[read_object, crate_name, expr]
-            let object: Self = #read_object?;
-            match #crate_name::CustomValidator::check(&#expr, &object) {
-                ::std::result::Result::Ok(()) => ::std::result::Result::Ok(object),
-                ::std::result::Result::Err(error) => #crate_name::resolver_utils::rejected(error),
-            }
+    let check = match &object_args.validator {
+        Some(expr) => code! {[crate_name, expr]
+            ::std::option::Option::Some(|object: &Self| {
+                #crate_name::__private::rejected(#crate_name::CustomValidator::check(&#expr, object))
+            })
         },
-        None => read_object,
+        None => quote!(::std::option::Option::None),
     };
     let entries = {
         let all = read_fields.len();
@@ -379,14 +387,15 @@ fn expand(
             quote_spanned!(at=> [#and #given #all.#slot](#options))
         });
         let all = (!read_options.is_empty()).then(|| quote!(__gql_all));
-        let descriptions = if descriptions.iter().all(String::is_empty) {
-            String::new()
-        } else {
-            descriptions.join("\0")
-        };
+        let mut texts = String::new();
+        if !descriptions.iter().all(String::is_empty) {
+            for description in &descriptions {
+                static_desc::push_text(&mut texts, description);
+            }
+        }
         let fields = places(read_fields.iter().copied());
         let skipped = made_places(&skipped);
-        quote!(#count [#(#read_names)*] #descriptions #fields [#all #(#options)*] #skipped)
+        quote!(#count [#(#read_names)*] #texts #fields [#all #(#options)*] #skipped)
     };
     let in_one = tabled
         && mode == Mode::Full
@@ -396,16 +405,18 @@ fn expand(
         && object_args.generics.params.is_empty()
         && !static_desc::mentions_self(&entries);
     let read = (mode == Mode::Full).then(|| {
-        code! {[crate_name, read_object, lazily]
+        code! {[crate_name, check, lazily]
+            const READS: #crate_name::__private::Reads<Self> = #crate_name::__private::Reads::fields(#check);
+
             #[inline]
             fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                #crate_name::resolver_utils::from_read(Self::read_value(&mut ::std::convert::From::from(value)))
+                #crate_name::__private::from_read(Self::read_value(&mut ::std::convert::From::from(value)))
             }
 
             fn read_value(
-                value: &mut #crate_name::resolver_utils::Supplied<'_>,
-            ) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
-                #read_object
+                value: &mut #crate_name::__private::Supplied<'_>,
+            ) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::__private::InputErrorParts>> {
+                #crate_name::__private::read_object(value)
             }
 
             #lazily
@@ -416,9 +427,9 @@ fn expand(
     });
     let value_names = value_names.join("\0");
     let to_value_body = match mode {
-        Mode::Full => quote!(#crate_name::resolver_utils::write_object(self)),
+        Mode::Full => quote!(#crate_name::__private::write_object(self)),
         Mode::SchemaOnly => code! {[crate_name, value_names; value_fields]
-            #crate_name::resolver_utils::input_object_value(
+            #crate_name::__private::input_object_value(
                 #value_names,
                 &[ #(&self.#value_fields),* ],
             )
@@ -444,8 +455,8 @@ fn expand(
         if mode == Mode::Full && !empty_description {
             let ty = if tabled { quote!(#ident) } else { quote!(Self) };
             FieldTable::Other(code! {[crate_name, ty]
-                #crate_name::registry::InputFields::Read(
-                    <#ty as #crate_name::resolver_utils::ReadFields>::FIELDS.entries()
+                #crate_name::__private::InputFields::Read(
+                    <#ty as #crate_name::__private::ReadFields>::FIELDS.entries()
                 )
             })
         } else {
@@ -455,7 +466,7 @@ fn expand(
     let map = match &fields {
         Some(fields) => quote!(registry.described_inputs(const { #fields })),
         None => code!([crate_name; schema_fields] {
-            let mut fields = #crate_name::hash::map();
+            let mut fields = #crate_name::__private::map();
             #(#schema_fields)*
             fields
         }),
@@ -486,12 +497,12 @@ fn expand(
             return static_desc::input_object(&crate_name, names, &input, fields);
         }
         let desc = static_desc::input_object_desc(&crate_name, names, &input, fields)?;
-        let (qualified, description) = (&desc.qualified, &desc.description);
+        let (listed, description) = (&desc.listed, &desc.description);
         let more = desc.more_or(&crate_name, false);
         let allow = allow_unsafe(object_args.internal);
         Some(
-            code! {[crate_name, allow, ident, qualified, description, entries, more]
-                #crate_name::__read_object! { #ident #allow #qualified #description #entries #more }
+            code! {[crate_name, allow, ident, listed, description, entries, more]
+                #crate_name::__read_object! { #ident #allow #listed #description #entries #more }
             },
         )
     });
@@ -503,9 +514,9 @@ fn expand(
     }
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
         code! {[crate_name, gql_typename, map; input_object_builder]
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
-                    #crate_name::registry::InputObjectBuilder::new(
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                registry.create_input_type::<Self, _>(#crate_name::__private::MetaTypeId::InputObject, |registry| {
+                    #crate_name::__private::InputObjectBuilder::new(
                         #gql_typename,
                         #map,
                     )
@@ -559,16 +570,16 @@ fn expand(
             code.push(
                 code! {[impl_generics, ident, ty_generics, where_clause, crate_name, fields]
                     impl #impl_generics #ident #ty_generics #where_clause {
-                        const __INTERNAL_INPUT_FIELDS: #crate_name::registry::InputFields = #fields;
+                        const __INTERNAL_INPUT_FIELDS: #crate_name::__private::InputFields = #fields;
                     }
                 },
             );
         }
         let create = (!object_args.concretes.iter().all(has_table)).then(|| {
             code! {[crate_name, map; input_object_builder]
-                fn __internal_create_type_info_input_object(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
-                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
-                        #crate_name::registry::InputObjectBuilder::new(
+                fn __internal_create_type_info_input_object(registry: &mut #crate_name::__private::Registry, name: &'static ::std::primitive::str) -> #crate_name::__private::Text where Self: #crate_name::InputType {
+                    registry.create_input_type::<Self, _>(#crate_name::__private::MetaTypeId::InputObject, |registry| {
+                        #crate_name::__private::InputObjectBuilder::new(
                             ::std::borrow::Cow::Borrowed(name),
                             #map,
                         )
@@ -592,6 +603,7 @@ fn expand(
 
         for concrete in &object_args.concretes {
             let gql_typename = concrete.input_name.as_ref().unwrap_or(&concrete.name);
+            Named::Type.check(gql_typename, ident)?;
             let params = &concrete.params.0;
             let concrete_type = quote! { #ident<#(#params),*> };
 
@@ -608,7 +620,7 @@ fn expand(
             let name = quote!(::std::borrow::Cow::Borrowed(#gql_typename));
             let type_info = static_desc::type_info(&name, desc, || {
                 code! {[crate_name, gql_typename]
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                         Self::__internal_create_type_info_input_object(registry, #gql_typename)
                     }
                 }

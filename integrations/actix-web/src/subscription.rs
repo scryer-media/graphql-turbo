@@ -2,44 +2,29 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use std::{
-    future::{Future, Ready, ready},
+    future::{Ready, ready},
     pin::Pin,
-    str::FromStr,
     sync::Arc,
     task::{Context, Poll},
-    time::{Duration, Instant},
 };
 
-use actix_web::{Error, Handler, HttpRequest, HttpResponse, web, web::Bytes};
-use futures_util::{Stream, StreamExt, future::BoxFuture};
+use actix_web::{
+    Error, Handler, HttpRequest, HttpResponse,
+    error::InternalError,
+    http::header::{HeaderName, HeaderValue},
+    web,
+};
+use actix_ws::{CloseCode, CloseReason, Item, Message, MessageStream, ProtocolError, Session};
+use futures_util::{Sink, Stream, ready as poll};
 use graphql_turbo::{
-    AnyExecutor, Data, Executor, Result, Value,
+    AnyExecutor, Data, Executor, Result,
     http::{
-        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS, DEFAULT_MAX_OPERATIONS_SIZE,
-        WebSocket, WebSocketProtocols, WsMessage,
+        WebSocketConnection, WebSocketOptions, WsClosed, WsFrame, WsMessage, WsPart, WsTransport,
     },
-    runtime::TokioTimer,
+    runtime::Runtime,
 };
-use tokio::sync::mpsc;
 
-use crate::handler::RequestData;
-
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
-/// How many messages of a client wait while a callback of the connection runs.
-/// Nothing more is read then.
-const MAX_WAITING: usize = 16;
-const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
-
-#[derive(Debug)]
-pub struct ParseGraphQLProtocolError;
-
-impl std::fmt::Display for ParseGraphQLProtocolError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("failed to parse graphql protocol")
-    }
-}
-
-impl std::error::Error for ParseGraphQLProtocolError {}
+use crate::{handler::RequestData, request};
 
 /// A handler for subscriptions over WebSockets.
 ///
@@ -62,36 +47,8 @@ impl std::error::Error for ParseGraphQLProtocolError {}
 #[derive(Clone)]
 pub struct GraphQLSubscription {
     executor: AnyExecutor,
-    settings: Arc<Settings>,
-}
-
-/// What all connections of a handler have.
-#[derive(Clone)]
-struct Settings {
+    options: WebSocketOptions,
     request_data: Option<RequestData>,
-    on_connection_init: Option<OnInit>,
-    on_ping: Option<OnPing>,
-    keepalive_timeout: Option<Duration>,
-    connection_init_timeout: Option<Duration>,
-    max_operations: usize,
-    max_operations_size: usize,
-}
-
-type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
-
-type OnPing = Arc<
-    dyn Fn(Option<&Data>, Option<Value>) -> BoxFuture<'static, Result<Option<Value>>> + Send + Sync,
->;
-
-/// The messages of the client.
-struct Received(mpsc::Receiver<Bytes>);
-
-impl Stream for Received {
-    type Item = Bytes;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
-        self.0.poll_recv(cx)
-    }
 }
 
 impl GraphQLSubscription {
@@ -99,27 +56,42 @@ impl GraphQLSubscription {
     pub fn new(executor: impl Executor) -> Self {
         Self {
             executor: executor.into_any(),
-            settings: Arc::new(Settings {
-                request_data: None,
-                on_connection_init: None,
-                on_ping: None,
-                keepalive_timeout: None,
-                connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
-                max_operations: DEFAULT_MAX_OPERATIONS,
-                max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
-            }),
+            options: WebSocketOptions::default(),
+            request_data: None,
         }
     }
 
-    fn settings(&mut self) -> &mut Settings {
-        Arc::make_mut(&mut self.settings)
+    /// Sets what the connections have in common: callbacks, limits, times and which web
+    /// pages may open one.
+    ///
+    /// How long a message can be comes from the
+    /// [`RequestOptions`](graphql_turbo::http::RequestOptions) in the `app_data`.
+    ///
+    /// ```
+    /// use graphql_turbo::http::{OriginPolicy, WebSocketOptions};
+    /// use graphql_turbo_actix_web::GraphQLSubscription;
+    /// # use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    /// # let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    ///
+    /// let origins = OriginPolicy::listed(["https://example.com"]).unwrap();
+    /// let options = WebSocketOptions::default().origin_policy(origins);
+    /// let subscriptions = GraphQLSubscription::new(schema).options(options);
+    /// ```
+    #[must_use]
+    pub fn options(self, options: WebSocketOptions) -> Self {
+        Self { options, ..self }
     }
 
     /// Puts data that comes from the HTTP request into each connection, which a
     /// resolver finds with `Context::data`. It is called before the connection is
     /// accepted.
     ///
-    /// The data of [`on_connection_init`](Self::on_connection_init) is added to it, and
+    /// The data of [`on_connection_init`](WebSocketOptions::on_connection_init) is added to it, and
     /// takes the place of what has the same type.
     ///
     /// ```
@@ -147,93 +119,16 @@ impl GraphQLSubscription {
     /// ```
     #[must_use]
     pub fn request_data(
-        mut self,
+        self,
         set: impl Fn(&HttpRequest, &mut Data) + Send + Sync + 'static,
     ) -> Self {
-        self.settings().request_data = Some(Arc::new(set));
-        self
-    }
-
-    /// Specify a callback function to be called when a connection is
-    /// initialized.
-    ///
-    /// You can get something from the payload of [`GQL_CONNECTION_INIT` message](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md#gql_connection_init) to create [`Data`].
-    /// The connection is closed if there is an error.
-    #[must_use]
-    pub fn on_connection_init<F, R>(mut self, callback: F) -> Self
-    where
-        F: Fn(Value) -> R + Send + Sync + 'static,
-        R: Future<Output = Result<Data>> + Send + 'static,
-    {
-        self.settings().on_connection_init =
-            Some(Arc::new(move |payload| Box::pin(callback(payload))));
-        self
-    }
-
-    /// Specify a ping callback function.
-    ///
-    /// This function if present, will be called with the data sent by the
-    /// client in the [`Ping` message](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#ping).
-    ///
-    /// The function should return the data to be sent in the [`Pong` message](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong).
-    ///
-    /// NOTE: Only used for the `graphql-ws` protocol.
-    #[must_use]
-    pub fn on_ping<F, R>(mut self, callback: F) -> Self
-    where
-        F: Fn(Option<&Data>, Option<Value>) -> R + Send + Sync + 'static,
-        R: Future<Output = Result<Option<Value>>> + Send + 'static,
-    {
-        self.settings().on_ping = Some(Arc::new(move |data, payload| {
-            Box::pin(callback(data, payload))
-        }));
-        self
-    }
-
-    /// Sets how long a client can take to initialise the connection before it is
-    /// closed. The default is [`DEFAULT_CONNECTION_INIT_TIMEOUT`], and `None`
-    /// waits without an end.
-    #[must_use]
-    pub fn connection_init_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
-        self.settings().connection_init_timeout = timeout.into();
-        self
-    }
-
-    /// Sets how many operations a connection has at once. The default is
-    /// [`DEFAULT_MAX_OPERATIONS`], and one more is answered with an `error`
-    /// message.
-    #[must_use]
-    pub fn max_operations(mut self, max: usize) -> Self {
-        self.settings().max_operations = max;
-        self
-    }
-
-    /// Sets about how many bytes the requests of the operations of a connection hold
-    /// together. The default is [`DEFAULT_MAX_OPERATIONS_SIZE`], and one more is
-    /// answered with an `error` message.
-    #[must_use]
-    pub fn max_operations_size(mut self, max: usize) -> Self {
-        self.settings().max_operations_size = max;
-        self
-    }
-
-    /// Sets how a connection that is no longer used is noticed.
-    ///
-    /// With the `graphql-transport-ws` protocol the connection is closed if no
-    /// message of the client comes in this time. With the older `graphql-ws`
-    /// protocol the server sends a keep-alive message after it accepted the
-    /// connection, and then each time this time has passed.
-    #[must_use]
-    pub fn keepalive_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
-        self.settings().keepalive_timeout = timeout.into();
-        self
+        Self {
+            request_data: Some(Arc::new(set)),
+            ..self
+        }
     }
 
     /// Starts a connection, in a handler of your own.
-    ///
-    /// A message that comes in parts can have
-    /// [`max_json_size`](graphql_turbo::http::RequestOptions::max_json_size) bytes,
-    /// as set in the `app_data`.
     pub fn start(
         &self,
         request: &HttpRequest,
@@ -268,26 +163,28 @@ impl GraphQLSubscription {
         stream: web::Payload,
         mut data: Data,
     ) -> Result<HttpResponse, Error> {
-        let protocol = protocol(request)?;
-        let settings = &*self.settings;
-        if let Some(set) = &settings.request_data {
+        let accepted = self
+            .options
+            .accept(&request::head(request))
+            .map_err(|err| InternalError::from_response(err, request::respond(err.to_http())))?;
+        let (mut response, session, frames) = actix_ws::handle(request, stream)?;
+        response.headers_mut().insert(
+            HeaderName::from_static("sec-websocket-protocol"),
+            HeaderValue::from_static(accepted.protocol().sec_websocket_protocol()),
+        );
+        if let Some(set) = &self.request_data {
             set(request, &mut data);
         }
-        let (tx, rx) = mpsc::channel(MAX_WAITING);
-        let mut connection = WebSocket::new(self.executor.clone(), Received(rx), protocol)
+        let socket = Socket {
+            session,
+            frames: frames.max_frame_size(accepted.max_frame_size()),
+        };
+        let connection = WebSocketConnection::new(self.executor.clone(), accepted)
+            .request_options(&request::options(request))
             .connection_data(data)
-            .keepalive_timeout(TokioTimer::default(), settings.keepalive_timeout)
-            .connection_init_timeout(TokioTimer::default(), settings.connection_init_timeout)
-            .max_operations(settings.max_operations)
-            .max_operations_size(settings.max_operations_size)
-            .max_json_values(crate::request::options(request).max_json_values);
-        if let Some(callback) = settings.on_connection_init.clone() {
-            connection = connection.on_connection_init(move |payload| callback(payload));
-        }
-        if let Some(callback) = settings.on_ping.clone() {
-            connection = connection.on_ping(move |data, payload| callback(data, payload));
-        }
-        serve(request, stream, protocol, tx, connection)
+            .serve(socket, &Runtime::tokio());
+        actix_web::rt::spawn(connection);
+        Ok(response)
     }
 }
 
@@ -300,142 +197,66 @@ impl Handler<(HttpRequest, web::Payload)> for GraphQLSubscription {
     }
 }
 
-fn protocol(request: &HttpRequest) -> Result<WebSocketProtocols, Error> {
-    request
-        .headers()
-        .get("sec-websocket-protocol")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|protocols| {
-            protocols
-                .split(',')
-                .find_map(|p| WebSocketProtocols::from_str(p.trim()).ok())
-        })
-        .ok_or_else(|| actix_web::error::ErrorBadRequest(ParseGraphQLProtocolError))
+struct Socket {
+    session: Session,
+    frames: MessageStream,
 }
 
-/// Hands the messages of the client over to `tx`, and what `gql_stream` makes
-/// of them back to the client.
-fn serve(
-    request: &HttpRequest,
-    stream: web::Payload,
-    protocol: WebSocketProtocols,
-    tx: mpsc::Sender<Bytes>,
-    mut gql_stream: WebSocket<Received>,
-) -> Result<HttpResponse, Error> {
-    let max_message_size = crate::request::options(request).max_json_size;
-    let (mut response, mut session, msg_stream) = actix_ws::handle(request, stream)?;
+impl WsTransport for Socket {
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<WsFrame>> {
+        Poll::Ready(Some(
+            match poll!(Pin::new(&mut self.frames).poll_next(cx)) {
+                Some(Ok(message)) => frame(message),
+                Some(Err(ProtocolError::Overflow)) => WsFrame::TooLarge,
+                Some(Err(_)) | None => return Poll::Ready(None),
+            },
+        ))
+    }
 
-    // Echo back the negotiated subprotocol so clients can verify it.
-    response.headers_mut().insert(
-        actix_http::header::HeaderName::from_static("sec-websocket-protocol"),
-        actix_http::header::HeaderValue::from_static(protocol.sec_websocket_protocol()),
-    );
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
+        Pin::new(&mut self.session)
+            .poll_ready(cx)
+            .map_err(|_| WsClosed)
+    }
 
-    actix_web::rt::spawn(async move {
-        let mut last_heartbeat = Instant::now();
-        let mut continuation: Vec<u8> = Vec::new();
-        let mut heartbeat = tokio::time::interval_at(
-            tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
-            HEARTBEAT_INTERVAL,
-        );
+    fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed> {
+        let message = match message {
+            WsMessage::Text(text) => Message::Text(text.into()),
+            WsMessage::Part { bytes, place } => Message::Continuation(match place {
+                WsPart::First => Item::FirstText(bytes),
+                WsPart::Middle => Item::Continue(bytes),
+                WsPart::Last => Item::Last(bytes),
+            }),
+            WsMessage::Ping => Message::Ping(web::Bytes::new()),
+            WsMessage::Pong(payload) => Message::Pong(payload),
+            WsMessage::Close(code, reason) => Message::Close(Some(CloseReason {
+                code: CloseCode::from(code.code()),
+                description: Some(reason),
+            })),
+        };
+        Pin::new(&mut self.session)
+            .start_send(message)
+            .map_err(|_| WsClosed)
+    }
 
-        let mut msg_stream = Box::pin(msg_stream);
-
-        loop {
-            tokio::select! {
-                ws_msg = msg_stream.next(), if tx.capacity() > 0 => {
-                    match ws_msg {
-                        Some(Ok(actix_ws::Message::Ping(bytes))) => {
-                            last_heartbeat = Instant::now();
-                            if session.pong(&bytes).await.is_err() {
-                                break;
-                            }
-                        }
-                        Some(Ok(actix_ws::Message::Pong(_))) => {
-                            last_heartbeat = Instant::now();
-                        }
-                        Some(Ok(actix_ws::Message::Text(text))) => {
-                            if tx.try_send(text.into_bytes()).is_err() {
-                                break;
-                            }
-                        }
-                        Some(Ok(actix_ws::Message::Binary(bytes))) => {
-                            if tx.try_send(bytes).is_err() {
-                                break;
-                            }
-                        }
-                        Some(Ok(actix_ws::Message::Continuation(item))) => {
-                            let (actix_ws::Item::FirstText(bytes)
-                            | actix_ws::Item::FirstBinary(bytes)
-                            | actix_ws::Item::Continue(bytes)
-                            | actix_ws::Item::Last(bytes)) = &item;
-                            if continuation.len() + bytes.len() > max_message_size {
-                                let _ = session.close(Some(too_large())).await;
-                                break;
-                            }
-                            match item {
-                                actix_ws::Item::FirstText(bytes)
-                                | actix_ws::Item::FirstBinary(bytes) => {
-                                    continuation = bytes.to_vec();
-                                }
-                                actix_ws::Item::Continue(bytes) => {
-                                    continuation.extend_from_slice(&bytes);
-                                }
-                                actix_ws::Item::Last(bytes) => {
-                                    continuation.extend_from_slice(&bytes);
-                                    let message = std::mem::take(&mut continuation);
-                                    if tx.try_send(message.into()).is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        Some(Ok(actix_ws::Message::Close(_))) | None => break,
-                        Some(Err(_)) => break,
-                        _ => {}
-                    }
-                }
-                gql_response = gql_stream.next() => {
-                    match gql_response {
-                        Some(WsMessage::Text(text)) => {
-                            if session.text(text).await.is_err() {
-                                break;
-                            }
-                        }
-                        Some(WsMessage::Close(code, msg)) => {
-                            let _ = session
-                                .close(Some(actix_ws::CloseReason {
-                                    code: actix_ws::CloseCode::from(code),
-                                    description: Some(msg),
-                                }))
-                                .await;
-                            break;
-                        }
-                        None => break,
-                    }
-                }
-                _ = heartbeat.tick() => {
-                    // What the client answered is not read yet.
-                    if tx.capacity() == 0 {
-                        last_heartbeat = Instant::now();
-                    }
-                    if Instant::now().duration_since(last_heartbeat) > CLIENT_TIMEOUT {
-                        break;
-                    }
-                    if session.ping(b"").await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-
-    Ok(response)
+    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
+        Pin::new(&mut self.session)
+            .poll_flush(cx)
+            .map_err(|_| WsClosed)
+    }
 }
 
-fn too_large() -> actix_ws::CloseReason {
-    actix_ws::CloseReason {
-        code: actix_ws::CloseCode::Size,
-        description: Some("The message is too large".to_string()),
+fn frame(message: Message) -> WsFrame {
+    let part = |bytes, is_last| WsFrame::Part { bytes, is_last };
+    match message {
+        Message::Text(text) => WsFrame::Message(text.into_bytes()),
+        Message::Binary(bytes) => WsFrame::Message(bytes),
+        Message::Continuation(
+            Item::FirstText(bytes) | Item::FirstBinary(bytes) | Item::Continue(bytes),
+        ) => part(bytes, false),
+        Message::Continuation(Item::Last(bytes)) => part(bytes, true),
+        Message::Ping(payload) => WsFrame::Ping(payload),
+        Message::Pong(_) | Message::Nop => WsFrame::Alive,
+        Message::Close(_) => WsFrame::Close,
     }
 }

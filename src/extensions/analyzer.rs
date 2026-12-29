@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use futures_util::lock::Mutex;
+use futures_util::{FutureExt, StreamExt, TryFutureExt, stream::BoxStream};
 
 use crate::{
     Response, ServerError, ValidationResult,
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextRequest, NextValidation,
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextRequest, NextSubscribe,
+        NextValidation,
     },
     value,
 };
@@ -16,7 +17,8 @@ use crate::{
 /// Analyzer extension
 ///
 /// This extension will output the `analyzer` field containing `complexity` and
-/// `depth` in the response extension of each query.
+/// `depth` in the response extension of each query and mutation, and in that of the first
+/// event of each subscription.
 pub struct Analyzer;
 
 impl ExtensionFactory for Analyzer {
@@ -27,7 +29,24 @@ impl ExtensionFactory for Analyzer {
 
 #[derive(Default)]
 struct AnalyzerExtension {
-    validation_result: Mutex<Option<ValidationResult>>,
+    /// What the next response has.
+    analysis: Arc<Mutex<Option<ValidationResult>>>,
+}
+
+fn with_analysis(analysis: &Mutex<Option<ValidationResult>>, response: Response) -> Response {
+    let analysis = analysis
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    match analysis {
+        Some(ValidationResult {
+            complexity, depth, ..
+        }) => response.extension(
+            "analyzer",
+            value!({ "complexity": complexity, "depth": depth }),
+        ),
+        None => response,
+    }
 }
 
 impl Extension for AnalyzerExtension {
@@ -36,20 +55,19 @@ impl Extension for AnalyzerExtension {
         ctx: &'a ExtensionContext<'_>,
         next: NextRequest<'a>,
     ) -> BoxFuture<'a, Response> {
-        Box::pin(async move {
-            let mut resp = next.run(ctx).await;
-            let validation_result = self.validation_result.lock().await.take();
-            if let Some(validation_result) = validation_result {
-                resp = resp.extension(
-                    "analyzer",
-                    value! ({
-                        "complexity": validation_result.complexity,
-                        "depth": validation_result.depth,
-                    }),
-                );
-            }
-            resp
-        })
+        let response = next.run(ctx);
+        Box::pin(response.map(|response| with_analysis(&self.analysis, response)))
+    }
+
+    fn subscribe<'s>(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        stream: BoxStream<'s, Response>,
+        next: NextSubscribe<'_>,
+    ) -> BoxStream<'s, Response> {
+        let analysis = self.analysis.clone();
+        let stream = next.run(ctx, stream);
+        Box::pin(stream.map(move |response| with_analysis(&analysis, response)))
     }
 
     fn validation<'a>(
@@ -57,11 +75,15 @@ impl Extension for AnalyzerExtension {
         ctx: &'a ExtensionContext<'_>,
         next: NextValidation<'a>,
     ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
-        Box::pin(async move {
-            let res = next.run(ctx).await?;
-            *self.validation_result.lock().await = Some(res);
-            Ok(res)
-        })
+        let validation = next.run(ctx);
+        Box::pin(validation.inspect_ok(|result| {
+            let mut analysis = self.analysis.lock().unwrap_or_else(PoisonError::into_inner);
+            *analysis = Some(*result);
+        }))
+    }
+
+    fn has_resolve(&self) -> bool {
+        false
     }
 }
 
@@ -131,5 +153,35 @@ mod tests {
                 "depth": 3,
             }))
         );
+    }
+
+    #[tokio::test]
+    async fn a_subscription_is_analyzed_once() {
+        use futures_util::{StreamExt, stream};
+
+        struct Subscription;
+
+        #[Subscription(internal)]
+        impl Subscription {
+            #[graphql(complexity = 7)]
+            async fn ticks(&self) -> impl futures_util::Stream<Item = i32> {
+                stream::iter([1, 2])
+            }
+        }
+
+        let schema = Schema::build(Query, EmptyMutation, Subscription)
+            .extension(extensions::Analyzer)
+            .finish()
+            .unwrap();
+        let of_all = |query| {
+            let responses = schema.execute_stream(query);
+            responses.map(|mut it| it.extensions.remove("analyzer"))
+        };
+        let costs = value!({ "complexity": 7, "depth": 1 });
+        let ticks = of_all("subscription { ticks }").collect::<Vec<_>>().await;
+        assert_eq!(ticks, [Some(costs), None]);
+        let costs = value!({ "complexity": 1, "depth": 1 });
+        let value = of_all("{ value }").collect::<Vec<_>>().await;
+        assert_eq!(value, [Some(costs)]);
     }
 }

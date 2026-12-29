@@ -21,6 +21,8 @@ impl Item {
     }
 
     async fn sum(&self, numbers: Vec<i32>) -> i32 {
+        // It holds its argument while the others are asked.
+        tokio::task::yield_now().await;
         numbers.into_iter().sum()
     }
 
@@ -44,6 +46,7 @@ impl Query {
     }
 
     async fn length(&self, text: String) -> usize {
+        tokio::task::yield_now().await;
         text.len()
     }
 
@@ -96,9 +99,9 @@ fn doubling(levels: usize) -> String {
 
 #[tokio::test]
 async fn fragments_do_not_multiply_without_an_end() {
-    let schema = build().limit_recursive_depth(100).finish().unwrap();
-    let response = schema.execute(doubling(40)).await;
-    assert_eq!(refusal(response), (ErrorCode::TooManySelections, 250_000));
+    let schema = build().finish().unwrap();
+    let response = schema.execute(doubling(30)).await;
+    assert_eq!(refusal(response), (ErrorCode::TooManySelections, 50_000));
 }
 
 #[tokio::test]
@@ -172,12 +175,12 @@ async fn a_response_has_so_many_errors_only() {
     assert!(response.is_request_error());
 
     // There are 100 items.
-    let aliases = (0..1001)
+    let aliases = (0..101)
         .map(|n| format!("a{n}: broken "))
         .collect::<String>();
     let schema = build().finish().unwrap();
     let response = schema.execute(format!("{{ items {{ {aliases} }} }}")).await;
-    assert_cut(&response, 100_000);
+    assert_cut(&response, 10_000);
 }
 
 #[tokio::test]
@@ -233,9 +236,9 @@ async fn a_variable_is_not_read_without_an_end() {
     };
     // 40 KB for 12,000,000 numbers, and those of the request.
     let response = schema.execute(query(2000).variables(numbers(6000))).await;
-    assert_too_many_values(&response, 10_000_000);
-    let response = schema.execute(query(300).variables(numbers(6000))).await;
-    assert_eq!(response.data, value!({ "count": 1_800_000 }));
+    assert_too_many_values(&response, 250_000);
+    let response = schema.execute(query(40).variables(numbers(6000))).await;
+    assert_eq!(response.data, value!({ "count": 240_000 }));
 
     // The same as defaults, and in fields of their own.
     let default = vec!["1"; 6000].join(" ");
@@ -245,10 +248,10 @@ async fn a_variable_is_not_read_without_an_end() {
         "query($t: String!) {{ {} }}",
         fields.collect::<String>()
     ));
-    assert_too_many_values(&schema.execute(request.variables(text)).await, 10_000_000);
+    assert_too_many_values(&schema.execute(request.variables(text)).await, 250_000);
     let items = "{numbers: $n}".repeat(2000);
     let query = format!("query($n: [Int!] = [{default}]) {{ count(numbers: [{items}]) }}");
-    assert_too_many_values(&schema.execute(query).await, 10_000_000);
+    assert_too_many_values(&schema.execute(query).await, 250_000);
 }
 
 #[tokio::test]
@@ -284,9 +287,9 @@ async fn a_request_can_always_read_its_own_values() {
     let request = Request::new(query).variables(numbers(100_000));
     let response = schema.execute(request).await;
     assert_eq!(response.data, value!({ "item": { "sum": 100_000 } }));
-    let query = format!("{{ item {{ sum(numbers: [{}]) }} }}", "1 ".repeat(100_000));
+    let query = format!("{{ item {{ sum(numbers: [{}]) }} }}", "1 ".repeat(40_000));
     let response = schema.execute(query).await;
-    assert_eq!(response.data, value!({ "item": { "sum": 100_000 } }));
+    assert_eq!(response.data, value!({ "item": { "sum": 40_000 } }));
 }
 
 #[tokio::test]
@@ -380,4 +383,107 @@ async fn the_requests_of_a_batch_have_so_many_selections_only() {
         let refused = refusal(responses.next().unwrap());
         assert_eq!(refused, (ErrorCode::TooManySelections, 5));
     }
+}
+
+/// A document that is one item too long is refused while it is parsed, and so before the
+/// selections are counted.
+#[tokio::test]
+async fn a_document_has_so_many_items() {
+    let schema = build().finish().unwrap();
+    let too_many = (ErrorCode::TooManyDocumentItems, 50_000);
+    for (open, item, close) in [
+        ("{ item { ", "id ", "} }"),
+        ("{ item { ", "...{ id } ", "} }"),
+        ("{ count(numbers: [", "{} ", "]) }"),
+        ("{ size(any: [", "1 ", "]) }"),
+        ("{ size(any: {", "a: 1 ", "}) }"),
+        ("{ item(", "a: 1 ", ") { id } }"),
+        ("{ item ", "@a ", "{ id } }"),
+        ("query(", "$a: Int ", ") { item { id } }"),
+    ] {
+        let query = format!("{open}{}{close}", item.repeat(50_000));
+        let response = schema.execute(query).await;
+        assert_eq!(refusal(response), too_many, "{open}");
+    }
+
+    // The operation, its two fields, the argument and the list with its item.
+    let query = "{ item { sum(numbers: [1]) } }";
+    let schema = build().limit_document_items(5).finish().unwrap();
+    assert_eq!(schema.execute(query).await.errors, []);
+    let schema = build().limit_document_items(4).finish().unwrap();
+    let response = schema.execute(query).await;
+    assert_eq!(
+        response.errors[0].locations(),
+        [Pos {
+            line: 1,
+            column: 24
+        }]
+    );
+    assert_eq!(
+        response.errors[0].message,
+        "the document has too many items"
+    );
+    assert_eq!(refusal(response), (ErrorCode::TooManyDocumentItems, 4));
+    // The variables have a limit of their own.
+    let variables = Variables::from_value(value!({ "n": (vec![1; 100]) }));
+    let query = "query($n: [Int!]!) { item { sum(numbers: $n) } }";
+    let schema = build().limit_document_items(7).finish().unwrap();
+    let response = schema
+        .execute(Request::new(query).variables(variables))
+        .await;
+    assert_eq!(response.data, value!({ "item": { "sum": 100 } }));
+}
+
+#[tokio::test]
+async fn the_documents_of_a_batch_have_so_many_items_only() {
+    let schema = build()
+        .limit_document_items(7)
+        .document_cache(Default::default())
+        .finish()
+        .unwrap();
+    let batch = |queries: [&str; 4]| {
+        let batch = queries.into_iter().map(Request::new).collect();
+        schema.execute_batch(BatchRequest::Batch(batch))
+    };
+    let BatchResponse::Batch(responses) = batch([
+        "{ item { id } }",
+        "{ item { a: id } }",
+        "{ item { b: id } }",
+        "{ item { id } }",
+    ])
+    .await
+    else {
+        panic!("one response");
+    };
+    let [first, second, third, fourth] = responses.try_into().unwrap();
+    assert_eq!(first.errors, []);
+    assert_eq!(second.errors, []);
+    assert_eq!(refusal(third), (ErrorCode::TooManyDocumentItems, 7));
+    // It is known, so there is nothing to parse.
+    assert_eq!(fourth.errors, []);
+
+    // The next batch has as many again.
+    let BatchResponse::Batch(responses) = batch([
+        "{ item { b: id } }",
+        "{ item { c: id } }",
+        "{ item { id } }",
+        "{ item { id } }",
+    ])
+    .await
+    else {
+        panic!("one response");
+    };
+    assert!(responses.iter().all(Response::is_ok));
+}
+
+#[test]
+fn a_request_is_parsed_with_the_default_limit() {
+    let mut request = Request::new(format!("{{{}}}", "a ".repeat(49_999)));
+    assert!(request.parsed_query().is_ok());
+    let mut request = Request::new(format!("{{{}}}", "a ".repeat(50_000)));
+    let error = request.parsed_query().unwrap_err();
+    assert_eq!(
+        refusal(Response::from_errors(vec![error])),
+        (ErrorCode::TooManyDocumentItems, 50_000)
+    );
 }

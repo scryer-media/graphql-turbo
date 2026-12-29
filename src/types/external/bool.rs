@@ -3,13 +3,15 @@
 
 use crate::{
     InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
-    resolver_utils::{Returned, View},
+    resolver_utils::{Returned, Shown, View},
 };
 
 /// The `Boolean` scalar type represents `true` or `false`.
 #[Scalar(internal, name = "Boolean")]
 impl ScalarType for bool {
     const LOOKS: bool = true;
+
+    const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
 
     fn parse(value: Value) -> InputValueResult<Self> {
         Self::parse_ref(&value)

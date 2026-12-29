@@ -134,9 +134,9 @@ async fn header_of_a_response() {
         // One further down takes nothing from the one around it.
         ("{ hinted { plain { id } } }", "no-store"),
         ("{ hinted { plainForty { id } } }", "max-age=40"),
-        // An interface has only what its field says.
+        // An interface has what its field says, and what the objects do that it can be.
         ("{ node { id } }", "no-store"),
-        ("{ nodeSixty { id } }", "max-age=60"),
+        ("{ nodeSixty { id } }", "max-age=20"),
         ("{ nodeSixty { id ... on Item { id } } }", "max-age=20"),
         // These have no place to say something, and are not cached.
         ("{ __typename }", "no-store"),
@@ -179,7 +179,7 @@ async fn default_max_age() {
         ("{ numberSixty number }", "max-age=45"),
         ("{ hinted { id } }", "max-age=50"),
         ("{ hinted { plain { id } } }", "max-age=45"),
-        ("{ node { id } }", "max-age=45"),
+        ("{ node { id } }", "max-age=20"),
         ("{ plainSixty { id } }", "max-age=60"),
         ("{ plain { ten } }", "max-age=10"),
     ] {

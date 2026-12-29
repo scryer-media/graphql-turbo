@@ -8,7 +8,7 @@
 
 use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
-use syn::Ident;
+use syn::{Ident, Type};
 
 use crate::{
     args::{self, CacheControl},
@@ -196,7 +196,7 @@ pub struct Desc {
     /// The variant of `TypeKind`.
     kind: &'static str,
     rust_name: String,
-    pub qualified: String,
+    pub listed: String,
     pub description: String,
     /// What the fields are, if it has any.
     fields: Option<FieldTable>,
@@ -217,12 +217,12 @@ impl Desc {
         let all_default = parts.iter().all(|(_, value)| is_default(value));
         let more = (fields.is_none() || !all_default).then(|| {
             let of = Ident::new(&format!("{kind}Desc"), Span::call_site());
-            entry(quote!(#crate_name::registry::#of), parts)
+            entry(quote!(#crate_name::__private::#of), parts)
         });
         Self {
             kind,
             rust_name: rust_name.to_owned(),
-            qualified: format!("{name}!"),
+            listed: format!("[{name}!]!"),
             description: type_description(description),
             fields: fields.cloned(),
             more,
@@ -238,7 +238,7 @@ impl Desc {
     /// What it has if there is nothing else than fields.
     fn default(&self, crate_name: &syn::Path) -> TokenStream {
         let desc = Ident::new(&format!("{}Desc", self.kind), Span::call_site());
-        quote!(#crate_name::registry::#desc::DEFAULT)
+        quote!(#crate_name::__private::#desc::DEFAULT)
     }
 
     /// The `TypeKind` for these fields, `None` if there is nothing but what each has.
@@ -251,7 +251,7 @@ impl Desc {
         let more = self.more.clone();
         let more = more.unwrap_or_else(|| self.default(crate_name));
         Some(
-            code!([crate_name, kind, more; entries] &#crate_name::registry::TypeKind::#kind(&[ #(#entries),* ], &#more)),
+            code!([crate_name, kind, more; entries] &#crate_name::__private::TypeKind::#kind(&[ #(#entries),* ], &#more)),
         )
     }
 
@@ -270,10 +270,10 @@ impl Desc {
         let (types, texts) = (columns.tuple()?, &columns.texts);
         let extra = self.kind(crate_name, columns);
         let make = Ident::new(make, Span::call_site());
-        let (qualified, description) = (&self.qualified, &self.description);
+        let (listed, description) = (&self.listed, &self.description);
         Some(
-            code! {[crate_name, make, ident, qualified, description, texts, types, members, extra]
-                #crate_name::#make! { #ident #qualified #description #texts #types #members #extra }
+            code! {[crate_name, make, ident, listed, description, texts, types, members, extra]
+                #crate_name::#make! { #ident #listed #description #texts #types #members #extra }
             },
         )
     }
@@ -284,7 +284,7 @@ impl Desc {
         let Self {
             kind,
             rust_name,
-            qualified,
+            listed,
             description,
             fields,
             more,
@@ -302,7 +302,7 @@ impl Desc {
                 let make = Ident::new(make, Span::call_site());
                 let (types, texts) = (columns.tuple(), &columns.texts);
                 let extra = extra.map(|extra| quote!(, #extra));
-                code!([make, types, rust_name, qualified, description, texts, extra] #make::<#types>(#rust_name, #qualified, #description, #texts #extra))
+                code!([make, types, rust_name, listed, description, texts, extra] #make::<#types>(#rust_name, #listed, #description, #texts #extra))
             }
             fields => {
                 let variant = match fields {
@@ -315,22 +315,22 @@ impl Desc {
                     Some(fields) => quote!(#fields, &#more),
                     None => more,
                 };
-                code! {[rust_name, qualified, description, crate_name, variant, parts]
+                code! {[rust_name, listed, description, crate_name, variant, parts]
                     of(
                         #rust_name,
-                        #qualified,
+                        #listed,
                         #description,
-                        &#crate_name::registry::TypeKind::#variant(#parts)
+                        &#crate_name::__private::TypeKind::#variant(#parts)
                     )
                 }
             }
         };
         code! {[crate_name, table]
             #[doc(hidden)]
-            const TYPE_REF: #crate_name::registry::TypeRef = {
-                static TABLE: #crate_name::registry::TypeTable =
-                    #crate_name::registry::TypeTable::#table;
-                #crate_name::registry::TypeRef::new(&TABLE)
+            const TYPE_REF: #crate_name::__private::TypeRef = {
+                static TABLE: #crate_name::__private::TypeTable =
+                    #crate_name::__private::TypeTable::#table;
+                #crate_name::__private::TypeRef::new(&TABLE)
             };
         }
     }
@@ -357,32 +357,32 @@ pub struct InputParts {
 /// its type.
 pub fn input_parts(
     crate_name: &syn::Path,
-    value: &InputValue<'_>,
+    this: &InputValue<'_>,
     ty: &TokenStream,
 ) -> Option<InputParts> {
     let InputValue {
         name: _,
         default,
         default_text,
+        number: _,
         deprecation: dep,
         visible: vis,
         inaccessible,
         tags,
         secret,
         pattern,
-    } = value;
+    } = this;
     let default_value = match default {
         Some(value) => {
             if mentions_self(value) {
                 return None;
             }
             Some(if let Some(text) = default_text {
-                code!([crate_name, text] ::std::option::Option::Some(#crate_name::registry::DefaultValue::Text(#text)))
+                code!([crate_name, text] ::std::option::Option::Some(#crate_name::__private::DefaultValue::Text(#text)))
             } else {
-                code! {[crate_name, ty, value]
-                    ::std::option::Option::Some(#crate_name::registry::DefaultValue::Code(
-                        || #crate_name::registry::default_text::<#ty>(&#value)
-                    ))
+                let text = this.computed_text(crate_name, ty)?;
+                code! {[crate_name, text]
+                    ::std::option::Option::Some(#crate_name::__private::DefaultValue::Code(|| #text))
                 }
             })
         }
@@ -399,7 +399,7 @@ pub fn input_parts(
         let vis = visible(vis)?;
         let tags = str_slice(tags);
         Some(entry(
-            quote!(#crate_name::registry::InputValueExtra),
+            quote!(#crate_name::__private::InputValueExtra),
             &[
                 ("deprecation", dep),
                 ("visible", vis),
@@ -426,9 +426,31 @@ fn opt_ref(value: Option<TokenStream>) -> TokenStream {
     }
 }
 
+/// Adds a text to those of a table. How many bytes it has is before it, as the character
+/// that is so many after a space, so that nobody looks for the end of a text. The library
+/// reads them with `Texts`.
+pub fn push_text(texts: &mut String, text: &str) {
+    /// All characters from the space on, without the surrogates.
+    const MOST: usize = 0x10_f7df;
+    let mut left = text.len();
+    loop {
+        let after = left.min(MOST) + 0x20;
+        let after = after + if after < 0xd800 { 0 } else { 0x800 };
+        let length = u32::try_from(after).ok().and_then(char::from_u32);
+        texts.push(length.unwrap_or(char::MAX));
+        // The last character stands for that many and for what the next one says.
+        match left.checked_sub(MOST) {
+            Some(more) => left = more,
+            None => break,
+        }
+    }
+    texts.push_str(text);
+}
+
 /// A field or an argument in a table.
 pub struct Column {
-    /// The name and the description, with a `\0` between them.
+    /// The name and the description, and the default value of an argument, see
+    /// [`push_text`].
     texts: String,
     ty: TokenStream,
     /// What else there is, if there is something.
@@ -436,25 +458,22 @@ pub struct Column {
 }
 
 impl Column {
-    /// `None` if the table cannot say it: no text has a `\0` in it, and there is no
-    /// difference between an empty description and none.
+    /// `None` if the table cannot say it: there is no difference between an empty
+    /// description and none.
     fn new(
         [name, description]: [Option<&str>; 2],
         ty: TokenStream,
         more: Option<TokenStream>,
     ) -> Option<Self> {
-        let (name, text) = (name?, description.unwrap_or_default());
-        let is_text = |text: &str| !text.contains('\0');
-        (description != Some("") && is_text(name) && is_text(text)).then(|| Self {
-            texts: format!("{name}\0{text}"),
-            ty,
-            more,
-        })
+        if description == Some("") {
+            return None;
+        }
+        let mut texts = String::new();
+        push_text(&mut texts, name?);
+        push_text(&mut texts, description.unwrap_or_default());
+        Some(Self { texts, ty, more })
     }
 }
-
-/// What is between the name and the default value of an argument in a table.
-const DEFAULT: char = '\u{1}';
 
 /// How many types the tuples may have that the library has a list of types for.
 pub const MOST_IN_TUPLE: usize = 16;
@@ -473,7 +492,7 @@ fn tuple(crate_name: &syn::Path, items: &[impl ToTokens]) -> Option<TokenStream>
     let all = groups.fold(last, |rest, items| {
         count += items.len();
         let count = Literal::usize_unsuffixed(count);
-        quote!(#crate_name::registry::Joined<#count, ( #(#items,)* ), #rest>)
+        quote!(#crate_name::__private::Joined<#count, ( #(#items,)* ), #rest>)
     });
     Some(quote!((#all)))
 }
@@ -505,15 +524,15 @@ impl ToTokens for Columns {
             more,
         } = self;
         let types = match self.tuple() {
-            Some(types) if *input => quote!(<#types as #crate_name::registry::InputTypes>::LIST),
-            Some(types) => quote!(<#types as #crate_name::registry::OutputTypes>::LIST),
+            Some(types) if *input => quote!(<#types as #crate_name::__private::InputTypes>::LIST),
+            Some(types) => quote!(<#types as #crate_name::__private::OutputTypes>::LIST),
             None => {
                 let types = types.iter().map(|ty| type_ref(crate_name, ty, *input));
                 quote!(&[ #(#types),* ])
             }
         };
         tokens.extend(code! {[crate_name, texts, types; more]
-            #crate_name::registry::Columns(#texts, #types, &[ #(#more),* ])
+            #crate_name::__private::Columns(#texts, #types, &[ #(#more),* ])
         });
     }
 }
@@ -523,9 +542,6 @@ fn columns(crate_name: &syn::Path, columns: &[Column], input: bool) -> Columns {
     let mut texts = String::new();
     let mut more = Vec::new();
     for (index, column) in columns.iter().enumerate() {
-        if index > 0 {
-            texts.push('\0');
-        }
         texts.push_str(&column.texts);
         if let Some(entry) = &column.more {
             more.push(quote!((#index, #entry)));
@@ -553,9 +569,9 @@ impl ToTokens for FieldTable {
             Self::Columns(columns) => {
                 let crate_name = &columns.crate_name;
                 tokens.extend(if columns.input {
-                    quote!(#crate_name::registry::InputFields::Described(#columns))
+                    quote!(#crate_name::__private::InputFields::Described(#columns))
                 } else {
-                    quote!(#crate_name::registry::ObjectFields::Described(#columns))
+                    quote!(#crate_name::__private::ObjectFields::Described(#columns))
                 });
             }
             Self::Other(fields) => fields.to_tokens(tokens),
@@ -591,22 +607,19 @@ pub fn input_value(
         default_value,
         extra,
     } = input_parts(crate_name, value, ty)?;
-    // Nearly every default is a literal, which goes in the text.
-    let in_text = |text: &&String| !text.contains('\0') && !value.name.contains(DEFAULT);
-    let default = (value.default.as_ref())
-        .and(value.default_text.as_ref())
-        .filter(in_text);
+    // Nearly every default is a literal, which goes in the texts. None is empty.
+    let default = value.default.as_ref().and(value.default_text.as_ref());
     let default_value = default_value.filter(|_| default.is_none());
-    let named = default.map(|text| format!("{}{DEFAULT}{text}", value.name));
-    let name = named.as_deref().unwrap_or(value.name);
     let more = (extra.is_some() || default_value.is_some()).then(|| {
         let default_value = default_value.unwrap_or_else(|| opt_str(None));
         entry(
-            quote!(#crate_name::registry::InputMore),
+            quote!(#crate_name::__private::InputMore),
             &[("default_value", default_value), ("extra", opt_ref(extra))],
         )
     });
-    Column::new([Some(name), description], ty.clone(), more)
+    let mut column = Column::new([Some(value.name), description], ty.clone(), more)?;
+    push_text(&mut column.texts, default.map_or("", String::as_str));
+    Some(column)
 }
 
 /// The `FieldExtra` of a field, and `None` in it if it is at its default. `None` when
@@ -650,7 +663,7 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
     let override_from = opt_str(*override_from);
     let requires_scopes = str_slice(requires_scopes);
     Some(Some(entry(
-        quote!(#crate_name::registry::FieldExtra),
+        quote!(#crate_name::__private::FieldExtra),
         &[
             ("deprecation", dep),
             ("cache_control", cc),
@@ -689,7 +702,7 @@ pub fn field(
             })
         }
     };
-    let more = more.map(|more| quote!(#crate_name::registry::FieldMore::#more));
+    let more = more.map(|more| quote!(#crate_name::__private::FieldMore::#more));
     Column::new([Some(field.name), description], ty.clone(), more)
 }
 
@@ -786,7 +799,7 @@ pub fn object_desc(
 /// The references of these types, each of which has to be an `of`, as a slice.
 fn type_refs(crate_name: &syn::Path, types: &[TokenStream], of: &str) -> TokenStream {
     if let Some(types) = tuple(crate_name, types).filter(|_| of == "OutputType") {
-        return quote!(<#types as #crate_name::registry::OutputTypes>::LIST);
+        return quote!(<#types as #crate_name::__private::OutputTypes>::LIST);
     }
     let of = Ident::new(of, Span::call_site());
     code!([crate_name, of; types] &[ #(<#types as #crate_name::#of>::TYPE_REF),* ])
@@ -806,7 +819,7 @@ pub fn merged(
         .collect::<Option<Vec<_>>>()?;
     let members = type_refs(crate_name, &members, of);
     Some(FieldTable::Other(
-        quote!(#crate_name::registry::ObjectFields::Merged(#members)),
+        quote!(#crate_name::__private::ObjectFields::Merged(#members)),
     ))
 }
 
@@ -882,6 +895,23 @@ pub fn rust_name(ty: &TokenStream) -> String {
     ty.to_string().replace(' ', "")
 }
 
+/// The same for a type without them: the path to it, if it is in another module. `name` is
+/// the last part of that.
+pub fn path_name(ty: &Type, name: &str) -> String {
+    match ty {
+        Type::Path(ty) if ty.path.segments.len() > 1 => {
+            let parts: Vec<_> = ty
+                .path
+                .segments
+                .iter()
+                .map(|it| it.ident.to_string())
+                .collect();
+            parts.join("::")
+        }
+        _ => name.to_owned(),
+    }
+}
+
 /// The `TYPE_REF` of an object that registers itself in code.
 pub fn object_ref(crate_name: &syn::Path) -> TokenStream {
     let create = quote!(<Self as #crate_name::OutputType>::create_type_info);
@@ -893,15 +923,15 @@ pub fn object_ref(crate_name: &syn::Path) -> TokenStream {
 pub fn one_of_ref(crate_name: &syn::Path, members: &[TokenStream]) -> TokenStream {
     let create = quote!(<Self as #crate_name::OutputType>::create_type_info);
     let members = type_refs(crate_name, members, "OutputType");
-    let kind = quote!(&#crate_name::registry::TypeKind::OneOf(#members));
+    let kind = quote!(&#crate_name::__private::TypeKind::OneOf(#members));
     code_ref(crate_name, &quote!(coded(#create, #kind)))
 }
 
 fn code_ref(crate_name: &syn::Path, table: &TokenStream) -> TokenStream {
     code! {[crate_name, table]
         #[doc(hidden)]
-        const TYPE_REF: #crate_name::registry::TypeRef = #crate_name::registry::TypeRef::new(
-            const { &#crate_name::registry::TypeTable::#table },
+        const TYPE_REF: #crate_name::__private::TypeRef = #crate_name::__private::TypeRef::new(
+            const { &#crate_name::__private::TypeTable::#table },
         );
     }
 }
@@ -924,4 +954,36 @@ pub fn type_info(
             #create
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_text;
+
+    #[test]
+    fn the_length_of_a_text_is_before_it() {
+        let with_length = |length: usize| {
+            let mut texts = String::new();
+            push_text(&mut texts, &"x".repeat(length));
+            texts.trim_end_matches('x').to_owned()
+        };
+        for (length, expected) in [
+            (0, " "),
+            (1, "!"),
+            (94, "~"),
+            (95, "\u{7f}"),
+            (0xd7df, "\u{d7ff}"),
+            (0xd7e0, "\u{e000}"),
+            (0x10_f7de, "\u{10fffe}"),
+            (0x10_f7df, "\u{10ffff} "),
+            (0x10_f7e1, "\u{10ffff}\""),
+        ] {
+            assert_eq!(with_length(length), expected, "{length}");
+        }
+        let mut texts = String::new();
+        for text in ["é", "", "a\0b"] {
+            push_text(&mut texts, text);
+        }
+        assert_eq!(texts, "\"é #a\0b");
+    }
 }

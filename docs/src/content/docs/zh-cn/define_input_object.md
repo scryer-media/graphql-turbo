@@ -120,7 +120,7 @@ pub struct CredentialsInput {
 }
 ```
 
-它在日志和错误中是 `<secret>`。启用特性 `secrecy` 后，类型为 `SecretString` 或 `SecretBox` 的字段不需要标记也会被隐藏。
+它在日志和错误中是 `<secret>`。启用特性 `secrecy` 后，类型为 `SecretString` 或 `SecretBox` 的字段不需要标记也会被隐藏。在日志中，schema 里不存在的参数或输入字段的值同样是 `<secret>`，因为它可能是某个保密名称的误写。
 
 ## 展开字段
 

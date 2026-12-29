@@ -2,12 +2,13 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use super::{Directive, directive::to_meta_directive_invocation, insert};
-use crate::hash::IndexMap;
+use crate::{__private::map_for, hash::IndexMap};
 use crate::{
     dynamic::SchemaError,
     registry::Text,
-    registry::{Deprecation, MetaEnumValue, MetaType, Registry, SchemaCoordinate},
+    registry::{Deprecation, EnumBuilder, MetaEnumValue, Registry, SchemaCoordinate},
 };
+use std::mem::take;
 
 /// A GraphQL enum item
 #[derive(Debug)]
@@ -86,6 +87,7 @@ impl Enum {
     impl_set_description!();
     impl_set_visible!();
     impl_directive!();
+    impl_set_requires_scopes!();
 
     /// Add an item
     #[inline]
@@ -113,42 +115,37 @@ impl Enum {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         if let Some(name) = &self.duplicate {
             return Err(SchemaError::Duplicate {
                 at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
-        let mut enum_values = IndexMap::default();
+        let mut enum_values = map_for(self.enum_values.len());
 
-        for item in self.enum_values.values() {
-            enum_values.insert(
-                item.name.clone(),
-                MetaEnumValue {
-                    name: item.name.clone(),
-                    description: item.description.clone(),
-                    deprecation: item.deprecation.clone(),
-                    visible: item.visible,
-                    inaccessible: item.inaccessible,
-                    tags: item.tags.clone(),
-                    directive_invocations: to_meta_directive_invocation(item.directives.clone()),
-                },
-            );
+        for item in self.enum_values.values_mut() {
+            let name = item.name.clone();
+            let mut meta = MetaEnumValue::described(take(&mut item.name), item.description.take());
+            meta.set_deprecation(take(&mut item.deprecation));
+            meta.set_visible(item.visible);
+            meta.set_inaccessible(item.inaccessible);
+            meta.set_tags(take(&mut item.tags));
+            meta.set_directive_invocations(to_meta_directive_invocation(take(
+                &mut item.directives,
+            )));
+            enum_values.insert(name, meta);
         }
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Enum {
-                name: self.name.clone(),
-                description: self.description.clone(),
-                enum_values,
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                tags: self.tags.clone(),
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
-                requires_scopes: self.requires_scopes.clone(),
-            },
+            EnumBuilder::new(self.name.clone(), enum_values)
+                .description(self.description.take())
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .tags(take(&mut self.tags))
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .requires_scopes(take(&mut self.requires_scopes))
+                .build(),
         );
 
         Ok(())

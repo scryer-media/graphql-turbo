@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use core::panic;
-use std::collections::HashSet;
-
-use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, Type};
+use syn::Error;
 
 use crate::{
     Mode,
     args::{self, RenameTarget, TypeDirectiveLocation},
-    assertion::{Also, Derived, TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
+    entry::About,
     static_desc,
     utils::{
-        GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
-        visible_fn, without_lifetimes,
+        GeneratorResult, Named, description_if_any, gen_directive_calls, get_crate_path,
+        type_name_of, without_lifetimes,
     },
+    variant::{check_unique, single_types},
 };
 
 pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> {
@@ -40,27 +38,29 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
     let ident = &union_args.ident;
     let type_params = union_args.generics.type_params().collect::<Vec<_>>();
     let (impl_generics, ty_generics, where_clause) = union_args.generics.split_for_impl();
-    let s = match &union_args.data {
-        Data::Enum(s) => s,
-        _ => return Err(Error::new_spanned(ident, "Union can only be applied to an enum.").into()),
-    };
-    let mut enum_names = Vec::new();
-    let mut enum_items = HashSet::new();
+    let parameters = parameters(&union_args.generics);
+    let variants = single_types(&union_args.data, ident, "Union")?;
+    check_unique(&variants)?;
     let mut type_into_impls = Vec::new();
     let type_name = union_args
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, union_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(union_args.internal),
+        union_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let inaccessible = union_args.inaccessible;
-    let tags = texts(&union_args.tags);
-    let desc = description(&union_args.attrs)?;
+    let desc = description_if_any(&union_args.attrs)?;
     let directives = gen_directive_calls(
         &crate_name,
         &union_args.directives,
         TypeDirectiveLocation::Union,
-    );
+    )?;
 
     let mut lazy_types = Vec::new();
 
@@ -72,78 +72,32 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
 
     let mut views = Vec::new();
 
-    for variant in s {
+    for (variant, ty) in variants {
         let enum_name = &variant.ident;
-        let ty = match variant.fields.style {
-            Style::Tuple if variant.fields.fields.len() == 1 => &variant.fields.fields[0],
-            Style::Tuple => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Only single value variants are supported",
-                )
-                .into());
-            }
-            Style::Unit => {
-                return Err(
-                    Error::new_spanned(enum_name, "Empty variants are not supported").into(),
-                );
-            }
-            Style::Struct => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Variants with named fields are not supported",
-                )
-                .into());
-            }
-        };
-
-        let mut ty = ty.parsed();
-        while let Type::Group(group) = ty {
-            ty = &*group.elem;
-        }
-
-        if matches!(ty, Type::Path(_) | Type::Macro(_)) {
-            // This validates that the field type wasn't already used
-            if !enum_items.insert(quote!(#ty).to_string()) {
-                return Err(
-                    Error::new_spanned(ty, "This type is already used in another variant").into(),
-                );
-            }
-
-            enum_names.push(enum_name);
-
-            let kind = if variant.flatten {
-                TypeKind::Union
-            } else {
-                TypeKind::Object
-            };
-            let assertion = assert_kind(
-                &crate_name,
-                &quote!(#(#type_params),*),
-                &without_lifetimes(ty),
-                kind,
-            );
-            type_into_impls.push(code! {[assertion, impl_generics, ty, ident, ty_generics, where_clause, enum_name]
-                #assertion
-
-                impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
-                    fn from(obj: #ty) -> Self {
-                        #ident::#enum_name(obj)
-                    }
-                }
-            });
-
-            lazy_types.push(LazyType {
-                ty: ty.clone(),
-                flatten: variant.flatten,
-            });
-
-            views.push(code! {[ident, enum_name, crate_name]
-                #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
-            });
+        let kind = if variant.flatten {
+            TypeKind::Union
         } else {
-            return Err(Error::new_spanned(ty, "Invalid type").into());
-        }
+            TypeKind::Object
+        };
+        let assertion = assert_kind(&crate_name, &parameters, &without_lifetimes(ty), kind);
+        type_into_impls.push(code! {[assertion, impl_generics, ty, ident, ty_generics, where_clause, enum_name]
+            #assertion
+
+            impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
+                fn from(obj: #ty) -> Self {
+                    #ident::#enum_name(obj)
+                }
+            }
+        });
+
+        lazy_types.push(LazyType {
+            ty: ty.clone(),
+            flatten: variant.flatten,
+        });
+
+        views.push(code! {[ident, enum_name, crate_name]
+            #ident::#enum_name(obj) => #crate_name::__private::Output::view(obj)
+        });
     }
 
     if lazy_types.is_empty() {
@@ -154,7 +108,14 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         .into());
     }
 
-    let visible = visible_fn(&union_args.visible);
+    let about = About {
+        description: desc,
+        visible: &union_args.visible,
+        inaccessible,
+        tags: &union_args.tags,
+        directives: &directives,
+    }
+    .build();
 
     let registry_types = |lazy_types: Vec<LazyType>| {
         lazy_types
@@ -181,7 +142,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
             }
         } else {
             code! {[crate_name, ty]
-                if let #crate_name::registry::MetaType::Union { possible_types: possible_types2, .. } =
+                if let ::std::option::Option::Some(#crate_name::__private::MetaType::Union { possible_types: possible_types2, .. }) =
                     registry.create_fake_output_type::<#ty>() {
                     ::std::iter::Extend::extend(&mut possible_types, possible_types2);
                 }
@@ -236,7 +197,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
     // Without resolvers no value is made or looked at.
     let view = (mode == Mode::Full).then(|| {
         code! {[crate_name; views]
-            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+            fn view(&self) -> #crate_name::__private::View<'_> {
                 match self { #(#views),* }
             }
         }
@@ -250,27 +211,23 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         let possible_types = possible_types(lazy_types.clone());
         let type_ref = type_ref(&lazy_types);
         let type_info = static_desc::type_info(&gql_typename, static_desc, || {
-            code! {[type_ref, crate_name, gql_typename, desc, visible, inaccessible; registry_types, possible_types, tags, directives]
+            code! {[type_ref, crate_name, gql_typename, about; registry_types, possible_types]
                     #type_ref
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                        registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                        registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Union, |registry| {
                             #(#registry_types)*
 
-                            #crate_name::registry::MetaType::Union {
-                                name: #gql_typename,
-                                description: #desc,
-                                possible_types: {
-                                    let mut possible_types = #crate_name::hash::set();
+                            #crate_name::__private::UnionBuilder::new(
+                                #gql_typename,
+                                {
+                                    let mut possible_types = #crate_name::__private::set();
                                     #(#possible_types)*
                                     possible_types
                                 },
-                                visible: #visible,
-                                inaccessible: #inaccessible,
-                                tags: ::std::vec![ #(#tags),* ],
-                                rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                                directive_invocations: ::std::vec![ #(#directives),* ],
-                            }
+                            )
+                            #about
+                            .build()
                         })
                     }
             }
@@ -279,7 +236,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         code! {[impl_generics, crate_name, ident, ty_generics, where_clause, view, type_info; type_into_impls]
             #(#type_into_impls)*
 
-            impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
+            impl #impl_generics #crate_name::__private::Output for #ident #ty_generics #where_clause {
                 #view
             }
 
@@ -302,6 +259,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
 
         for concrete in &union_args.concretes {
             let gql_typename = &concrete.name;
+            Named::Type.check(gql_typename, ident)?;
             let params = &concrete.params.0;
             let concrete_type = quote! { #ident<#type_lifetimes #(#params),*> };
 
@@ -315,63 +273,64 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
                 None
             };
 
-            let lazy_types = lazy_types
-                .clone()
-                .into_iter()
-                .map(|mut l| {
-                    match &mut l.ty {
-                        syn::Type::Path(p) => {
-                            let last_segment = p.path.segments.last_mut().unwrap();
-
-                            match last_segment.arguments {
-                                syn::PathArguments::None => {
-                                    if let Some(idx) = type_params
-                                        .iter()
-                                        .position(|p| p.ident == last_segment.ident)
-                                    {
-                                        let param = &params[idx];
-                                        l.ty = syn::parse2::<syn::Type>(quote!(#param)).unwrap();
-                                    }
-                                }
-                                syn::PathArguments::AngleBracketed(ref mut inner) => {
-                                    for arg in &mut inner.args {
-                                        let ty = match arg {
-                                            syn::GenericArgument::Type(t) => t,
-                                            syn::GenericArgument::AssocType(a) => &mut a.ty,
-                                            _ => continue,
-                                        };
-
-                                        // Check if the type is a generic parameter which we should
-                                        // convert to a concrete type
-                                        if let syn::Type::Path(ty_path) = ty
-                                            && let Some(idx) = type_params.iter().position(|p| {
-                                                p.ident == ty_path.path.segments[0].ident
-                                            })
-                                        {
-                                            let param = &params[idx];
-                                            *ty = syn::parse2::<syn::Type>(quote!(#param)).unwrap();
-                                        }
-                                    }
-                                }
-                                _ => unreachable!(),
+            let given = |path: &syn::Path| {
+                let first = &path.segments.first()?.ident;
+                let at = type_params.iter().position(|param| param.ident == *first)?;
+                params.get(at)
+            };
+            let mut lazy_types = lazy_types.clone();
+            for lazy in &mut lazy_types {
+                let ty = &mut lazy.ty;
+                let refused = "A member of a union with type parameters is a type with a name.";
+                let refused = Error::new_spanned(&*ty, refused);
+                let syn::Type::Path(path) = ty else {
+                    return Err(refused.into());
+                };
+                let whole = given(&path.path).filter(|_| path.path.segments.len() == 1);
+                match path
+                    .path
+                    .segments
+                    .last_mut()
+                    .map(|last| &mut last.arguments)
+                {
+                    Some(syn::PathArguments::None) => {
+                        if let Some(param) = whole {
+                            *ty = syn::Type::Path(syn::TypePath {
+                                attrs: Vec::new(),
+                                qself: None,
+                                path: param.clone(),
+                            });
+                        }
+                    }
+                    Some(syn::PathArguments::AngleBracketed(inner)) => {
+                        for arg in &mut inner.args {
+                            let (syn::GenericArgument::Type(ty)
+                            | syn::GenericArgument::AssocType(syn::AssocType { ty, .. })) = arg
+                            else {
+                                continue;
+                            };
+                            // A parameter stands for the type that is given for it.
+                            if let syn::Type::Path(path) = ty
+                                && let Some(param) = given(&path.path)
+                            {
+                                *ty = syn::Type::Path(syn::TypePath {
+                                    attrs: Vec::new(),
+                                    qself: None,
+                                    path: param.clone(),
+                                });
                             }
                         }
-                        syn::Type::Macro(_) => {
-                            panic!("Macro types with generics are not supported yet")
-                        }
-                        _ => unreachable!(),
-                    };
-
-                    l
-                })
-                .collect::<Vec<_>>();
+                    }
+                    _ => return Err(refused.into()),
+                }
+            }
 
             let registry_types = registry_types(lazy_types.clone());
             let possible_types = possible_types(lazy_types.clone());
             let type_ref = type_ref(&lazy_types);
 
-            let expanded = code! {[def_bounds, crate_name, concrete_type, view, type_ref, gql_typename, desc, visible, inaccessible; registry_types, possible_types, tags, directives]
-                impl #def_bounds #crate_name::resolver_utils::Output for #concrete_type {
+            let expanded = code! {[def_bounds, crate_name, concrete_type, view, type_ref, gql_typename, about; registry_types, possible_types]
+                impl #def_bounds #crate_name::__private::Output for #concrete_type {
                     #view
                 }
 
@@ -382,24 +341,20 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                        registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                        registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Union, |registry| {
                             #(#registry_types)*
 
-                            #crate_name::registry::MetaType::Union {
-                                name: ::std::borrow::Cow::Borrowed(#gql_typename),
-                                description: #desc,
-                                possible_types: {
-                                    let mut possible_types = #crate_name::hash::set();
+                            #crate_name::__private::UnionBuilder::new(
+                                ::std::borrow::Cow::Borrowed(#gql_typename),
+                                {
+                                    let mut possible_types = #crate_name::__private::set();
                                     #(#possible_types)*
                                     possible_types
                                 },
-                                visible: #visible,
-                                inaccessible: #inaccessible,
-                                tags: ::std::vec![ #(#tags),* ],
-                                rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                                directive_invocations: ::std::vec![ #(#directives),* ]
-                            }
+                            )
+                            #about
+                            .build()
                         })
                     }
                 }

@@ -1,35 +1,39 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{
-    io::{self, ErrorKind},
-    str::FromStr,
-};
+use std::{io, pin::pin, str::FromStr};
 
 use actix_http::{
     body::BoxBody,
     error::PayloadError,
-    header::{HeaderName, HeaderValue},
+    header::{HeaderMap, HeaderName, HeaderValue},
 };
 use actix_web::{
     Error, FromRequest, HttpRequest, HttpResponse, Responder, Result, dev::Payload,
-    error::InternalError, http, http::StatusCode, web::Bytes,
+    error::InternalError, http::StatusCode,
 };
-use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture, stream};
+use futures_util::{
+    StreamExt,
+    future::{Either, LocalBoxFuture, select},
+    stream,
+};
 use graphql_turbo::{
-    BatchRequest, ParseRequestError, Request,
+    ParseRequestError,
     http::{
-        HeaderMap, JsonBody, MultipartOptions, RequestOptions, RequestRefusal, RequestSource,
-        check_request, parse_query_string, receive_batch_body, response_format,
+        HttpResponse as Answer, IncomingRequest, RefusedBody, RequestBody, RequestHead,
+        RequestHeaders, RequestOptions, RequestRefusal, ResponseBody,
     },
+    runtime::Runtime,
 };
 use tokio::sync::mpsc;
+
+/// How many pieces of a body wait to be read. Nothing more is taken from the client then.
+const MAX_WAITING: usize = 16;
 
 /// Extractor for GraphQL request.
 ///
 /// The [`RequestOptions`] come from the `app_data` of the application, the scope
-/// or the resource. Where there are none, [`MultipartOptions`] in the `app_data`
-/// are used for the limits of a multipart request.
+/// or the resource.
 pub struct GraphQLRequest(pub graphql_turbo::Request);
 
 impl GraphQLRequest {
@@ -45,16 +49,15 @@ impl FromRequest for GraphQLRequest {
     type Future = LocalBoxFuture<'static, Result<Self>>;
 
     fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
-        let request = read(req, payload, options(req).allow_batch(false));
-        Box::pin(async move { Ok(Self(single(request.await?)?)) })
+        let request = incoming(req, payload, options(req));
+        Box::pin(async move { Ok(Self(request?.single().await.map_err(reject)?)) })
     }
 }
 
 /// Extractor for GraphQL batch request.
 ///
 /// The [`RequestOptions`] come from the `app_data` of the application, the scope
-/// or the resource. Where there are none, [`MultipartOptions`] in the `app_data`
-/// are used for the limits of a multipart request.
+/// or the resource.
 pub struct GraphQLBatchRequest(pub graphql_turbo::BatchRequest);
 
 impl GraphQLBatchRequest {
@@ -70,132 +73,82 @@ impl FromRequest for GraphQLBatchRequest {
     type Future = LocalBoxFuture<'static, Result<Self>>;
 
     fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
-        let request = read(req, payload, options(req));
-        Box::pin(async move { Ok(Self(request.await?)) })
+        let request = incoming(req, payload, options(req));
+        Box::pin(async move { Ok(Self(request?.batch().await.map_err(reject)?)) })
     }
 }
 
 pub(crate) fn options(req: &HttpRequest) -> RequestOptions {
-    if let Some(options) = req.app_data::<RequestOptions>() {
-        return options.clone();
-    }
-    let options = RequestOptions::default();
-    match req.app_data::<MultipartOptions>() {
-        Some(multipart) => options.multipart(*multipart),
-        None => options,
+    req.app_data().cloned().unwrap_or_default()
+}
+
+/// The head of a request in the types of the core.
+pub(crate) fn head(req: &HttpRequest) -> RequestHead<'_, Headers<'_>> {
+    RequestHead::new(
+        req.method().as_str(),
+        req.query_string(),
+        Headers(req.headers()),
+    )
+    .authority(req.uri().authority().map(|authority| authority.as_str()))
+    // For the `client_disconnect_timeout`, actix-web reads what is left of a body that was
+    // dropped.
+    .refused_body(RefusedBody::Drop)
+}
+
+pub(crate) struct Headers<'a>(&'a HeaderMap);
+
+impl RequestHeaders for Headers<'_> {
+    fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        let headers = self.0.iter();
+        headers.map(|(name, value)| (name.as_str(), value.as_bytes()))
     }
 }
 
-pub(crate) fn single(request: BatchRequest) -> Result<Request> {
-    let request = request.into_single().map_err(RequestRefusal::from);
-    request.map_err(reject)
-}
-
-pub(crate) fn read(
+pub(crate) fn incoming(
     req: &HttpRequest,
     payload: &mut Payload,
     options: RequestOptions,
-) -> LocalBoxFuture<'static, Result<BatchRequest>> {
-    let headers = req.headers();
-    let accept = headers.get_all(http::header::ACCEPT);
-    let format = response_format(accept.filter_map(|value| value.to_str().ok()), &options);
-    let format = match format {
-        Ok(format) => format,
-        Err(err) => return Box::pin(async move { Err(reject(err.into())) }),
-    };
-    let reject = move |error| reject(RequestRefusal { error, format });
-    let content_type = headers
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok());
-    let all = || {
-        headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_bytes()))
-    };
-    let source = check_request(req.method().as_str(), all(), &options);
-    let content_type = match source {
-        Ok(RequestSource::Json) => None,
-        // One that is no text is refused, and is not taken for that of JSON.
-        Ok(RequestSource::Multipart) => Some(content_type.unwrap_or_default().to_string()),
-        Ok(RequestSource::QueryString) => {
-            let request = parse_query_string(req.query_string())
-                .map(|request| request.conditional(all(), &options));
-            return Box::pin(async move {
-                match request {
-                    Ok(request) => Ok(request.response_format(format).into()),
-                    Err(err) => Err(reject(err)),
-                }
-            });
-        }
-        Err(err) => return Box::pin(async move { Err(reject(err)) }),
-    };
+) -> Result<IncomingRequest> {
+    let body = || body(payload.take());
+    IncomingRequest::new(&head(req), options, &Runtime::tokio(), body).map_err(reject)
+}
 
-    let (tx, rx) = mpsc::channel(16);
-
-    // Payload is !Send so we create indirection with a channel
-    let mut payload = payload.take();
+/// A payload is not `Send`, which the core needs. So a task of this thread reads it, and
+/// ends when the body is not read to its end.
+fn body(mut payload: Payload) -> RequestBody {
+    let (tx, mut rx) = mpsc::channel(MAX_WAITING);
     actix_web::rt::spawn(async move {
-        while let Some(item) = payload.next().await {
-            if tx.send(item).await.is_err() {
+        // What is dropped here, after the reader is gone, is of no use to anyone.
+        while let Either::Left((Some(piece), _)) = select(payload.next(), pin!(tx.closed())).await {
+            if tx.send(piece.map_err(body_error)).await.is_err() {
                 return;
             }
         }
     });
-
-    Box::pin(async move {
-        let request = if content_type.is_some() {
-            let mut rx = rx;
-            let body = stream::poll_fn(move |cx| rx.poll_recv(cx));
-            let body = body.map_err(body_error).into_async_read();
-            receive_batch_body(content_type, body, options).await
-        } else {
-            read_json(rx, options).await
-        };
-        match request {
-            Ok(request) => Ok(request.response_format(format)),
-            Err(err) => Err(reject(err)),
-        }
-    })
+    stream::poll_fn(move |cx| rx.poll_recv(cx)).boxed()
 }
 
-async fn read_json(
-    mut pieces: mpsc::Receiver<Result<Bytes, PayloadError>>,
-    options: RequestOptions,
-) -> Result<BatchRequest, ParseRequestError> {
-    let mut json = JsonBody::default();
-    while let Some(piece) = pieces.recv().await {
-        json.push(piece.map_err(body_error)?, &options)?;
-    }
-    json.parse(&options)
-}
-
-fn body_error(err: PayloadError) -> io::Error {
-    match err {
+fn body_error(err: PayloadError) -> ParseRequestError {
+    let err = match err {
         // The first two are of a decoder that decompresses, and the third is for a
         // body whose chunks are malformed. A connection that ends has no error in
         // `Incomplete`.
         PayloadError::Incomplete(Some(_))
         | PayloadError::Io(_)
-        | PayloadError::EncodingCorrupted => {
-            io::Error::other(ParseRequestError::InvalidBodyEncoding)
-        }
-        PayloadError::Incomplete(None) => io::Error::from(ErrorKind::UnexpectedEof),
-        PayloadError::Overflow => io::Error::other(ParseRequestError::BodyTooLarge),
+        | PayloadError::EncodingCorrupted => return ParseRequestError::InvalidBodyEncoding,
+        PayloadError::Overflow => return ParseRequestError::BodyTooLarge,
+        PayloadError::Incomplete(None) => io::Error::from(io::ErrorKind::UnexpectedEof),
         PayloadError::UnknownLength => io::Error::other("a payload length is unknown"),
         // Among them what HTTP/2 says, which an application turns on in actix-web.
         _ => io::Error::other(err),
-    }
+    };
+    ParseRequestError::Io(err)
 }
 
 /// The response to a request that cannot be read.
-fn reject(refusal: RequestRefusal) -> Error {
-    let response = respond(refusal.to_response().into());
+pub(crate) fn reject(refusal: RequestRefusal) -> Error {
+    let response = respond(refusal.to_http());
     InternalError::from_response(refusal.error, response).into()
-}
-
-/// The core has the types of another version of `http`.
-fn status(status: u16) -> StatusCode {
-    StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Responder for a GraphQL response.
@@ -221,25 +174,41 @@ impl Responder for GraphQLResponse {
     type Body = BoxBody;
 
     fn respond_to(self, _req: &HttpRequest) -> HttpResponse {
-        respond(self.0)
+        respond(self.0.into_http().map(ResponseBody::Full))
     }
 }
 
-pub(crate) fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
-    let (parts, body) = response.into_http().into_parts();
-    let mut response = HttpResponse::with_body(status(parts.status.as_u16()), BoxBody::new(body));
-    add_headers(&mut response, &parts.headers);
-    response
-}
-
 /// The core has the types of another version of `http`.
-pub(crate) fn add_headers(response: &mut HttpResponse, headers: &HeaderMap) {
-    for (name, value) in headers {
+pub(crate) fn respond(answer: Answer<ResponseBody>) -> HttpResponse {
+    let status = StatusCode::from_u16(answer.status().as_u16());
+    let mut response = HttpResponse::build(status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR));
+    for (name, value) in answer.headers() {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_str(name.as_str()),
             HeaderValue::from_bytes(value.as_bytes()),
         ) {
-            response.headers_mut().append(name, value);
+            response.append_header((name, value));
         }
+    }
+    match answer.into_body() {
+        ResponseBody::Full(body) => response.body(body),
+        ResponseBody::Stream(parts) => response.streaming(parts.map(Ok::<_, Error>)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An error of the connection is no body that cannot be decoded.
+    #[test]
+    fn an_ended_connection_is_no_body_that_cannot_be_decoded() {
+        let ParseRequestError::Io(err) = body_error(PayloadError::Incomplete(None)) else {
+            panic!("this is an error of the connection")
+        };
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        let decoder = io::Error::from(io::ErrorKind::UnexpectedEof);
+        let decoder = body_error(PayloadError::Incomplete(Some(decoder)));
+        assert!(matches!(decoder, ParseRequestError::InvalidBodyEncoding));
     }
 }

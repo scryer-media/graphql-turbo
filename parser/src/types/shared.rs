@@ -16,10 +16,14 @@ pub struct Shared<T>(List<T>);
 enum List<T> {
     /// As it was read.
     Read(Arc<[T]>),
-    /// Changed since, so it may be again. Nothing for an empty list, as most
-    /// are.
+    /// Changed since, so it may be again, or too long to be copied to where the count of
+    /// its copies is. Nothing for an empty list, as most are.
     Changed(Option<Arc<Vec<T>>>),
 }
+
+/// More items than this stay in the memory of their `Vec`: with a copy of it, they would
+/// be there twice for a moment.
+const LONG: usize = 1024;
 
 impl<T: Clone> Shared<T> {
     /// The list to change. This copies it first if it was never changed, or if
@@ -77,7 +81,11 @@ impl<T> ops::Deref for Shared<T> {
 }
 
 impl<T> From<Vec<T>> for Shared<T> {
-    fn from(items: Vec<T>) -> Self {
+    fn from(mut items: Vec<T>) -> Self {
+        if items.len() > LONG {
+            items.shrink_to_fit();
+            return Self(List::Changed(Some(Arc::new(items))));
+        }
         items.into_iter().collect()
     }
 }
@@ -85,8 +93,13 @@ impl<T> From<Vec<T>> for Shared<T> {
 impl<T> FromIterator<T> for Shared<T> {
     fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
         let items = items.into_iter();
-        if items.size_hint().1 == Some(0) {
+        let (least, most) = items.size_hint();
+        if most == Some(0) {
             return Self::default();
+        }
+        if least > LONG {
+            // Those of a `Vec` stay where they are.
+            return Self::from(items.collect::<Vec<T>>());
         }
         Self(List::Read(items.collect()))
     }
@@ -154,6 +167,30 @@ mod tests {
         assert!(second.is_empty());
         assert_eq!(*third, [1, 2, 3]);
         assert_eq!(third.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_long_list_stays_where_it_is() {
+        for len in [LONG + 1, 3 * LONG] {
+            let items = || (0..len).collect::<Vec<_>>();
+            let (from, collected) = (items(), items());
+            let places = [from.as_ptr(), collected.as_ptr()];
+            let lists = [Shared::from(from), collected.into_iter().collect()];
+            assert_eq!(lists.each_ref().map(|list| list.as_ptr()), places);
+            for list in lists {
+                assert_eq!(*list, *items());
+                let mut changed = list.clone();
+                changed.to_mut().pop();
+                assert_eq!((list.len(), changed.len()), (len, len - 1));
+                assert_eq!(list.into_iter().last(), Some(len - 1));
+            }
+        }
+        // One that is not is in one piece with its count.
+        for len in [1, LONG] {
+            let list = Shared::from((0..len).collect::<Vec<_>>());
+            assert!(matches!(list.0, List::Read(_)), "{len}");
+            assert_eq!(*list, *(0..len).collect::<Vec<_>>());
+        }
     }
 
     #[test]

@@ -9,17 +9,21 @@
 
 use std::{future::Future, pin::Pin, task::Poll};
 
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::NamedObject;
 use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
     base::ResolverError,
+    budget::HeldValues,
     context::Argument,
     resolver_utils::{
         ContainerType, HeldObject, ObjectRef,
+        container::RustObject,
         layout::{Shows, Slice},
         list::Items,
         not_finite,
-        pinned::{Pinned, keep, pin},
+        pinned::{Pinned, keep, pin, pin_waiter},
     },
     types::ShortScalar,
 };
@@ -141,6 +145,37 @@ pub(super) enum Kind<'a> {
     Error(Box<Error>),
 }
 
+impl Kind<'_> {
+    /// Whether there is something in it to drop.
+    #[inline(always)]
+    const fn owns(&self) -> bool {
+        match self {
+            Self::Null
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::UInt(_)
+            | Self::WideInt(_)
+            | Self::WideUInt(_)
+            | Self::Float(_)
+            | Self::Str(_)
+            | Self::Enum(_)
+            | Self::Leaf(_)
+            | Self::Short(_)
+            | Self::Object(_)
+            | Self::List(..)
+            | Self::Slice(_)
+            | Self::Borrowed(_) => false,
+            Self::Text(_)
+            | Self::Number(_)
+            | Self::Value(_)
+            | Self::OwnedObject(_)
+            | Self::Items(_)
+            | Self::Owned(_)
+            | Self::Error(_) => true,
+        }
+    }
+}
+
 // Where a pointer has 32 bits it is smaller.
 const _: () = assert!(size_of::<View<'_>>() <= 40);
 
@@ -254,11 +289,11 @@ impl<'a> View<'a> {
         Self::of(Kind::Enum(name))
     }
 
-    /// Any value there is a [`Value`] for.
+    /// Any value there is a [`Value`] for. An error if it is null, unless the view may be
+    /// that, see [`View::nullable`].
     #[must_use]
     pub fn value(value: Value) -> Self {
         Self::of(match value {
-            Value::Null => Kind::Null,
             Value::Boolean(value) => Kind::Bool(value),
             Value::Number(value) => Kind::Number(value),
             Value::String(text) => Kind::Text(text),
@@ -282,14 +317,14 @@ impl<'a> View<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn object(value: &'a dyn ContainerType) -> Self {
-        Self::of(Kind::Object(ObjectRef::Dyn(value)))
+        Self::of(Kind::Object(ObjectRef::Rust(RustObject::Dyn(value))))
     }
 
     /// An object that only holds its fields.
     #[doc(hidden)]
     #[must_use]
     pub fn plain(value: HeldObject<'a>) -> Self {
-        Self::of(Kind::Object(ObjectRef::Plain(value)))
+        Self::of(Kind::Object(ObjectRef::Rust(RustObject::Plain(value))))
     }
 
     /// An object behind a reference to a trait object, which cannot be turned
@@ -311,6 +346,36 @@ impl<'a> View<'a> {
     #[must_use]
     pub fn slice<T: Output>(items: &'a [T]) -> Self {
         Self::of(Kind::Slice(Slice::new(items)))
+    }
+
+    /// An object of a dynamic schema.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) const fn named(value: NamedObject<'a>) -> Self {
+        Self::of(Kind::Object(ObjectRef::Named(value)))
+    }
+
+    /// What `value` is, which is made for this view and gone with it.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn kept(value: impl Output + 'a) -> Self {
+        keep(value).0
+    }
+
+    /// What has to be kept of the value that this shows, once the view is gone.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn into_kept<'b>(self) -> ToKeep<'b> {
+        let nullable = self.nullable;
+        let kind = match self.kind {
+            Kind::Null => Kind::Null,
+            Kind::Bool(value) => Kind::Bool(value),
+            Kind::Int(value) => Kind::Int(value),
+            Kind::UInt(value) => Kind::UInt(value),
+            Kind::Number(value) => Kind::Number(value),
+            Kind::Text(text) => Kind::Text(text),
+            Kind::Error(err) => Kind::Error(err),
+            Kind::Str(_) => return ToKeep::Text { nullable },
+            _ => return ToKeep::All,
+        };
+        ToKeep::Nothing(View { kind, nullable })
     }
 
     pub(super) const fn items_at(items: Slice<'a>) -> Self {
@@ -408,11 +473,23 @@ impl<'a> View<'a> {
     pub(crate) fn as_object(&self) -> Option<ObjectRef<'_>> {
         match &self.kind {
             Kind::Object(object) => Some(*object),
-            Kind::OwnedObject(object) => Some(ObjectRef::Dyn(&**object)),
+            Kind::OwnedObject(object) => Some(ObjectRef::Rust(RustObject::Dyn(&**object))),
             Kind::Borrowed(view) => view.as_object(),
             _ => None,
         }
     }
+}
+
+/// See [`View::into_kept`].
+#[cfg(feature = "dynamic-schema")]
+pub(crate) enum ToKeep<'a> {
+    /// All there is to it is in the view.
+    Nothing(View<'a>),
+    /// It is a string.
+    Text {
+        nullable: bool,
+    },
+    All,
 }
 
 /// Whether an `Int` can be the number.
@@ -442,7 +519,7 @@ impl<'a> Returned<'a> {
         Self(view)
     }
 
-    /// A value.
+    /// A value, see [`View::value`].
     #[must_use]
     pub fn value(value: Value) -> Self {
         Self::view(View::value(value))
@@ -473,6 +550,8 @@ impl<'a> Returned<'a> {
     /// The value itself, if nothing has to be asked of it.
     pub(super) fn into_value(self) -> Result<Value, Self> {
         let Self(View { kind, nullable }) = self;
+        // One that is null and must not be that is an error.
+        let may_be = |value: &Value| nullable || !matches!(value, Value::Null);
         Ok(match kind {
             Kind::Null => Value::Null,
             Kind::Bool(value) => Value::Boolean(value),
@@ -485,8 +564,13 @@ impl<'a> Returned<'a> {
             Kind::Enum(name) => Value::Enum(Name::new(name)),
             Kind::Text(value) => Value::String(value),
             Kind::Number(value) => Value::Number(value),
-            Kind::Value(value) => *value,
-            Kind::Leaf(leaf) if let Ok(value) = leaf.value() => value,
+            Kind::Value(value) if may_be(&value) => *value,
+            Kind::Leaf(leaf)
+                if let Ok(value) = leaf.value()
+                    && may_be(&value) =>
+            {
+                value
+            }
             Kind::Short(scalar) if let Ok(value) = scalar.leaf().value() => value,
             kind => return Err(Self(View { kind, nullable })),
         })
@@ -499,7 +583,7 @@ impl<'a> Returned<'a> {
 }
 
 /// What a resolver returned, or why there is nothing.
-type Outcome<'a> = Result<Returned<'a>, Error>;
+pub(crate) type Outcome<'a> = Result<Returned<'a>, Error>;
 
 /// A future whose result has a type of its own, and is given without it.
 ///
@@ -509,17 +593,17 @@ type Outcome<'a> = Result<Returned<'a>, Error>;
 /// That it is `Send` is proven once for all resolvers of an object, and not here:
 /// the compiler would go through all that is in the future again for every use of an
 /// implementation.
-pub(super) trait Wait<'a, Kind> {
+pub(crate) trait Wait<'a, Kind> {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>>;
 }
 
 /// Such a future. Who makes one knows that it is `Send`.
-pub(super) type Waiter<'a, Kind> = dyn Wait<'a, Kind> + Send + 'a;
+pub(crate) type Waiter<'a, Kind> = dyn Wait<'a, Kind> + Send + 'a;
 
 /// It gives a value.
 pub(super) enum Sure {}
 /// It gives a value or an error.
-pub(super) enum Fallible {}
+pub(crate) enum Fallible {}
 
 impl<'a, T, F> Wait<'a, Sure> for F
 where
@@ -549,6 +633,46 @@ enum Waits<'a> {
     Sure(Pinned<Waiter<'a, Sure>>),
     Fallible(Pinned<Waiter<'a, Fallible>>),
     Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
+}
+
+/// The future of a resolver with what it holds of its arguments. It is asked as one that may
+/// fail: few wait and have some, so there is nothing to look at for the others.
+struct HoldsValues<'a> {
+    /// Dropped before what it holds is given back.
+    future: Waiting<'a>,
+    held: HeldValues<'a>,
+}
+
+impl<'a> Waiting<'a> {
+    /// Counts what was read for it, until it is dropped. It is of a resolver that was just
+    /// called, or that has just been polled for the first time.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn holds(self, ctx: &'a Context<'a>) -> Self {
+        let held = ctx.query_env.hold_values();
+        if held.is_empty() {
+            return self;
+        }
+        self.may_hold(held)
+    }
+
+    /// The same for one that may read more while it is polled.
+    fn may_hold(self, held: HeldValues<'a>) -> Self {
+        Self(Waits::Fallible(pin_waiter(HoldsValues {
+            future: self,
+            held,
+        })))
+    }
+}
+
+impl<'a> Wait<'a, Fallible> for HoldsValues<'a> {
+    fn poll_returned(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Outcome<'a>> {
+        let Self { future, held } = &mut *self;
+        held.during(|| Pin::new(future).poll(cx))
+    }
 }
 
 impl<'a> Future for Waiting<'a> {
@@ -594,8 +718,35 @@ impl<'a> Call<'a> {
     }
 
     #[inline]
-    pub(super) fn waits_fallible(future: Pinned<Waiter<'a, Fallible>>) -> Self {
+    pub(crate) fn waits_fallible(future: Pinned<Waiter<'a, Fallible>>) -> Self {
         Self(Called::Later(Waiting(Waits::Fallible(future))))
+    }
+
+    /// Calls a resolver that takes arguments. What it has read is given back when it is done.
+    pub(super) fn holding(ctx: &'a Context<'a>, call: impl FnOnce() -> Self) -> Self {
+        ctx.query_env.begin_values();
+        match call().0 {
+            Called::Later(future) => Self(Called::Later(future.holds(ctx))),
+            called => Self(called),
+        }
+    }
+
+    /// The same for its guard, which may read some of them, and does so when it is polled.
+    pub(super) fn guard_holding(ctx: &'a Context<'a>, call: impl FnOnce() -> Self) -> Self {
+        ctx.query_env.begin_values();
+        match call().0 {
+            Called::Later(future) => {
+                let held = ctx.query_env.hold_values();
+                Self(Called::Later(future.may_hold(held)))
+            }
+            called => Self(called),
+        }
+    }
+
+    /// What is to be in the response is there.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) const fn returned_now(outcome: Outcome<'a>) -> Self {
+        Self(Called::Now(outcome))
     }
 
     /// An argument could not be read.
@@ -628,8 +779,17 @@ impl<'a> Call<'a> {
 
     /// What the resolver returned, if it is there.
     pub(super) const fn view(&self) -> Option<&View<'a>> {
+        match self.returned() {
+            Some(Returned(view)) => Some(view),
+            None => None,
+        }
+    }
+
+    /// The same, with what tells how it is written.
+    #[inline]
+    pub(super) const fn returned(&self) -> Option<&Returned<'a>> {
         match &self.0 {
-            Called::Now(Ok(Returned(view))) => Some(view),
+            Called::Now(Ok(returned)) => Some(returned),
             _ => None,
         }
     }
@@ -652,6 +812,26 @@ impl<'a> Call<'a> {
         }
     }
 
+    /// Drops it once what it gave is written. What the compiler makes for that is code for
+    /// everything that may be in it, which it calls or repeats as it likes. Nearly always
+    /// there is nothing to drop, or the object that the resolver made.
+    #[inline(always)]
+    pub(super) fn done(self) {
+        #[cold]
+        #[inline(never)]
+        fn drop_other(_: Called<'_>) {}
+
+        match self.0 {
+            Called::Now(Ok(Returned(view))) if !view.kind.owns() => std::mem::forget(view),
+            // Not with the others, which are moved for the call and told apart once more.
+            Called::Now(Ok(Returned(View {
+                kind: Kind::Owned(output),
+                ..
+            }))) => drop(output),
+            other => drop_other(other),
+        }
+    }
+
     /// What there is to wait for.
     pub(super) fn start(self, ctx: &Context<'_>) -> ServerResult<Started<'a>> {
         match self.0 {
@@ -662,7 +842,7 @@ impl<'a> Call<'a> {
     }
 
     /// Waits for the resolver.
-    pub(super) async fn wait(self, ctx: &Context<'_>) -> ServerResult<Returned<'a>> {
+    pub(crate) async fn wait(self, ctx: &Context<'_>) -> ServerResult<Returned<'a>> {
         let result = match self.start(ctx)? {
             Started::Returned(result) => result,
             Started::Waits(future) => future.await,
@@ -713,13 +893,17 @@ pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
     reason = "`?` is one more function for each type"
 )]
 pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, Box<ServerError>> {
-    let mut argument = Argument::default();
-    let mut value = match ctx.argument(name, &mut argument) {
+    let values = ctx.values();
+    let mut argument = Argument::new(ctx.item.pos);
+    let mut value = match ctx.argument(&values, name, &mut argument) {
         Ok(value) => value,
         Err(err) => return Err(err),
     };
     if argument.is_absent() {
         return Ok(None);
+    }
+    if let Some(err) = value.spend_argument(size_of::<T>()) {
+        return Err(argument.refused(err));
     }
     match T::read_value(&mut value) {
         Ok(value) => Ok(Some(value)),

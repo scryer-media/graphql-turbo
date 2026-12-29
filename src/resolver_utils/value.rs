@@ -3,22 +3,26 @@
 
 use std::future::Future;
 
+use graphql_turbo_value::__private::{Spot, TextRow};
+
 use crate::{
     ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
+    budget::CHARGED_AT_ONCE,
     parser::types::Field,
     resolver_utils::{
         WriteScope,
-        container::ObjectRef,
+        container::{Form, ObjectRef, OfRust, RustObject},
         fields::write_object_now,
+        layout::{Shape, Slice},
         list::{Items, Told},
-        output::{Kind, Returned, View, Viewed, signed_fits, unsigned_fits},
+        output::{Kind, Leaf, Returned, View, Viewed, signed_fits, unsigned_fits},
         pinned::Pinned,
-        plan::CHARGED_AT_ONCE,
+        stage::Staged,
     },
 };
 
-pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;
+pub(super) type BoxValue<'a> = Staged<Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>>;
 
 /// What there is to do for a value.
 pub(super) enum Inside<'a> {
@@ -40,7 +44,7 @@ impl<'a> Inside<'a> {
         }
         let inside = match &view.kind {
             Kind::Object(object) => Self::Object(*object),
-            Kind::OwnedObject(object) => Self::Object(ObjectRef::Dyn(&**object)),
+            Kind::OwnedObject(object) => Self::Object(ObjectRef::Rust(RustObject::Dyn(&**object))),
             Kind::Owned(output) => Self::Output(output.get()),
             _ => match view.as_items() {
                 Some(items) => Self::Items(items),
@@ -51,25 +55,49 @@ impl<'a> Inside<'a> {
     }
 }
 
-/// Resolves a value with the selection set of its field. `$told` is what extensions
-/// are told of the items in it.
+/// The object that an item is, if it is not in the view itself, and whether an error in
+/// it turns it into `null`.
+pub(super) fn object_of<'a>(item: &View<'a>) -> Option<(ObjectRef<'a>, bool)> {
+    let nullable = item.nullable;
+    let object = match &item.kind {
+        Kind::Object(object) => *object,
+        Kind::Borrowed(view) => view.as_object()?,
+        _ => return None,
+    };
+    Some((object, nullable))
+}
+
+/// Resolves a value with the selection set of its field, see [`Told`] for `$told`.
 ///
 /// Values are in one another as deep as a query is, and all that is between two of
 /// them is on the stack once for each. So this is no function, and what is not for the
 /// way down is in functions of its own: without optimizations the frame of one has room
-/// for each value that it ever moves.
+/// for each value that it ever moves. With `apart` it has none for the futures either, see
+/// [`apart`](crate::apart::apart()).
 macro_rules! resolve_inside {
-    ($view:expr, $ctx:expr, $field:expr, $told:expr) => {{
+    // Awaited where they are: `await` would copy them, each time in the frame.
+    (@future here $future:expr) => {
+        std::pin::pin!($future)
+    };
+    (@future apart $future:expr) => {
+        std::pin::pin!($crate::apart::apart(|| $future))
+    };
+    ($how:ident: $view:expr, $ctx:expr, $field:expr, $told:expr) => {{
         use $crate::resolver_utils::{container, fields, list, value};
         let (view, ctx, field, told) = ($view, $ctx, $field, $told);
         let (inside, nullable) = value::Inside::of(view);
         let result = match inside {
-            // Awaited where they are: `await` would copy them, each time in the frame.
             value::Inside::Object(object) => {
-                std::pin::pin!(fields::resolve_object(ctx, object, None)).await
+                let object = value::resolve_inside!(
+                    @future $how fields::resolve_object(ctx, object, None)
+                );
+                object.await
             }
             value::Inside::Items(items) => {
-                std::pin::pin!(list::resolve_items(items, None, ctx, field, told)).await
+                let items = value::resolve_inside!(
+                    @future $how list::resolve_items(items, None, ctx, field, told)
+                );
+                items.await
             }
             value::Inside::Output(output) => {
                 container::resolve_output(output, ctx, field, told).await
@@ -88,7 +116,7 @@ pub(super) async fn resolve_view<'a>(
     field: &'a Positioned<Field>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
-    resolve_inside!(view, ctx, field, told)
+    resolve_inside!(apart: view, ctx, field, told)
 }
 
 /// `null` for an error in a value that may be that.
@@ -115,10 +143,17 @@ pub(super) fn plain_value(
     field: &Positioned<Field>,
 ) -> ServerResult<Value> {
     let mut view = view;
+    let mut nullable = view.nullable;
     while let Kind::Borrowed(inner) = &view.kind {
         view = inner;
+        nullable |= view.nullable;
     }
-    match &view.kind {
+    let failed = |message| {
+        let code = ErrorCode::InternalServerError;
+        ctx.set_error_path(ServerError::coded(code, message, Some(field.pos)))
+    };
+    let value = match &view.kind {
+        Kind::Null => return Ok(Value::Null),
         Kind::Error(err) => {
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
@@ -130,16 +165,19 @@ pub(super) fn plain_value(
             .leaf()
             .value()
             .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
-        kind if let Some(err) = out_of_range(kind, ctx.schema_env.registry.int_width) => {
-            let code = ErrorCode::InternalServerError;
-            Err(ctx.set_error_path(ServerError::coded(code, err, Some(field.pos))))
+        kind if let Some(err) = out_of_range(kind, ctx.schema_env.registry.input.int_width) => {
+            Err(failed(err))
         }
-        kind => simple(kind).map_err(|err| {
-            let code = ErrorCode::InternalServerError;
-            ctx.set_error_path(ServerError::coded(code, err, Some(field.pos)))
-        }),
+        kind => simple(kind).map_err(failed),
+    }?;
+    // A scalar may have no other value for what it is made of.
+    if matches!(value, Value::Null) && !nullable {
+        return Err(failed(NOT_NULLABLE.to_owned()));
     }
+    Ok(value)
 }
+
+const NOT_NULLABLE: &str = "A value that is not nullable is null.";
 
 pub(crate) const INT_TOO_WIDE: &str = "Int cannot represent a value that does not fit in 32 bits.";
 
@@ -179,7 +217,9 @@ pub(crate) async fn resolve_returned(
     field: &Positioned<Field>,
     told: Option<&Told<'_>>,
 ) -> ServerResult<Value> {
-    resolve_view(&returned.as_view(), ctx, field, told).await
+    // It is what an event is, which is not in another value.
+    let view = returned.as_view();
+    resolve_inside!(here: &view, ctx, field, told)
 }
 
 /// What became of writing a value.
@@ -226,11 +266,28 @@ pub(super) fn write_inner(
         Kind::Text(value) => out.string(value),
         Kind::Short(scalar) if scalar.leaf().write(out) => {}
         Kind::Number(value) => out.value(&Value::Number(*value)),
+        // The error is that of `plain_value`.
+        Kind::Value(value) if matches!(**value, Value::Null) && !view.nullable => {
+            return Wrote::Waits;
+        }
         Kind::Value(value) => out.value(value),
-        Kind::Object(object) => return write_in(object, view.nullable, scope, at, field, out),
+        Kind::Object(ObjectRef::Rust(object)) => {
+            return write_in::<OfRust>(object, view.nullable, scope, at, field, out);
+        }
+        #[cfg(feature = "dynamic-schema")]
+        Kind::Object(ObjectRef::Named(object)) => {
+            return write_in::<crate::resolver_utils::container::OfNames>(
+                object,
+                view.nullable,
+                scope,
+                at,
+                field,
+                out,
+            );
+        }
         Kind::OwnedObject(object) => {
-            return write_in(
-                &ObjectRef::Dyn(&**object),
+            return write_in::<OfRust>(
+                &RustObject::Dyn(&**object),
                 view.nullable,
                 scope,
                 at,
@@ -279,7 +336,9 @@ fn write_now_inner(
 ) -> bool {
     let wrote = match view.kind {
         // These are most of them, and have nothing to drop either.
-        Kind::Object(object) => write_in(&object, view.nullable, scope, None, field, out),
+        Kind::Object(ObjectRef::Rust(object)) => {
+            write_in::<OfRust>(&object, view.nullable, scope, None, field, out)
+        }
         Kind::List(list, len) => write_items(Items::List(list, len), scope, field, out),
         Kind::Slice(items) => write_items(Items::Slice(items), scope, field, out),
         _ => write_inner(&view, scope, None, field, out),
@@ -302,14 +361,27 @@ pub(super) fn write_leaf(view: &View<'_>, scope: &WriteScope<'_>, out: &mut Json
         Kind::Float(value) => return out.float(*value).is_ok(),
         Kind::Str(value) => out.string(value),
         Kind::Enum(name) => out.string(name),
-        Kind::Leaf(leaf) => return leaf.write(out),
+        Kind::Leaf(leaf) => return write_scalar(*leaf, view.nullable, out),
         _ => return false,
     }
     true
 }
 
-pub(super) fn write_in(
-    object: &ObjectRef<'_>,
+/// Writes a scalar, unless it is null and must not be that.
+fn write_scalar(leaf: &dyn Leaf, nullable: bool, out: &mut JsonWriter) -> bool {
+    let mark = out.mark();
+    if !leaf.write(out) {
+        return false;
+    }
+    if nullable || !out.is_null_since(mark) {
+        return true;
+    }
+    out.rollback(mark);
+    false
+}
+
+pub(super) fn write_in<F: Form>(
+    object: &F::Object<'_>,
     nullable: bool,
     scope: &WriteScope<'_>,
     at: Option<&QueryPathNode<'_>>,
@@ -317,10 +389,10 @@ pub(super) fn write_in(
     out: &mut JsonWriter,
 ) -> Wrote {
     if !nullable {
-        return write_object_now(object, scope, at, field, out);
+        return write_object_now::<F>(object, scope, at, field, out);
     }
     let mark = out.mark();
-    match write_object_now(object, scope, at, field, out) {
+    match write_object_now::<F>(object, scope, at, field, out) {
         Wrote::Failed(err) => {
             out.rollback(mark);
             out.null();
@@ -408,7 +480,8 @@ impl Room {
         let left = left.saturating_add(left / 8 + 64);
         // No more than what the response may have, and so that it can get longer than
         // that.
-        let unused = scope.bytes_left().saturating_sub(out.uncharged());
+        let unused = scope.bytes_left().saturating_add(out.charged_ahead());
+        let unused = unused.saturating_sub(out.uncharged());
         let most = unused.saturating_add(CHARGED_AT_ONCE);
         out.reserve_exact(
             left.min(FIRST_ROOM.max(written.saturating_mul(3)))
@@ -427,6 +500,9 @@ fn write_items(
     let len = items.len();
     // Which kind of list it is does not have to be asked for each item.
     match items {
+        Items::Slice(items) if len > FEW && items.shape() == Shape::Number => {
+            write_numbers(items, scope, field, out)
+        }
         Items::Slice(items) => write_each(len, |index| items.at(index), scope, field, out),
         items => write_each(len, |index| items.at(index), scope, field, out),
     }
@@ -453,6 +529,130 @@ fn write_each<'a>(
         if !write_now(at(index), scope, field, out) {
             return Wrote::Waits;
         }
+    }
+    out.raw("]");
+    Wrote::Done
+}
+
+/// Items of a list that are numbers and the like, from one on.
+struct Numbers<'a> {
+    items: Slice<'a>,
+    from: usize,
+    long: bool,
+}
+
+impl TextRow<'static, 1> for Numbers<'_> {
+    type Value = usize;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<(&'static [u8; 1], usize, usize)> {
+        let index = self.from;
+        self.from += 1;
+        Some((b",", 1, index))
+    }
+
+    #[inline(always)]
+    fn write<S: Spot>(&self, index: usize, spot: S) -> S::Put {
+        self.items.write(index, self.long, spot)
+    }
+}
+
+/// Takes an integer from where it is, and writes nothing. There is none if the value is
+/// another one, or is above what an `i64` may be.
+struct Taken;
+
+impl Spot for Taken {
+    type Put = Option<i64>;
+
+    #[inline(always)]
+    fn none(self) -> Option<i64> {
+        None
+    }
+
+    #[inline(always)]
+    fn null(self) -> Option<i64> {
+        None
+    }
+
+    #[inline(always)]
+    fn bool(self, _value: bool) -> Option<i64> {
+        None
+    }
+
+    #[inline(always)]
+    fn int(self, value: i64) -> Option<i64> {
+        Some(value)
+    }
+
+    #[inline(always)]
+    fn uint(self, value: u64) -> Option<i64> {
+        i64::try_from(value).ok()
+    }
+
+    #[inline(always)]
+    fn float(self, _value: f64) -> Option<i64> {
+        None
+    }
+
+    #[inline(always)]
+    fn string(self, _value: &str) -> Option<i64> {
+        None
+    }
+}
+
+/// The next items of a list from one on, if all of so many are integers.
+#[inline(always)]
+fn integers(items: Slice<'_>, from: usize, long: bool) -> Option<[i64; JsonWriter::INTEGERS]> {
+    let mut values = [0; JsonWriter::INTEGERS];
+    for (index, value) in (from..).zip(&mut values) {
+        *value = items.write(index, long, Taken)?;
+    }
+    Some(values)
+}
+
+/// The same as [`write_each`] for a list of numbers and the like, which are written many at
+/// a time.
+#[inline(never)]
+fn write_numbers(
+    items: Slice<'_>,
+    scope: &WriteScope<'_>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> Wrote {
+    let long = scope.has_long_ints();
+    let len = items.len();
+    out.raw("[");
+    let mut room = Room::new(out.len(), len);
+    let mut from = 0;
+    let mut all_integers = true;
+    while from < len {
+        if let Err(err) = room.make(out, from, scope) {
+            return Wrote::Failed(err);
+        }
+        if from > 0 {
+            if all_integers && len - from >= JsonWriter::INTEGERS {
+                match integers(items, from, long) {
+                    Some(values) if out.integers(&values) => {
+                        from += values.len();
+                        continue;
+                    }
+                    Some(_) => {}
+                    // Asking for each few again would take longer than it saves.
+                    None => all_integers = false,
+                }
+            }
+            let wrote = out.narrow(len - from, &mut Numbers { items, from, long });
+            from += wrote;
+            if wrote > 0 {
+                continue;
+            }
+            out.raw(",");
+        }
+        // The first one, one that there was no room for, or one that has no such text.
+        if !write_now(items.at(from), scope, field, out) {
+            return Wrote::Waits;
+        }
+        from += 1;
     }
     out.raw("]");
     Wrote::Done

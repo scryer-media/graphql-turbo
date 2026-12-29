@@ -3,7 +3,7 @@
 
 use chrono::Duration;
 
-use crate::{DurationError, types::duration::signed_duration};
+use crate::{DurationError, types::native::converted_scalar};
 
 /// If it is not negative.
 impl TryFrom<Duration> for crate::Duration {
@@ -25,4 +25,4 @@ impl TryFrom<crate::Duration> for Duration {
     }
 }
 
-signed_duration!(Duration);
+converted_scalar!(Duration as Duration);

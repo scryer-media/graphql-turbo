@@ -3,6 +3,14 @@
 
 //! What a schema says about how requests are checked.
 
+use crate::{
+    ErrorCode, LimitKind, Pos, ServerError,
+    int_width::InputRules,
+    limit_table::{limit_shape, limit_table},
+    parser::{self, ItemBudget},
+    registry::SchemaError,
+};
+
 /// Validation mode
 #[derive(Copy, Clone, Debug)]
 pub enum ValidationMode {
@@ -14,82 +22,215 @@ pub enum ValidationMode {
     Fast,
 }
 
-/// How many errors a response has of the validation at most, unless the schema
-/// says otherwise. Without a limit there can be one for each pair of an operation
-/// and a fragment.
-pub(crate) const MAX_ERRORS: usize = 100;
+/// Which limits a request is held to.
+///
+/// ```
+/// use graphql_turbo::LimitMode;
+///
+/// assert_eq!(LimitMode::default(), LimitMode::Strict);
+/// ```
+#[derive(Copy, Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub enum LimitMode {
+    /// Those of the schema: what its setters say, and the default of each other one.
+    #[default]
+    Strict,
 
-/// How many steps the comparison of fields takes at most, unless the schema says
-/// otherwise. A document takes a few for each selection.
-pub(crate) const MAX_COMPARISONS: usize = 1_000_000;
+    /// The largest with which no single request ends the process: none of them overflows
+    /// the stack or runs out of memory. Many requests at once still can.
+    SafeMax,
+}
 
-/// How many selections an operation has at most with its fragments written out,
-/// unless the schema says otherwise. How a field is resolved is worked out for each
-/// place it is asked for in, so this bounds the time and the memory of that.
-const MAX_SELECTIONS: usize = 250_000;
+/// One of something for each [`LimitMode`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PerMode<T> {
+    strict: T,
+    safe_max: T,
+}
 
-/// How many lists of an introspection query are in each other at most, unless the
-/// schema says otherwise. See [`Walk::introspection_lists`].
-const MAX_INTROSPECTION_DEPTH: usize = 2;
+impl<T> PerMode<T> {
+    pub(crate) const fn of(&self, mode: LimitMode) -> &T {
+        match mode {
+            LimitMode::Strict => &self.strict,
+            LimitMode::SafeMax => &self.safe_max,
+        }
+    }
 
-/// How many directives there are in one place at most, unless the schema says
-/// otherwise.
-const MAX_DIRECTIVES: usize = 32;
+    pub(crate) const fn of_mut(&mut self, mode: LimitMode) -> &mut T {
+        match mode {
+            LimitMode::Strict => &mut self.strict,
+            LimitMode::SafeMax => &mut self.safe_max,
+        }
+    }
 
-/// How many custom directives of fields run inside of each other at most, unless the
-/// schema says otherwise. Each polls what it is around, so they are on the stack
-/// together. Without optimizations 32 levels of nested lists, with an extension that is
-/// told of each and with 64 of these that do nothing, take about 0.9 MiB on a static
-/// schema, of the 2 MiB of a thread. `tests/stack_size.rs` and `tests/stack_depth.rs`
-/// hold the limits.
-const MAX_NESTED_DIRECTIVES: usize = 64;
+    pub(crate) fn map<U>(self, mut f: impl FnMut(T) -> U) -> PerMode<U> {
+        PerMode {
+            strict: f(self.strict),
+            safe_max: f(self.safe_max),
+        }
+    }
+}
 
-/// How many errors of fields a response has at most, unless the schema says
-/// otherwise. There can be one for each field in each item of a list.
-const MAX_EXECUTION_ERRORS: usize = 100_000;
+/// The most that a schema can say for the fields. What they take on the stack is known, but
+/// not how much of it a thread has. If it grows, this bounds what the paths of errors take.
+const MOST_RECURSIVE_DEPTH: usize = if parser::STACK_GROWS {
+    256
+} else {
+    Limits::DEFAULT.recursive_depth
+};
 
-/// How long a response is at most, unless the schema says otherwise.
-const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
+/// The most that a schema can say for all selection sets, which is as deep as the parser
+/// goes.
+const MOST_NESTED_SELECTIONS: usize = parser::MAX_NESTED_SELECTIONS;
 
-/// How many input values a request reads at most without its own, unless the schema
-/// says otherwise. One takes up to 64 bytes while a field runs, and 4 in a list of
-/// `i32`. A list of 1,000 ids to filter by for each of 10,000 objects is as many.
-const MAX_INPUT_VALUES: usize = 10_000_000;
+/// The struct with the limits, and what is said of each of them alike.
+macro_rules! limits {
+    (
+        refused $({
+            $(#[$kind_doc:meta])*
+            $kind:ident = $wire:literal => $($code:ident),+;
+            $shape:ident $field:ident = $default:expr, safe $safe:expr
+                $(, most $most:path)? $(, cut $cut:path)?;
+            $(#[$setter_doc:meta])*
+            fn $setter:ident($arg:ident);
+        })*
+        of_a_value $({ $($value:tt)* })*
+        setting $({
+            $(#[$doc:meta])*
+            $own:ident: $own_type:ty = $own_default:expr;
+            $(#[$own_setter_doc:meta])*
+            fn $own_setter:ident($own_arg:ident);
+        })*
+        of_a_directive $({
+            [$(#[$cfg:meta])*]
+            $(#[$part_doc:meta])*
+            $part:ident = $part_default:expr, safe $part_safe:expr;
+            $($part_setter:tt)*
+        })*
+        fixed $({
+            $(#[$fixed_doc:meta])*
+            $fixed:ident: $fixed_type:ty = $fixed_default:expr;
+        })*
+    ) => {
+        /// The limits of a schema.
+        #[derive(Copy, Clone, Debug)]
+        pub(crate) struct Limits {
+            $(pub(crate) $field: limit_shape!(type $shape),)*
+            $($(#[$doc])* pub(crate) $own: $own_type,)*
+            $($(#[$cfg])* $(#[$part_doc])* pub(crate) $part: usize,)*
+            $($(#[$fixed_doc])* pub(crate) $fixed: $fixed_type,)*
+            /// What a scalar goes by while it is parsed.
+            pub(crate) input: InputRules,
+        }
 
-/// The limits of a schema.
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct Limits {
-    pub(crate) errors: usize,
-    pub(crate) comparisons: usize,
-    pub(crate) recursive_depth: usize,
-    pub(crate) selections: usize,
-    pub(crate) introspection_depth: usize,
-    pub(crate) execution_errors: usize,
-    pub(crate) input_values: usize,
-    pub(crate) response_bytes: usize,
-    pub(crate) directives: usize,
-    pub(crate) nested_directives: usize,
-    pub(crate) aliases: Option<usize>,
-    pub(crate) complexity: Option<usize>,
-    pub(crate) depth: Option<usize>,
+        impl Limits {
+            /// Those of a schema without any of the setters. They are chosen to keep what the
+            /// library holds for one request near 256 MiB, without what the resolvers hold.
+            pub(crate) const DEFAULT: Self = Self {
+                $($field: $default,)*
+                $($own: $own_default,)*
+                $($(#[$cfg])* $part: $part_default,)*
+                $($fixed: $fixed_default,)*
+                input: InputRules::DEFAULT,
+            };
+
+            /// The largest with which no single request ends the process, or the default of
+            /// those that would be less than it. What the table says of one item is with
+            /// optimizations on a 64-bit target.
+            pub(crate) const SAFE_MAX: Self = Self {
+                $($field: $safe,)*
+                $($own: $own_default,)*
+                $($(#[$cfg])* $part: $part_safe,)*
+                $($fixed: $fixed_default,)*
+                input: InputRules::SAFE_MAX,
+            };
+
+            /// The larger of each limit and [`Self::SAFE_MAX`]. What only says how a request
+            /// is worked on stays as it is.
+            pub(crate) const fn or_safe_max(self) -> Self {
+                let safe = Self::SAFE_MAX;
+                Self {
+                    $($field: limit_shape!(larger $shape self.$field, safe.$field),)*
+                    $($own: self.$own,)*
+                    $(
+                        $(#[$cfg])*
+                        $part: limit_shape!(larger number self.$part, safe.$part),
+                    )*
+                    $($fixed: self.$fixed,)*
+                    input: self.input.or_safe_max(),
+                }
+            }
+
+            /// Whether the stack is enough for what the setters allow.
+            ///
+            /// # Errors
+            ///
+            /// Returns the first limit that is larger than it can be.
+            pub(crate) const fn check_nesting(&self) -> Result<(), SchemaError> {
+                $($(
+                    if self.$field > $most {
+                        return Err(SchemaError::LimitTooLarge {
+                            limit: LimitKind::$kind,
+                            value: self.$field,
+                            most: $most,
+                        });
+                    }
+                )?)*
+                Ok(())
+            }
+
+            /// The number for one of the limits, or `None` if there is no such limit.
+            pub(crate) const fn of(&self, kind: LimitKind) -> Option<usize> {
+                match kind {
+                    $(LimitKind::$kind => limit_shape!(get $shape self.$field),)*
+                }
+            }
+        }
+    };
+}
+
+limit_table!(limits);
+
+impl Limits {
+    /// The most that a response may be told to have. No text in memory is longer.
+    pub(crate) const MOST_BYTES: usize = usize::MAX / 2;
+
+    /// Those of a schema whose setters say these.
+    pub(crate) const fn by_mode(self) -> PerMode<Self> {
+        PerMode {
+            strict: self,
+            safe_max: self.or_safe_max(),
+        }
+    }
+
+    /// How deep the parser goes into the selection sets of one definition. It is the same
+    /// for each mode, as a document that was parsed for one is kept for the other. The walk
+    /// of the operation holds it to the limit itself.
+    pub(crate) const fn parsed_nesting(&self) -> usize {
+        let safe = Self::SAFE_MAX.nested_selections;
+        if self.nested_selections > safe {
+            self.nested_selections
+        } else {
+            safe
+        }
+    }
+
+    /// The error for something that is past the limit its `code` is about, see
+    /// [`ServerError::past_limit`].
+    #[cold]
+    pub(crate) fn refuse(
+        &self,
+        code: ErrorCode,
+        message: impl Into<String>,
+        pos: Option<Pos>,
+        actual: Option<usize>,
+    ) -> ServerError {
+        let limit = code.limit_kind().and_then(|kind| self.of(kind));
+        ServerError::past_limit(code, message, pos, limit, actual)
+    }
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self {
-            errors: MAX_ERRORS,
-            comparisons: MAX_COMPARISONS,
-            recursive_depth: 32,
-            selections: MAX_SELECTIONS,
-            introspection_depth: MAX_INTROSPECTION_DEPTH,
-            execution_errors: MAX_EXECUTION_ERRORS,
-            input_values: MAX_INPUT_VALUES,
-            response_bytes: MAX_RESPONSE_BYTES,
-            directives: MAX_DIRECTIVES,
-            nested_directives: MAX_NESTED_DIRECTIVES,
-            aliases: None,
-            complexity: None,
-            depth: None,
-        }
+        Self::DEFAULT
     }
 }

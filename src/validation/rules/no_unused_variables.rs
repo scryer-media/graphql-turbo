@@ -14,12 +14,8 @@ pub struct NoUnusedVariables;
 impl<'a> Visitor<'a> for NoUnusedVariables {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
         let mut reached = std::mem::take(&mut ctx.reached);
-        let usage = &ctx.usage;
-        let mut errors = Vec::new();
-        for index in usage.operations() {
-            if errors.len() > ctx.max_errors {
-                break;
-            }
+        let usage = std::mem::take(&mut ctx.usage);
+        'operations: for index in usage.operations() {
             let (name, operation) = usage.operation(index);
             let definitions = &operation.node.variable_definitions;
             if definitions.is_empty() {
@@ -27,7 +23,7 @@ impl<'a> Visitor<'a> for NoUnusedVariables {
             }
             let variables = Variables::new(definitions);
             let mut used = vec![false; definitions.len()];
-            for index in reached.only_from(usage, index) {
+            for index in reached.only_from(&usage, index, &ctx.limits) {
                 for variable in usage.variables(*index) {
                     if let Some(at) = variables.find(variable.name) {
                         used[at] = true;
@@ -40,22 +36,23 @@ impl<'a> Visitor<'a> for NoUnusedVariables {
                 if variables.find(variable).is_some_and(|at| used[at]) {
                     continue;
                 }
-                errors.push(RuleError::new(
-                    vec![definition.pos],
-                    match name {
-                        Some(name) => {
-                            format!(
-                                r#"Variable "${}" is not used by operation "{}""#,
-                                crate::echo(&variable),
-                                crate::echo(name)
-                            )
-                        }
-                        None => format!(r#"Variable "${}" is not used"#, crate::echo(&variable)),
-                    },
-                ));
+                let has_room = ctx.report(|| {
+                    let variable = crate::echo(&variable);
+                    let message = match name {
+                        Some(name) => format!(
+                            r#"Variable "${variable}" is not used by operation "{}""#,
+                            crate::echo(name)
+                        ),
+                        None => format!(r#"Variable "${variable}" is not used"#),
+                    };
+                    RuleError::new(vec![definition.pos], message)
+                });
+                if !has_room {
+                    break 'operations;
+                }
             }
         }
-        ctx.append_errors(errors);
+        ctx.usage = usage;
         ctx.reached = reached;
     }
 }

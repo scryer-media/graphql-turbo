@@ -54,7 +54,7 @@ impl std::error::Error for ParameterError {
 
 impl<'a> Parameters<'a> {
     /// Reads `application/x-www-form-urlencoded` text. Parameters with other
-    /// names are left out.
+    /// names are left out. One that need not be there is not, if it is empty.
     pub(super) fn parse(input: &'a str) -> Result<Self, ParameterError> {
         let mut parameters = Self::default();
         for pair in input.split('&') {
@@ -71,6 +71,14 @@ impl<'a> Parameters<'a> {
             if slot.replace(value).is_some() {
                 return Err(ParameterError::Duplicate(name));
             }
+        }
+        // GraphQL over HTTP takes these for the same.
+        for optional in [
+            &mut parameters.operation_name,
+            &mut parameters.variables,
+            &mut parameters.extensions,
+        ] {
+            optional.take_if(|value| value.is_empty());
         }
         Ok(parameters)
     }
@@ -165,9 +173,20 @@ mod tests {
             Ok(Parameters {
                 query: Some("a%3Db=c"),
                 operation_name: Some("o"),
-                variables: Some(""),
+                variables: None,
                 extensions: None,
             })
+        );
+        assert_eq!(
+            Parameters::parse("query=&variables=&extensions=&operationName="),
+            Ok(Parameters {
+                query: Some(""),
+                ..Parameters::default()
+            })
+        );
+        assert_eq!(
+            Parameters::parse("variables=&variables=%7B%7D"),
+            Err(ParameterError::Duplicate("variables"))
         );
         assert_eq!(
             Parameters::parse("query=a&query=b"),

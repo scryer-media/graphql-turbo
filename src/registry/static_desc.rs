@@ -19,7 +19,7 @@
 //! type's reference. Every other type keeps a function pointer to its own
 //! `create_type_info`.
 
-use std::marker::PhantomData;
+use std::{any::TypeId, fmt::Display, marker::PhantomData};
 
 use crate::{
     InputType, OutputType,
@@ -30,8 +30,9 @@ use crate::{
 };
 
 use super::{
-    CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
-    MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
+    CacheControl, ComputeComplexityFn, Deprecation, EnumBuilder, EnumValueDef, Identity,
+    InputObjectBuilder, MetaEnumValue, MetaField, MetaInputValue, MetaType, MetaTypeId,
+    MetaVisibleFn, ObjectBuilder, Registry, SchemaError, Text, UnionBuilder, add_field,
     add_input_value, enum_value, enum_values, list_name,
 };
 
@@ -173,8 +174,7 @@ impl TypeRef {
     #[cfg(not(feature = "resolvers"))]
     /// The names of its fields, if these are in its table.
     pub(crate) fn field_names(self) -> impl Iterator<Item = &'static str> {
-        let names = self.table().texts.split('\0').step_by(2);
-        names.map(|name| name.split(DEFAULT).next().unwrap_or_default())
+        Texts(self.table().texts).step_by(Inputs::TEXTS)
     }
 
     /// Whether this refers to a type described by a table.
@@ -193,6 +193,11 @@ impl TypeRef {
             "an impl of `InputType` or `OutputType` has to have `type_name`"
         );
         self.table().name()
+    }
+
+    /// The name of a list of the type, if there is a text of it.
+    fn listed(self) -> Option<&'static str> {
+        self.has_table().then(|| self.table().listed)
     }
 
     const fn has_table(self) -> bool {
@@ -268,8 +273,8 @@ impl AnyType {
 /// which for most types is to the same constant.
 #[doc(hidden)]
 pub struct TypeTable {
-    /// The type's name as a type that is not null: with a `!` at the end.
-    qualified: &'static str,
+    /// The name of a list of the type, `[Name!]!`, which has the other names of it in it.
+    listed: &'static str,
     /// The Rust type, for the name conflict check.
     rust_typename: &'static str,
     /// Empty if there is none, and [`EMPTY`] if there is one that is empty.
@@ -309,7 +314,8 @@ pub enum TypeKind {
     ObjectOf(ObjectFields, &'static ObjectDesc),
     InputObject(&'static [(usize, InputMore)], &'static InputObjectDesc),
     InputObjectOf(InputFields, &'static InputObjectDesc),
-    Enum(EnumValues, &'static EnumDesc),
+    /// The `TypeId` is that of the enum.
+    Enum(EnumValues, &'static EnumDesc, TypeId),
     Union(UnionDesc),
 }
 
@@ -561,21 +567,46 @@ const fn joined<const N: usize>(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef
     all
 }
 
+/// Several texts in one. How many bytes a text has is before it, as the character that is
+/// so many after a space, so that nobody looks for its end. The macros write them.
+#[derive(Clone, Copy)]
+pub(crate) struct Texts<'a>(pub(crate) &'a str);
+
+impl<'a> Iterator for Texts<'a> {
+    type Item = &'a str;
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a str> {
+        let mut rest = self.0.chars();
+        let mut length = 0;
+        loop {
+            let after = rest.next()?;
+            // There are no characters for the surrogates.
+            let before = if after < '\u{e000}' { 0x20 } else { 0x820 };
+            length += (after as usize).saturating_sub(before);
+            // The last one stands for that many and for what the next one says.
+            if after != char::MAX {
+                break;
+            }
+        }
+        let (text, rest) = rest.as_str().split_at_checked(length)?;
+        self.0 = rest;
+        Some(text)
+    }
+}
+
 /// Fields or arguments, with the parts that all of them have next to each other: the
 /// compiler has one text and one list of types to work on, and not a value for each.
 #[doc(hidden)]
 pub struct Columns<M: 'static>(
-    /// The name and the description of each, and a `\0` between any two of these. The
-    /// name may have a [`DEFAULT`] after it, and the default value after that.
+    /// The name and the description of each, and the default value of an argument, which
+    /// is empty if there is none. Each has its length before it, see [`Texts`].
     pub &'static str,
     /// The type of each.
     pub &'static [TypeRef],
     /// What some have beside that, each with the index of the one it is for.
     pub &'static [(usize, M)],
 );
-
-/// See [`Columns`].
-const DEFAULT: char = '\u{1}';
 
 /// The fields of an object, a subscription or an interface.
 pub type Fields = Columns<FieldMore>;
@@ -591,9 +622,8 @@ impl<M> Clone for Columns<M> {
 impl<M> Copy for Columns<M> {}
 
 /// One of [`Columns`].
-struct Entry<M: 'static> {
-    name: &'static str,
-    description: &'static str,
+struct Entry<const TEXTS: usize, M: 'static> {
+    texts: [&'static str; TEXTS],
     ty: TypeRef,
     more: Option<&'static M>,
 }
@@ -601,15 +631,30 @@ struct Entry<M: 'static> {
 impl<M> Columns<M> {
     const NONE: Self = Self("", &[], &[]);
 
-    fn entries(self) -> impl Iterator<Item = Entry<M>> {
-        let mut texts = self.0.split('\0');
+    /// Each with its `TEXTS`, of which there are as many for all of one kind.
+    fn entries_with<const TEXTS: usize>(self) -> impl Iterator<Item = Entry<TEXTS, M>> {
+        let mut texts = Texts(self.0);
         let mut more = self.2.iter().peekable();
         self.1.iter().enumerate().map(move |(index, ty)| Entry {
-            name: texts.next().unwrap_or_default(),
-            description: texts.next().unwrap_or_default(),
+            texts: [(); TEXTS].map(|()| texts.next().unwrap_or_default()),
             ty: *ty,
             more: more.next_if(|(of, _)| *of == index).map(|(_, more)| more),
         })
+    }
+}
+
+impl Fields {
+    fn entries(self) -> impl Iterator<Item = Entry<2, FieldMore>> {
+        self.entries_with()
+    }
+}
+
+impl Inputs {
+    /// The name, the description and the default value.
+    const TEXTS: usize = 3;
+
+    fn entries(self) -> impl Iterator<Item = Entry<{ Inputs::TEXTS }, InputMore>> {
+        self.entries_with()
     }
 }
 
@@ -697,6 +742,20 @@ pub fn default_text<T: InputType>(value: &T) -> Text {
     default_of(value.to_value())
 }
 
+/// The same for a number that `T` is made from. One that does not fit is what
+/// [`default_of`] says of a value that there is not.
+#[doc(hidden)]
+pub fn number_text<T: InputType, N: TryInto<T> + Display + Copy>(number: N) -> Text {
+    match number.try_into() {
+        Ok(value) => default_text::<T>(&value),
+        Err(_) => refused_number(&number),
+    }
+}
+
+fn refused_number(number: &dyn Display) -> Text {
+    Text::Owned(format!("({number})"))
+}
+
 fn default_of(value: crate::Result<crate::Value>) -> Text {
     Text::Owned(match value {
         Ok(value) => value.to_string(),
@@ -763,12 +822,12 @@ impl TypeTable {
     /// A type that has everything in `kind`.
     pub const fn of(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         kind: &'static TypeKind,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts: "",
@@ -781,12 +840,12 @@ impl TypeTable {
     /// An object with these fields and nothing else. `texts` is as in [`Columns`].
     pub const fn object<T: OutputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -799,13 +858,13 @@ impl TypeTable {
     /// The same with what most have not.
     pub const fn object_with<T: OutputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
         kind: &'static TypeKind,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -818,12 +877,12 @@ impl TypeTable {
     /// An input object with these fields and nothing else.
     pub const fn input_object<T: InputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -836,13 +895,13 @@ impl TypeTable {
     /// The same with what most have not.
     pub const fn input_object_with<T: InputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
         kind: &'static TypeKind,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -852,12 +911,24 @@ impl TypeTable {
         }
     }
 
-    /// The macros put the `!` there.
     const fn name(&self) -> &'static str {
-        match self.qualified.as_bytes() {
-            [name @ .., b'!'] => self.qualified.split_at(name.len()).0,
-            _ => self.qualified,
+        name_in_list(self.listed)
+    }
+
+    /// The name as a type that is not null: with a `!` at the end.
+    const fn qualified(&self) -> &'static str {
+        match self.listed.as_bytes() {
+            [b'[', name @ .., b']', b'!'] => self.listed.split_at(1).1.split_at(name.len()).0,
+            _ => self.listed,
         }
+    }
+}
+
+/// `Name` in the `[Name!]!` that the macros write.
+pub(crate) const fn name_in_list(listed: &'static str) -> &'static str {
+    match listed.as_bytes() {
+        [b'[', name @ .., b'!', b']', b'!'] => listed.split_at(1).1.split_at(name.len()).0,
+        _ => listed,
     }
 }
 
@@ -867,14 +938,14 @@ impl TypeTable {
 #[macro_export]
 macro_rules! __object {
     ($ty:ident $name:literal $description:literal $texts:literal $types:tt $($kind:expr)?) => {
-        impl $crate::resolver_utils::Output for $ty {}
+        impl $crate::__private::Output for $ty {}
         impl $crate::ObjectType for $ty {}
         impl $crate::OutputType for $ty {
-            const TYPE_REF: $crate::registry::TypeRef = {
-                static TABLE: $crate::registry::TypeTable = $crate::__table!(
+            const TYPE_REF: $crate::__private::TypeRef = {
+                static TABLE: $crate::__private::TypeTable = $crate::__table!(
                     object object_with $ty $name $description $texts $types $($kind)?
                 );
-                $crate::registry::TypeRef::new(&TABLE)
+                $crate::__private::TypeRef::new(&TABLE)
             };
         }
     };
@@ -893,16 +964,16 @@ macro_rules! __input_object {
         impl $crate::InputType for $ty {
             type RawValueType = Self;
 
-            const TYPE_REF: $crate::registry::TypeRef = {
-                static TABLE: $crate::registry::TypeTable = $crate::__table!(
+            const TYPE_REF: $crate::__private::TypeRef = {
+                static TABLE: $crate::__private::TypeTable = $crate::__table!(
                     input_object input_object_with $ty $name $description $texts $types $($kind)?
                 );
-                $crate::registry::TypeRef::new(&TABLE)
+                $crate::__private::TypeRef::new(&TABLE)
             };
 
             #[inline]
             fn to_value(&self) -> $crate::Result<$crate::Value> {
-                $crate::resolver_utils::table_value(
+                $crate::__private::table_value(
                     <Self as $crate::InputType>::TYPE_REF,
                     $crate::__field_refs!(self $($fields)*),
                 )
@@ -921,7 +992,7 @@ macro_rules! __field_refs {
         ($(&$this.$field,)*)
     };
     ($this:ident [$($field:ident)*] $($more:tt)+) => {
-        $crate::registry::Both(($(&$this.$field,)*), $crate::__field_refs!($this $($more)+))
+        $crate::__private::Both(($(&$this.$field,)*), $crate::__field_refs!($this $($more)+))
     };
 }
 
@@ -932,7 +1003,7 @@ macro_rules! __table {
         $plain:ident $with:ident
         $ty:ident $name:literal $description:literal $texts:literal ($($types:tt)*)
     ) => {
-        $crate::registry::TypeTable::$plain::<($($types)*)>(
+        $crate::__private::TypeTable::$plain::<($($types)*)>(
             $crate::__rust_name!($ty), $name, $description, $texts,
         )
     };
@@ -940,7 +1011,7 @@ macro_rules! __table {
         $plain:ident $with:ident
         $ty:ident $name:literal $description:literal $texts:literal ($($types:tt)*) $kind:expr
     ) => {
-        $crate::registry::TypeTable::$with::<($($types)*)>(
+        $crate::__private::TypeTable::$with::<($($types)*)>(
             $crate::__rust_name!($ty), $name, $description, $texts, $kind,
         )
     };
@@ -952,18 +1023,14 @@ macro_rules! __table {
 #[macro_export]
 macro_rules! __rust_name {
     ($ty:ident) => {
-        $crate::resolver_utils::mem::concat!(
-            $crate::resolver_utils::mem::module_path!(),
+        $crate::__private::mem::concat!(
+            $crate::__private::mem::module_path!(),
             "::",
-            $crate::resolver_utils::mem::stringify!($ty)
+            $crate::__private::mem::stringify!($ty)
         )
     };
     ($name:literal) => {
-        $crate::resolver_utils::mem::concat!(
-            $crate::resolver_utils::mem::module_path!(),
-            "::",
-            $name
-        )
+        $crate::__private::mem::concat!($crate::__private::mem::module_path!(), "::", $name)
     };
 }
 
@@ -984,13 +1051,15 @@ impl Registry {
     /// Registers the type a [`TypeRef`] refers to, and the types it uses, and
     /// returns its qualified name: what `create_type_info` does for it.
     #[doc(hidden)]
-    pub fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
+    pub(crate) fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
         if let Some((wrapper, inner)) = ty.unwrap() {
-            let inner = self.create_type_by_ref(inner);
+            let name = self.create_type_by_ref(inner);
             return match wrapper {
-                Wrapper::Nullable => nullable(inner),
-                Wrapper::List => list_name(&inner),
-                Wrapper::Secret => inner,
+                Wrapper::Nullable => nullable(name),
+                Wrapper::List => inner
+                    .listed()
+                    .map_or_else(|| list_name(&name), Text::Borrowed),
+                Wrapper::Secret => name,
             };
         }
         let table = ty.table();
@@ -1002,8 +1071,12 @@ impl Registry {
             Text::Borrowed(table.name()),
             table.rust_typename,
             table.kind.type_id(),
+            match table.kind {
+                TypeKind::Enum(.., id) => Identity::Enum(*id),
+                _ => Identity::Table(std::ptr::from_ref(table).addr()),
+            },
         );
-        Text::Borrowed(table.qualified)
+        Text::Borrowed(table.qualified())
     }
 
     fn create_members(&mut self, members: &[TypeRef]) -> IndexSet<Text> {
@@ -1018,8 +1091,13 @@ impl Registry {
     #[doc(hidden)]
     pub fn create_implementors(&mut self, one_of: TypeRef, interface: Text) -> IndexSet<Text> {
         let TypeKind::OneOf(members) = one_of.table().kind else {
-            // An interface without implementors would be a wrong schema.
-            unreachable!("`Interface` gives a `OneOf` with the implementors")
+            // `Interface` gives one. An interface without implementors would be a wrong
+            // schema, so there is none.
+            self.error.get_or_insert_with(|| SchemaError::UnknownType {
+                at: interface.to_string(),
+                name: one_of.table().rust_typename.to_string(),
+            });
+            return IndexSet::default();
         };
         let names = self.create_members(members);
         for name in &names {
@@ -1032,8 +1110,12 @@ impl Registry {
         match ty.around() {
             Around::Nullable(inner) => nullable(self.create_any_type(inner)),
             Around::List(inner) => {
-                let inner = self.create_any_type(inner);
-                Text::Owned(format!("[{inner}]!"))
+                let name = self.create_any_type(inner);
+                let listed = match inner.around() {
+                    Around::Nothing(ty) => ty.listed(),
+                    _ => None,
+                };
+                listed.map_or_else(|| list_name(&name), Text::Borrowed)
             }
             Around::Nothing(ty) => self.create_type_by_ref(ty),
         }
@@ -1052,14 +1134,13 @@ impl Registry {
             ObjectFields::Described(fields) => {
                 for field in fields.entries() {
                     let ty = AnyType::Ref(field.ty);
-                    let texts = [field.name, field.description];
                     let (args, extra) = match field.more {
                         None => (Columns::NONE, None),
                         Some(FieldMore::Args(args)) => (*args, None),
                         Some(FieldMore::Extra(extra)) => (Columns::NONE, Some(*extra)),
                         Some(FieldMore::Both(args, extra)) => (*args, Some(*extra)),
                     };
-                    self.add_desc_field(&mut map, texts, ty, args, extra);
+                    self.add_desc_field(&mut map, field.texts, ty, args, extra);
                 }
             }
             ObjectFields::Held(fields) => {
@@ -1107,10 +1188,16 @@ impl Registry {
             EMPTY => Some(Text::Borrowed("")),
             description => text(description).map(Text::Borrowed),
         };
-        let rust_typename = Some(table.rust_typename);
+        let rust_typename = table.rust_typename;
         match table.kind {
-            // These have code, which is what makes them.
-            TypeKind::Code | TypeKind::CodeObject | TypeKind::OneOf(_) => unreachable!(),
+            // These have code, which is what makes them. Without it, the checks of the
+            // schema refuse an object that has no fields.
+            TypeKind::Code | TypeKind::CodeObject => {
+                ObjectBuilder::new(name, IndexMap::default()).build()
+            }
+            TypeKind::OneOf(members) => {
+                UnionBuilder::new(name, self.create_members(members)).build()
+            }
             TypeKind::Object(_, object) | TypeKind::ObjectOf(_, object) => {
                 let fields = match *table.kind {
                     TypeKind::ObjectOf(fields, _) => fields,
@@ -1130,24 +1217,21 @@ impl Registry {
                     let more = complex.build(self);
                     self.join_fields(&mut fields, more);
                 }
-                MetaType::Object {
-                    name,
-                    description,
-                    fields,
-                    cache_control,
-                    extends: object.extends,
-                    shareable: object.shareable,
-                    resolvable: !object.not_resolvable,
-                    keys: object.keys.map(|keys| vec![Text::Borrowed(keys)]),
-                    visible: object.visible,
-                    inaccessible: object.inaccessible,
-                    interface_object: object.interface_object,
-                    tags: strings(object.tags),
-                    is_subscription: object.subscription,
-                    rust_typename,
-                    directive_invocations: Vec::new(),
-                    requires_scopes: strings(object.requires_scopes),
-                }
+                ObjectBuilder::new(name, fields)
+                    .description(description)
+                    .cache_control(cache_control)
+                    .extends(object.extends)
+                    .shareable(object.shareable)
+                    .resolvable(!object.not_resolvable)
+                    .keys(object.keys.into_iter().map(Text::Borrowed).collect())
+                    .visible(object.visible)
+                    .inaccessible(object.inaccessible)
+                    .interface_object(object.interface_object)
+                    .tags(strings(object.tags))
+                    .is_subscription(object.subscription)
+                    .rust_typename(rust_typename)
+                    .requires_scopes(strings(object.requires_scopes))
+                    .build()
             }
             TypeKind::InputObject(_, input) | TypeKind::InputObjectOf(_, input) => {
                 let fields = match *table.kind {
@@ -1158,42 +1242,35 @@ impl Registry {
                     _ => InputFields::Described(Columns::NONE),
                 };
                 let input_fields = self.described_inputs(fields);
-                MetaType::InputObject {
-                    name,
-                    description,
-                    input_fields,
-                    visible: input.visible,
-                    inaccessible: input.inaccessible,
-                    tags: strings(input.tags),
-                    rust_typename,
-                    oneof: input.oneof,
-                    directive_invocations: Vec::new(),
-                }
+                InputObjectBuilder::new(name, input_fields)
+                    .description(description)
+                    .visible(input.visible)
+                    .inaccessible(input.inaccessible)
+                    .tags(strings(input.tags))
+                    .rust_typename(rust_typename)
+                    .oneof(input.oneof)
+                    .build()
             }
-            TypeKind::Enum(values, e) => {
+            TypeKind::Enum(values, e, _) => {
                 let enum_values: IndexMap<Text, MetaEnumValue> = values.register();
-                MetaType::Enum {
-                    name,
-                    description,
-                    enum_values,
-                    visible: e.visible,
-                    inaccessible: e.inaccessible,
-                    tags: strings(e.tags),
-                    rust_typename,
-                    directive_invocations: Vec::new(),
-                    requires_scopes: strings(e.requires_scopes),
-                }
+                EnumBuilder::new(name, enum_values)
+                    .description(description)
+                    .visible(e.visible)
+                    .inaccessible(e.inaccessible)
+                    .tags(strings(e.tags))
+                    .rust_typename(rust_typename)
+                    .requires_scopes(strings(e.requires_scopes))
+                    .build()
             }
-            TypeKind::Union(union) => MetaType::Union {
-                name,
-                description,
-                possible_types: self.create_members(union.possible_types),
-                visible: union.visible,
-                inaccessible: union.inaccessible,
-                tags: strings(union.tags),
-                rust_typename,
-                directive_invocations: Vec::new(),
-            },
+            TypeKind::Union(union) => {
+                UnionBuilder::new(name, self.create_members(union.possible_types))
+                    .description(description)
+                    .visible(union.visible)
+                    .inaccessible(union.inaccessible)
+                    .tags(strings(union.tags))
+                    .rust_typename(rust_typename)
+                    .build()
+            }
         }
     }
 
@@ -1206,22 +1283,27 @@ impl Registry {
         extra: Option<&'static FieldExtra>,
     ) {
         let field = add_field(fields, name, self.create_any_type(ty));
+        field.type_index = self.recent.last;
+        field.name_is_checked = true;
         field.sure = ty.is_sure();
-        self.add_desc_inputs(&mut field.args, args);
-        field.description = text(description).map(Text::Borrowed);
+        if !args.1.is_empty() {
+            field.args_mut().reserve_exact(args.1.len());
+            self.add_desc_inputs(field.args_mut(), args);
+        }
+        field.set_description(text(description).map(Text::Borrowed));
         if let Some(extra) = extra {
-            field.deprecation = deprecation(extra.deprecation);
-            field.cache_control = extra.cache_control;
-            field.external = extra.external;
-            field.requires = extra.requires.map(Text::Borrowed);
-            field.provides = extra.provides.map(Text::Borrowed);
-            field.visible = extra.visible;
-            field.shareable = extra.shareable;
-            field.inaccessible = extra.inaccessible;
-            field.tags = strings(extra.tags);
-            field.override_from = extra.override_from.map(Text::Borrowed);
-            field.compute_complexity = extra.compute_complexity;
-            field.requires_scopes = strings(extra.requires_scopes);
+            field.set_deprecation(deprecation(extra.deprecation));
+            field.set_cache_control(extra.cache_control);
+            field.set_external(extra.external);
+            field.set_requires(extra.requires.map(Text::Borrowed));
+            field.set_provides(extra.provides.map(Text::Borrowed));
+            field.set_visible(extra.visible);
+            field.set_shareable(extra.shareable);
+            field.set_inaccessible(extra.inaccessible);
+            field.set_tags(strings(extra.tags));
+            field.set_override_from(extra.override_from.map(Text::Borrowed));
+            field.set_compute_complexity(extra.compute_complexity);
+            field.set_requires_scopes(strings(extra.requires_scopes));
         }
     }
 
@@ -1229,12 +1311,11 @@ impl Registry {
         for input in inputs.entries() {
             let ty = AnyType::Ref(input.ty);
             let mut more = *input.more.unwrap_or(&InputMore::DEFAULT);
-            let mut name = input.name;
-            if let Some((before, default)) = name.split_once(DEFAULT) {
-                name = before;
+            let [name, description, default] = input.texts;
+            if let Some(default) = text(default) {
                 more.default_value = Some(DefaultValue::Text(default));
             }
-            self.add_desc_input_value(values, [name, input.description], ty, more);
+            self.add_desc_input_value(values, [name, description], ty, more);
         }
     }
 
@@ -1246,19 +1327,21 @@ impl Registry {
         more: InputMore,
     ) {
         let value = add_input_value(values, name, self.create_any_type(ty));
-        value.description = text(description).map(Text::Borrowed);
-        value.default_value = more.default_value.map(|value| match value {
+        value.type_index = self.recent.last;
+        value.name_is_checked = true;
+        value.set_description(text(description).map(Text::Borrowed));
+        value.set_default_value(more.default_value.map(|value| match value {
             DefaultValue::Text(text) => Text::Borrowed(text),
             DefaultValue::Code(code) => code(),
-        });
-        value.is_secret = ty.is_secret();
+        }));
+        value.set_is_secret(ty.is_secret());
         if let Some(extra) = more.extra {
-            value.deprecation = deprecation(extra.deprecation);
-            value.visible = extra.visible;
-            value.inaccessible = extra.inaccessible;
-            value.tags = strings(extra.tags);
-            value.is_secret |= extra.is_secret;
-            value.pattern = extra.pattern.map(Text::Borrowed);
+            value.set_deprecation(deprecation(extra.deprecation));
+            value.set_visible(extra.visible);
+            value.set_inaccessible(extra.inaccessible);
+            value.set_tags(strings(extra.tags));
+            value.set_is_secret(value.is_secret() || extra.is_secret);
+            value.set_pattern(extra.pattern.map(Text::Borrowed));
         }
     }
 }
@@ -1275,23 +1358,23 @@ mod tests {
     const OBJECT: TypeRef = TypeRef::new(const { &TypeTable::code_object(code) });
 
     const fn object(
-        qualified: &'static str,
+        listed: &'static str,
         texts: &'static str,
         types: &'static [TypeRef],
     ) -> TypeTable {
         TypeTable {
             texts,
             types,
-            ..TypeTable::of(qualified, qualified, "", TypeKind::PLAIN_OBJECT)
+            ..TypeTable::of(listed, listed, "", TypeKind::PLAIN_OBJECT)
         }
     }
 
     /// Two objects that refer to each other.
-    static LEFT: TypeTable = object("Left!", "right", &[TypeRef::new(&RIGHT).nullable()]);
-    static RIGHT: TypeTable = object("Right!", "lefts", &[TypeRef::new(&LEFT).list()]);
+    static LEFT: TypeTable = object("[Left!]!", "%right ", &[TypeRef::new(&RIGHT).nullable()]);
+    static RIGHT: TypeTable = object("[Right!]!", "%lefts ", &[TypeRef::new(&LEFT).list()]);
 
     const fn either(kind: &'static TypeKind) -> TypeTable {
-        TypeTable::of("Either", "Either!", "", kind)
+        TypeTable::of("Either", "[Either!]!", "", kind)
     }
 
     static EITHER: TypeTable = either(&TypeKind::Union(UnionDesc {
@@ -1310,11 +1393,44 @@ mod tests {
     }));
 
     #[test]
+    fn texts_have_their_length_before_them() {
+        let read = |texts: &'static str| Texts(texts).collect::<Vec<_>>();
+        assert_eq!(read("\"é #a\0b"), ["é", "", "a\0b"]);
+        assert_eq!(read(""), [""; 0]);
+        // Too short, and in the middle of a character. The macros write neither.
+        assert_eq!(read("!a#bc"), ["a"]);
+        assert_eq!(read("!é"), [""; 0]);
+        let long = "x".repeat(0x10_f7e1);
+        let lengths = |length: &str, count: usize| {
+            let text = [length, &long[..count], "!y"].concat();
+            let read = Texts(&text).map(str::len);
+            assert_eq!(read.collect::<Vec<_>>(), [count, 1], "{count}");
+        };
+        lengths(" ", 0);
+        lengths("!", 1);
+        // Where the character takes another byte, on both sides.
+        lengths("\u{7f}", 0x5f);
+        lengths("\u{80}", 0x60);
+        lengths("\u{7ff}", 0x7df);
+        lengths("\u{800}", 0x7e0);
+        // Without the surrogates.
+        lengths("\u{d7ff}", 0xd7df);
+        lengths("\u{e000}", 0xd7e0);
+        lengths("\u{ffff}", 0xf7df);
+        lengths("\u{10000}", 0xf7e0);
+        // One character is not enough from here on.
+        lengths("\u{10fffe}", 0x10_f7de);
+        lengths("\u{10ffff} ", 0x10_f7df);
+        lengths("\u{10ffff}\"", 0x10_f7e1);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "it runs no unsafe code")]
     fn tables_can_be_shared() {
         fn is_sync<T: Sync>(_: &T) {}
         // Nobody's word is taken for the parts, and none is left out.
         let TypeTable {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -1322,7 +1438,7 @@ mod tests {
             kind,
             code,
         } = &LEFT;
-        for text in [qualified, rust_typename, description, texts] {
+        for text in [listed, rust_typename, description, texts] {
             is_sync(text);
         }
         is_sync(types);
@@ -1343,10 +1459,28 @@ mod tests {
         assert_eq!(&*name, "Left!");
         let field = |ty: &str, field: &str| {
             let field = registry.types[ty].field_by_name(field).unwrap();
-            (field.ty.to_string(), field.sure)
+            (field.ty().to_string(), field.is_sure())
         };
         assert_eq!(field("Left", "right"), ("Right".to_owned(), true));
         assert_eq!(field("Right", "lefts"), ("[Left!]!".to_owned(), true));
+        // The name of the list is that of the table.
+        let lefts = registry.types["Right"].field_by_name("lefts").unwrap();
+        assert!(std::ptr::eq(lefts.ty(), LEFT.listed));
+    }
+
+    #[test]
+    fn names_of_lists() {
+        let name = |ty| Registry::default().create_type_by_ref(ty).into_owned();
+        let left = TypeRef::new(&LEFT);
+        assert_eq!(name(left), "Left!");
+        assert_eq!(name(left.nullable()), "Left");
+        assert_eq!(name(left.list()), "[Left!]!");
+        assert_eq!(name(left.list().nullable()), "[Left!]");
+        assert_eq!(name(left.nullable().list()), "[Left]!");
+        assert_eq!(name(left.list().list()), "[[Left!]!]!");
+        assert_eq!(name(CODE.list()), "[Some!]!");
+        assert_eq!(name_in_list("[A!]!"), "A");
+        assert_eq!(name_in_list(""), "");
     }
 
     #[test]

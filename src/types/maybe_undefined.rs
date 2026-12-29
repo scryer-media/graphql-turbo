@@ -7,7 +7,7 @@ use serde_core::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     InputType, InputValueResult, Value, registry,
-    resolver_utils::{InputErrorParts, Supplied, from_read},
+    resolver_utils::{InputErrorParts, Source, Supplied, from_read},
 };
 
 /// Similar to `Option`, but it has three states, `undefined`, `null` and `x`.
@@ -229,10 +229,10 @@ impl<T: InputType> InputType for MaybeUndefined<T> {
     }
 
     fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
-        match value {
-            Supplied::Absent => Ok(MaybeUndefined::Undefined),
-            value if value.is_null() => Ok(MaybeUndefined::Null),
-            value => T::read_value(value).map(MaybeUndefined::Value),
+        match value.from {
+            Source::Absent => Ok(MaybeUndefined::Undefined),
+            _ if value.is_null() => Ok(MaybeUndefined::Null),
+            _ => T::read_value(value).map(MaybeUndefined::Value),
         }
     }
 

@@ -244,10 +244,16 @@ impl ser::Serializer for Serializer {
     #[inline]
     fn serialize_struct(
         self,
-        _name: &'static str,
+        name: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStruct, Self::Error> {
-        Ok(SerializeStruct(IndexMap::default()))
+        #[cfg(not(feature = "serde_json"))]
+        let _ = name;
+        Ok(SerializeStruct {
+            #[cfg(feature = "serde_json")]
+            name,
+            fields: IndexMap::default(),
+        })
     }
 
     #[inline]
@@ -395,7 +401,12 @@ impl ser::SerializeMap for SerializeMap {
     }
 }
 
-struct SerializeStruct(IndexMap<Name, ConstValue>);
+struct SerializeStruct {
+    /// `serde_json` gives its numbers and its text a name of its own.
+    #[cfg(feature = "serde_json")]
+    name: &'static str,
+    fields: IndexMap<Name, ConstValue>,
+}
 
 impl ser::SerializeStruct for SerializeStruct {
     type Ok = ConstValue;
@@ -408,28 +419,29 @@ impl ser::SerializeStruct for SerializeStruct {
     {
         let key = Name::new(key);
         let value = value.serialize(Serializer)?;
-        self.0.insert(key, value);
+        self.fields.insert(key, value);
         Ok(())
     }
 
     #[inline]
     fn end(self) -> Result<Self::Ok, Self::Error> {
         #[cfg(feature = "serde_json")]
-        if let Some(ConstValue::String(number)) = self.0.get(crate::serde_json_compat::NUMBER_TOKEN)
+        if self.name == crate::serde_json_compat::NUMBER_TOKEN
+            && let Some(ConstValue::String(number)) = self.fields.get(self.name)
         {
             return crate::serde_json_compat::number(number)
                 .map(ConstValue::Number)
                 .map_err(ser::Error::custom);
         }
         #[cfg(feature = "raw_value")]
-        if let Some(ConstValue::String(text)) =
-            self.0.get(crate::serde_json_compat::RAW_VALUE_TOKEN)
+        if self.name == crate::serde_json_compat::RAW_VALUE_TOKEN
+            && let Some(ConstValue::String(text)) = self.fields.get(self.name)
         {
             return crate::Rendered::from_json(text.as_str())
                 .map(ConstValue::Rendered)
                 .map_err(ser::Error::custom);
         }
-        Ok(ConstValue::Object(self.0))
+        Ok(ConstValue::Object(self.fields))
     }
 }
 

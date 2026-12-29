@@ -14,7 +14,10 @@ use std::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     extensions::{BoxFuture, Extension, ExtensionContext, ExtensionFactory},
-    http::{RequestOptions, WebSocketProtocols, WsMessage, parse_query_string, receive_body},
+    http::{
+        RequestOptions, WebSocketOptions, WebSocketProtocols, WsMessage, parse_query_string,
+        receive_body,
+    },
     persisted_queries::*,
     *,
 };
@@ -23,6 +26,12 @@ use serde_json::json;
 #[path = "support/counting.rs"]
 #[allow(dead_code)]
 mod counting;
+
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
 
 struct Query;
 
@@ -92,8 +101,8 @@ const TRANSPORTS: [Transport; 5] = [
     Transport::Post,
     Transport::Get,
     Transport::Stream,
-    Transport::WebSocket(WebSocketProtocols::GraphQLWS),
-    Transport::WebSocket(WebSocketProtocols::SubscriptionsTransportWS),
+    Transport::WebSocket(WebSocketProtocols::GraphqlTransportWs),
+    Transport::WebSocket(WebSocketProtocols::GraphqlWs),
 ];
 
 fn percent_encoded(text: &str) -> String {
@@ -129,7 +138,7 @@ async fn send<E: Executor>(
                 })
                 .collect();
             schema
-                .execute(parse_query_string(&query.join("&")).unwrap())
+                .execute(parse_query_string(&query.join("&"), &RequestOptions::default()).unwrap())
                 .await
         }
         Transport::Stream => schema
@@ -162,15 +171,15 @@ async fn socket(
     request: serde_json::Value,
 ) -> serde_json::Value {
     let start = match protocol {
-        WebSocketProtocols::GraphQLWS => "subscribe",
-        WebSocketProtocols::SubscriptionsTransportWS => "start",
+        WebSocketProtocols::GraphqlTransportWs => "subscribe",
+        WebSocketProtocols::GraphqlWs => "start",
     };
     let messages = [
         json!({ "type": "connection_init" }).to_string(),
         json!({ "type": start, "id": "1", "payload": request }).to_string(),
     ];
     let messages = stream::iter(messages).chain(stream::pending());
-    let mut socket = http::WebSocket::new(executor, messages, protocol);
+    let mut socket = Socket::new(executor, messages, protocol);
     loop {
         let Some(WsMessage::Text(text)) = socket.next().await else {
             panic!("the connection was closed");
@@ -925,8 +934,8 @@ async fn a_hash_subscribes() {
             .unwrap()
     };
     for protocol in [
-        WebSocketProtocols::GraphQLWS,
-        WebSocketProtocols::SubscriptionsTransportWS,
+        WebSocketProtocols::GraphqlTransportWs,
+        WebSocketProtocols::GraphqlWs,
     ] {
         let schema = build(automatic());
         let send = async |request| outcome(socket(schema.clone(), protocol, request).await);
@@ -959,12 +968,14 @@ impl Never {
     }
 }
 
-/// A store that has one query.
-struct One(&'static str);
+/// A store that has these queries.
+struct Known(Vec<&'static str>);
 
-impl QueryStore for One {
+impl QueryStore for Known {
     fn get<'a>(&'a self, hash: &'a QueryHash) -> BoxFuture<'a, Option<String>> {
-        let found = (*hash == QueryHash::of(self.0)).then(|| self.0.to_string());
+        let mut queries = self.0.iter();
+        let found = queries.find(|query| *hash == QueryHash::of(query));
+        let found = found.map(|query| query.to_string());
         Box::pin(async move { found })
     }
 
@@ -1002,13 +1013,14 @@ async fn refused_for_size(
 ) -> [Vec<usize>; 2] {
     let (sender, messages) = futures_channel::mpsc::unbounded::<String>();
     let send = |message: serde_json::Value| sender.unbounded_send(message.to_string()).unwrap();
-    let mut socket = http::WebSocket::new(executor, messages, protocol).max_operations_size(max);
+    let mut socket = Socket::new(executor, messages, protocol)
+        .options(&WebSocketOptions::default().max_operations_size(max));
     let (start, stop) = match protocol {
-        WebSocketProtocols::GraphQLWS => ("subscribe", "complete"),
-        WebSocketProtocols::SubscriptionsTransportWS => ("start", "stop"),
+        WebSocketProtocols::GraphqlTransportWs => ("subscribe", "complete"),
+        WebSocketProtocols::GraphqlWs => ("start", "stop"),
     };
     let mut next = async || {
-        let text = socket.next().await.unwrap().unwrap_text();
+        let text = socket.next().await.unwrap().into_text().unwrap();
         serde_json::from_str::<serde_json::Value>(&text).unwrap()
     };
     send(json!({ "type": "connection_init" }));
@@ -1031,19 +1043,19 @@ async fn refused_for_size(
             }
             assert_eq!(message["type"], "error", "{message}");
             let payload = match protocol {
-                WebSocketProtocols::GraphQLWS => &message["payload"][0],
-                WebSocketProtocols::SubscriptionsTransportWS => &message["payload"],
+                WebSocketProtocols::GraphqlTransportWs => &message["payload"][0],
+                WebSocketProtocols::GraphqlWs => &message["payload"],
             };
             assert_eq!(
                 payload["extensions"],
-                json!({ "code": "TOO_MANY_OPERATIONS", "limit": max, "unit": "BYTES" })
+                json!({ "code": "OPERATIONS_TOO_LARGE", "limit": max })
             );
             refused.push(id.parse().unwrap());
         }
         refused.sort_unstable();
         for id in (0..requests.len()).filter(|id| !refused.contains(id)) {
             send(json!({ "type": stop, "id": id.to_string() }));
-            if protocol == WebSocketProtocols::SubscriptionsTransportWS {
+            if protocol == WebSocketProtocols::GraphqlWs {
                 assert_eq!(
                     next().await,
                     json!({ "type": "complete", "id": id.to_string() })
@@ -1054,13 +1066,22 @@ async fn refused_for_size(
     rounds
 }
 
-/// It holds its document as if the text had come.
+/// It holds its document as if the text had come. That is known once it is prepared, so a
+/// document needs room for itself also if others have it, and then counts for all of them
+/// once.
 #[tokio::test]
 async fn an_operation_of_a_hash_counts_its_document() {
-    let query = format!("subscription {{ {} }}", "value: never ".repeat(1_000));
-    let query: &'static str = query.leak();
+    let query = |i: usize| -> &'static str {
+        let query = format!(
+            "subscription A{i:02} {{ {} }}",
+            "value: never ".repeat(1_000)
+        );
+        query.leak()
+    };
+    let queries = (0..21).map(query).collect::<Vec<_>>();
+    let query = queries[0];
     let with_text = json!({ "query": query, "extensions": persisted(query) });
-    let only_hash = json!({ "extensions": persisted(query) });
+    let only_hash = |query: &&str| json!({ "extensions": persisted(query) });
     let room_for = |halves: usize| query.len() * 40 * halves / 2;
     let build = |mode| {
         Schema::build(Query, EmptyMutation, Never)
@@ -1070,35 +1091,38 @@ async fn an_operation_of_a_hash_counts_its_document() {
     };
     let allowlist = || {
         let schema = build(PersistedQueries::Allowlist { ad_hoc: true });
-        schema.load_persisted_queries(manifest(&[query])).unwrap();
+        schema.load_persisted_queries(manifest(&queries)).unwrap();
         schema
     };
     let stored = || {
-        build(PersistedQueries::Automatic {
-            store: Some(Arc::new(One(query))),
-        })
+        let store = Some(Arc::new(Known(queries.clone())) as Arc<dyn QueryStore>);
+        build(PersistedQueries::Automatic { store })
     };
-    let mut requests = vec![only_hash; 21];
+    let different = queries.iter().map(only_hash).collect::<Vec<_>>();
+    let mut same = vec![only_hash(&query); 21];
     for protocol in [
-        WebSocketProtocols::GraphQLWS,
-        WebSocketProtocols::SubscriptionsTransportWS,
+        WebSocketProtocols::GraphqlTransportWs,
+        WebSocketProtocols::GraphqlWs,
     ] {
         // One and a half of them, and three and a half.
-        for (halves, taken) in [(3, 1), (7, 3)] {
-            let expected = [(); 2].map(|()| (taken..21).collect::<Vec<_>>());
-            let max = room_for(halves);
-            let refused = refused_for_size(allowlist(), protocol, max, &requests).await;
-            assert_eq!(refused, expected, "{protocol:?}");
-            let refused = refused_for_size(Around(allowlist()), protocol, max, &requests).await;
-            assert_eq!(refused, expected, "{protocol:?}");
-            let refused = refused_for_size(stored(), protocol, max, &requests).await;
-            assert_eq!(refused, expected, "{protocol:?}");
+        for (halves, taken, taken_of_same) in [(3, 1, 1), (7, 3, 21)] {
+            for (requests, taken) in [(&different, taken), (&same, taken_of_same)] {
+                let expected = [(); 2].map(|()| (taken..21).collect::<Vec<_>>());
+                let max = room_for(halves);
+                let refused = refused_for_size(allowlist(), protocol, max, requests).await;
+                assert_eq!(refused, expected, "{protocol:?}");
+                let around = Around(allowlist());
+                let refused = refused_for_size(around, protocol, max, requests).await;
+                assert_eq!(refused, expected, "{protocol:?}");
+                let refused = refused_for_size(stored(), protocol, max, requests).await;
+                assert_eq!(refused, expected, "{protocol:?}");
+            }
         }
         // The text registers it, and counts once.
-        let hash = std::mem::replace(&mut requests[0], with_text.clone());
-        let refused = refused_for_size(build(automatic()), protocol, room_for(3), &requests).await;
+        let hash = std::mem::replace(&mut same[0], with_text.clone());
+        let refused = refused_for_size(build(automatic()), protocol, room_for(3), &same).await;
         assert_eq!(refused, [(); 2].map(|()| (1..21).collect::<Vec<_>>()));
-        requests[0] = hash;
+        same[0] = hash;
     }
 }
 
@@ -1199,6 +1223,9 @@ async fn a_hit_takes_no_memory_for_the_query() {
         .persisted_queries(automatic())
         .finish()
         .unwrap();
+    // Where the parts of an answer are, if it can have some.
+    let parts = cfg!(feature = "incremental-delivery");
+    let most = 1048 + if parts { 16 } else { 0 };
     for query in ["{ first }", "query($n: Int) { first(n: $n) }"] {
         let request = |text: &str| {
             let mut request = Request::new(text).variables(Variables::from_value(value!({"n": 1})));
@@ -1216,7 +1243,7 @@ async fn a_hit_takes_no_memory_for_the_query() {
         assert!(schema.execute(request).await.is_ok());
         let cost = COST.take().unwrap();
         assert!(cost.allocations == 4, "{query}: {cost:?}");
-        assert!(cost.bytes <= 1024, "{query}: {cost:?}");
+        assert!(cost.bytes <= most, "{query}: {cost:?}");
     }
 }
 

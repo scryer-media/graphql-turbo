@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{
-    borrow::Cow,
-    fmt::{self, Display, Formatter},
-};
+use std::{mem::take, sync::OnceLock};
 
 use super::{Directive, checks::Steps, directive::to_meta_directive_invocation};
-use crate::hash::IndexMap;
 use crate::{
-    Any, Context, CustomValidator, ErrorCode, InputType, InputValueError, Name, PathSegment,
-    ServerError, ServerResult, Value,
-    dynamic::{ObjectAccessor, Schema, Type, TypeRef},
-    registry::Text,
-    registry::{Deprecation, MetaInputValue},
+    __private::map_for,
+    CustomValidator, InputType, Name, Value,
+    dynamic::TypeRef,
+    hash::IndexMap,
+    registry::{Deprecation, MetaInputValue, Text},
 };
 
 /// A GraphQL input value type
@@ -28,8 +24,10 @@ pub struct InputValue {
     pub(crate) tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
     pub(crate) deprecation: Deprecation,
-    secret: bool,
-    steps: Steps,
+    pub(super) secret: bool,
+    pub(super) steps: Steps,
+    /// The name in the objects that are made with a value of this, once there is one.
+    key: OnceLock<Name>,
 }
 
 impl InputValue {
@@ -37,6 +35,7 @@ impl InputValue {
     #[inline]
     pub fn new(name: impl Into<String>, ty: impl Into<TypeRef>) -> Self {
         Self {
+            key: OnceLock::new(),
             visible: None,
             name: Text::Owned(name.into()),
             description: None,
@@ -76,7 +75,9 @@ impl InputValue {
         }
     }
 
-    /// Change the value before the resolver gets it. It is not called for null.
+    /// Change the value before the resolver gets it. It is called for what the request has,
+    /// which can be null if the type allows it. It is not called for what is left out, and not
+    /// for a default, which is only checked.
     ///
     /// Several of these, and the [`validator`](Self::validator)s, run in the order
     /// in which they are added.
@@ -117,291 +118,93 @@ impl InputValue {
         self
     }
 
+    /// Check each item of a list before the resolver gets it, as `list` does for the
+    /// validators of the macros. It is not called for an item that is null, and the error
+    /// has the `index` of the item.
+    ///
+    /// ```
+    /// use graphql_turbo::{Value, dynamic::*, validators::maximum};
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let ids = InputValue::new("ids", TypeRef::named_nn_list_nn(TypeRef::INT))
+    ///     .item_validator(|id: &i32| maximum(id, 100));
+    /// let items = Field::new("items", TypeRef::named(TypeRef::INT), |_| {
+    ///     FieldFuture::from_value(None)
+    /// });
+    /// let schema = Schema::build("Query", None, None)
+    ///     .register(Object::new("Query").field(items.argument(ids)))
+    ///     .finish()?;
+    /// let response = schema.execute("{ items(ids: [1, 101]) }").await;
+    /// let index = response.errors[0].extensions().get("index");
+    /// assert_eq!(index, Some(&Value::from(1)));
+    /// # Ok::<_, SchemaError>(())
+    /// # }).unwrap();
+    /// ```
+    #[inline]
+    pub fn item_validator<T: InputType>(
+        mut self,
+        validator: impl CustomValidator<T> + Send + Sync + 'static,
+    ) -> Self {
+        self.steps.validate_items(validator);
+        self
+    }
+
+    /// Its texts are moved, but for what a request reads: its name and its default value.
+    pub(crate) fn move_meta_input_value(&mut self) -> MetaInputValue {
+        let shown = (
+            self.description.take(),
+            take(&mut self.deprecation),
+            take(&mut self.tags),
+            take(&mut self.directives),
+        );
+        self.meta(shown)
+    }
+
+    /// The same for one that stays as it is.
     pub(crate) fn to_meta_input_value(&self) -> MetaInputValue {
-        MetaInputValue {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            ty: Text::Owned(self.ty.to_string()),
-            type_index: Default::default(),
-            deprecation: self.deprecation.clone(),
-            default_value: self
-                .default_value
-                .as_ref()
-                .map(|it| Text::Owned(it.to_string())),
-            visible: self.visible,
-            inaccessible: self.inaccessible,
-            tags: self.tags.clone(),
-            is_secret: self.secret,
-            pattern: None,
-            directive_invocations: to_meta_directive_invocation(self.directives.clone()),
-        }
+        self.meta((
+            self.description.clone(),
+            self.deprecation.clone(),
+            self.tags.clone(),
+            self.directives.clone(),
+        ))
+    }
+
+    fn meta(
+        &self,
+        (description, deprecation, tags, directives): (
+            Option<Text>,
+            Deprecation,
+            Vec<Text>,
+            Vec<Directive>,
+        ),
+    ) -> MetaInputValue {
+        let mut meta = MetaInputValue::described(self.name.clone(), description, self.ty.to_text());
+        let default = self.default_value.as_ref();
+        meta.set_default_value(default.map(|it| Text::Owned(it.to_string())));
+        meta.set_is_secret(self.secret);
+        meta.set_deprecation(deprecation);
+        meta.set_visible(self.visible);
+        meta.set_inaccessible(self.inaccessible);
+        meta.set_tags(tags);
+        meta.set_directive_invocations(to_meta_directive_invocation(directives));
+        meta
+    }
+
+    /// The name for an object that is made with a value of this.
+    #[inline]
+    pub(super) fn key(&self) -> Name {
+        self.key.get_or_init(|| Name::new(&self.name)).clone()
     }
 }
 
-/// The arguments of a field, with the defaults of what the request leaves out, a
-/// list for each single value that stands for one, and text for each ID. A value that
-/// is as it has to be stays where it is.
-pub(crate) fn coerce_arguments<'a>(
-    schema: &'a Schema,
-    ctx: &'a Context<'a>,
-    definitions: &'a IndexMap<Text, InputValue>,
-) -> ServerResult<ObjectAccessor<'a>> {
-    let mut args = given_arguments(ctx)?;
-    for (name, definition) in definitions {
-        complete_given(schema, name, definition, &mut args).map_err(|refused| {
-            ctx.set_error_path(match refused {
-                Refused::Invalid(err) => ctx.arg_error(name, err),
-                refused => ServerError::coded(
-                    ErrorCode::BadUserInput,
-                    refused.to_string(),
-                    Some(ctx.item.pos),
-                ),
-            })
-        })?;
+/// What the registry has for the arguments of a field.
+pub(super) fn move_meta_arguments(
+    arguments: &mut IndexMap<Text, InputValue>,
+) -> IndexMap<Text, MetaInputValue> {
+    let mut args = map_for(arguments.len());
+    for (name, argument) in arguments {
+        args.insert(name.clone(), argument.move_meta_input_value());
     }
-    Ok(ObjectAccessor::arguments(args))
-}
-
-/// The arguments of a field, as the request has them.
-pub(crate) fn given_arguments<'a>(
-    ctx: &'a Context<'a>,
-) -> ServerResult<IndexMap<Name, Cow<'a, Value>>> {
-    let mut args = IndexMap::default();
-    for (name, value) in &ctx.item.node.arguments {
-        // Drop omitted variable-backed arguments instead of materializing them as
-        // `null`.
-        if let Some(value) = ctx.lend_input_value(value)? {
-            args.insert(name.node.clone(), value);
-        }
-    }
-    Ok(args)
-}
-
-/// What is wrong with a value that validation did not look at: it does not know the
-/// values of variables, and does not check any in the fast mode.
-enum Refused<'a> {
-    /// The input object with this name does not have the one field it needs.
-    OneOf(&'a str),
-    /// A number is not within the 32 bits of an `Int`.
-    IntRange,
-    /// There is null for a type that has none.
-    Null(&'a TypeRef),
-    /// There is no value for an argument or input field that needs one.
-    Missing(&'a InputValue),
-    /// A validator refuses the value.
-    Invalid(InputValueError<Any>),
-}
-
-impl Refused<'_> {
-    fn at(self, step: PathSegment) -> Self {
-        match self {
-            Self::Invalid(mut err) => {
-                err.parts.push_step(step);
-                Self::Invalid(err)
-            }
-            refused => refused,
-        }
-    }
-}
-
-impl Display for Refused<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::OneOf(name) => write!(
-                f,
-                "Oneof input object \"{name}\" needs exactly one field, and that must not be null"
-            ),
-            Self::IntRange => write!(
-                f,
-                "Only integers from {} to {} are accepted.",
-                i32::MIN,
-                i32::MAX
-            ),
-            Self::Null(ty) => write!(f, "A value of type \"{ty}\" must not be null."),
-            Self::Missing(definition) => write!(
-                f,
-                "\"{}\" of type \"{}\" is required but not provided.",
-                definition.name, definition.ty
-            ),
-            Self::Invalid(err) => f.write_str(err.parts.message()),
-        }
-    }
-}
-
-/// This ends: no default of a schema leads to itself.
-fn add_defaults<'a>(
-    schema: &'a Schema,
-    definitions: &'a IndexMap<Text, InputValue>,
-    values: &mut IndexMap<Name, Value>,
-) -> Result<(), Refused<'a>> {
-    for (name, definition) in definitions {
-        complete_field(schema, name, definition, values)
-            .map_err(|refused| refused.at(PathSegment::Field(name.to_string())))?;
-    }
-    Ok(())
-}
-
-fn complete_given<'a>(
-    schema: &'a Schema,
-    name: &str,
-    definition: &'a InputValue,
-    values: &mut IndexMap<Name, Cow<'a, Value>>,
-) -> Result<(), Refused<'a>> {
-    let complete = |value: &mut Cow<'a, Value>| {
-        if is_complete(schema, definition, value) {
-            return Ok(());
-        }
-        complete(schema, definition, value.to_mut())
-    };
-    if let Some(value) = values.get_mut(name) {
-        complete(value)?;
-    } else if let Some(default) = &definition.default_value {
-        let mut value = Cow::Borrowed(default);
-        complete(&mut value)?;
-        values.insert(Name::new(name), value);
-    } else if !definition.ty.is_nullable() {
-        return Err(Refused::Missing(definition));
-    }
-    Ok(())
-}
-
-fn complete_field<'a>(
-    schema: &'a Schema,
-    name: &str,
-    definition: &'a InputValue,
-    values: &mut IndexMap<Name, Value>,
-) -> Result<(), Refused<'a>> {
-    if let Some(value) = values.get_mut(name) {
-        complete(schema, definition, value)?;
-    } else if let Some(default) = &definition.default_value {
-        let mut value = default.clone();
-        complete(schema, definition, &mut value)?;
-        values.insert(Name::new(name), value);
-    } else if !definition.ty.is_nullable() {
-        return Err(Refused::Missing(definition));
-    }
-    Ok(())
-}
-
-fn complete<'a>(
-    schema: &'a Schema,
-    definition: &'a InputValue,
-    value: &mut Value,
-) -> Result<(), Refused<'a>> {
-    complete_value(schema, &definition.ty, value)
-        .and_then(|()| run_steps(schema, &definition.steps, value))
-        .map_err(|refused| match refused {
-            Refused::Invalid(err) if definition.secret => Refused::Invalid(err.hide_value()),
-            refused => refused,
-        })
-}
-
-/// Whether [`complete`] would neither change the value nor refuse it. It may also say
-/// no for one where that is so.
-fn is_complete(schema: &Schema, definition: &InputValue, value: &Value) -> bool {
-    definition.steps.is_empty() && is_complete_value(schema, &definition.ty, value)
-}
-
-fn is_complete_value(schema: &Schema, ty: &TypeRef, value: &Value) -> bool {
-    match (ty, value) {
-        (TypeRef::NonNull(ty), value) => {
-            *value != Value::Null && is_complete_value(schema, ty, value)
-        }
-        (_, Value::Null) => true,
-        (TypeRef::List(ty), Value::List(items)) => {
-            items.iter().all(|item| is_complete_value(schema, ty, item))
-        }
-        (TypeRef::List(_), _) => false,
-        // A copy of one takes no memory.
-        (TypeRef::Named(name), Value::Number(number)) => {
-            let is_int = name == TypeRef::INT;
-            number.as_i64() != Some(0)
-                && name != TypeRef::ID
-                && (!is_int || number.is_f64() || schema.0.env.registry.int_width.fits(number))
-        }
-        (TypeRef::Named(name), Value::Object(values)) => match schema.0.types.get(name.as_ref()) {
-            Some(Type::InputObject(object)) => {
-                object.steps.is_empty()
-                    && !(object.oneof && (values.len() != 1 || values[0] == Value::Null))
-                    && object.fields.iter().all(|(name, definition)| {
-                        match values.get(name.as_ref() as &str) {
-                            Some(value) => is_complete(schema, definition, value),
-                            None => {
-                                definition.default_value.is_none() && definition.ty.is_nullable()
-                            }
-                        }
-                    })
-            }
-            _ => true,
-        },
-        _ => true,
-    }
-}
-
-/// The validators read the value with the limits of the schema.
-fn run_steps<'a>(schema: &Schema, steps: &Steps, value: &mut Value) -> Result<(), Refused<'a>> {
-    let rules = schema.0.env.registry.input;
-    rules.apply(|| steps.run(value)).map_err(Refused::Invalid)
-}
-
-/// Makes the zero that a JSON library read as a float an integer, so a resolver
-/// gets what it gets from a query.
-fn integer_zero(value: &mut Value) {
-    if let Value::Number(number) = value
-        && number.as_i64() == Some(0)
-    {
-        *number = 0.into();
-    }
-}
-
-fn complete_value<'a>(
-    schema: &'a Schema,
-    ty: &'a TypeRef,
-    value: &mut Value,
-) -> Result<(), Refused<'a>> {
-    match (ty, value) {
-        (TypeRef::NonNull(_), Value::Null) => return Err(Refused::Null(ty)),
-        (TypeRef::NonNull(ty), value) => complete_value(schema, ty, value)?,
-        (_, Value::Null) => {}
-        (TypeRef::List(ty), Value::List(items)) => {
-            for (idx, item) in items.iter_mut().enumerate() {
-                complete_value(schema, ty, item)
-                    .map_err(|refused| refused.at(PathSegment::Index(idx)))?;
-            }
-        }
-        (TypeRef::List(ty), value) => {
-            // A single value is a list with that value.
-            complete_value(schema, ty, value)?;
-            *value = Value::List(vec![std::mem::take(value)]);
-        }
-        (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::ID => {
-            integer_zero(value);
-            *value = Value::String(value.to_string());
-        }
-        (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::LONG => {
-            integer_zero(value);
-        }
-        (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::INT => {
-            integer_zero(value);
-            if let Value::Number(number) = value
-                && !number.is_f64()
-                && !schema.0.env.registry.int_width.fits(number)
-            {
-                return Err(Refused::IntRange);
-            }
-        }
-        (TypeRef::Named(name), value @ Value::Object(_)) => {
-            if let Some(Type::InputObject(object)) = schema.0.types.get(name.as_ref())
-                && let Value::Object(values) = value
-            {
-                if object.oneof && (values.len() != 1 || values[0] == Value::Null) {
-                    return Err(Refused::OneOf(&object.name));
-                }
-                add_defaults(schema, &object.fields, values)?;
-                run_steps(schema, &object.steps, value)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+    args
 }

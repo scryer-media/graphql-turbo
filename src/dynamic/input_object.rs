@@ -2,13 +2,14 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use super::{Directive, checks::Steps, directive::to_meta_directive_invocation, insert};
-use crate::hash::IndexMap;
+use crate::{__private::map_for, hash::IndexMap};
 use crate::{
     CustomValidator, InputType,
     dynamic::InputValue,
     registry::Text,
-    registry::{MetaType, Registry, SchemaCoordinate},
+    registry::{InputObjectBuilder, Registry, SchemaCoordinate},
 };
+use std::mem::take;
 
 /// A GraphQL input object type
 ///
@@ -128,31 +129,28 @@ impl InputObject {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), super::SchemaError> {
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), super::SchemaError> {
         if let Some(name) = &self.duplicate {
             return Err(super::SchemaError::Duplicate {
                 at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
-        let mut input_fields = IndexMap::default();
+        let mut input_fields = map_for(self.fields.len());
 
-        for field in self.fields.values() {
-            input_fields.insert(field.name.clone(), field.to_meta_input_value());
+        for field in self.fields.values_mut() {
+            input_fields.insert(field.name.clone(), field.move_meta_input_value());
         }
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::InputObject {
-                name: self.name.clone(),
-                description: self.description.clone(),
-                input_fields,
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                tags: self.tags.clone(),
-                rust_typename: None,
-                oneof: self.oneof,
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
-            },
+            InputObjectBuilder::new(self.name.clone(), input_fields)
+                .description(self.description.take())
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .tags(take(&mut self.tags))
+                .oneof(self.oneof)
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .build(),
         );
 
         Ok(())
@@ -268,7 +266,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError::coded(
                 crate::ErrorCode::BadUserInput,
-                "Invalid value for argument \"input\", Oneof input objects requires have exactly one field",
+                "Invalid value for argument \"input\", Oneof input objects require exactly one field",
                 Some(Pos { column: 9, line: 1 })
             )]
         );
@@ -281,7 +279,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError::coded(
                 crate::ErrorCode::BadUserInput,
-                "Invalid value for argument \"input\", Oneof input objects requires have exactly one field",
+                "Invalid value for argument \"input\", Oneof input objects require exactly one field",
                 Some(Pos { column: 9, line: 1 })
             )]
         );
@@ -385,7 +383,7 @@ mod tests {
                 .into_result()
                 .unwrap()
                 .data,
-            value!({ "value": "{list: [{x: 1}, {x: null}], a: 2, inner: {x: 1}}" })
+            value!({ "value": "{a: 2, inner: {x: 1}, list: [{x: 1}, {x: null}]}" })
         );
         assert_eq!(
             schema

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use graphql_turbo_value::ConstValue;
-
 use crate::{
     parser::types::{BaseType, ExecutableDocument, Type},
     registry::MetaTypeName,
@@ -17,18 +15,15 @@ pub struct VariableInAllowedPosition;
 impl<'a> Visitor<'a> for VariableInAllowedPosition {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
         let mut reached = std::mem::take(&mut ctx.reached);
-        let (usage, registry) = (&ctx.usage, ctx.registry);
-        let mut errors = Vec::new();
-        for index in usage.operations() {
-            if errors.len() > ctx.max_errors {
-                break;
-            }
+        let usage = std::mem::take(&mut ctx.usage);
+        let registry = ctx.registry;
+        'operations: for index in usage.operations() {
             let definitions = &usage.operation(index).1.node.variable_definitions;
             if definitions.is_empty() {
                 continue;
             }
             let variables = Variables::new(definitions);
-            for index in reached.only_from(usage, index) {
+            for index in reached.only_from(&usage, index, &ctx.limits) {
                 for used in usage.positions(*index) {
                     let Some(at) = variables.find(used.name) else {
                         continue;
@@ -36,43 +31,46 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
                     let definition = &definitions[at];
                     let ty = &definition.node.var_type.node;
                     let default = definition.node.default_value.as_ref();
-                    let has_value = used.has_default
-                        || default.is_some_and(|value| value.node != ConstValue::Null);
+                    let has_value =
+                        used.has_default || default.is_some_and(|value| !value.node.is_null());
                     // A default makes a nullable variable fit where null does not.
                     let position = match used.ty {
                         MetaTypeName::NonNull(ty) if has_value => MetaTypeName::create(ty),
                         ty => ty,
                     };
-                    let message = if registry.concrete_type_by_parsed_type(ty).is_none() {
+                    if registry.concrete_type_by_parsed_type(ty).is_none() {
                         // Reported for the definition.
                         continue;
-                    } else if !accepts(position, ty) {
-                        format!(
-                            "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
-                            crate::echo(&used.name),
-                            crate::echo(ty),
-                            used.ty
-                        )
-                    } else if let Some(one_of) = used.one_of
-                        && ty.nullable
-                        && !has_value
-                    {
+                    }
+                    let one_of = if !accepts(position, ty) {
+                        None
+                    } else if used.one_of.is_some() && ty.nullable && !has_value {
                         // Its one field may be neither null nor left out. With a
                         // default, null is an error once it is given.
-                        format!(
-                            "Variable \"{}\" of type \"{}\" must be non-nullable to be used for OneOf Input Object \"{}\"",
-                            crate::echo(&used.name),
-                            crate::echo(ty),
-                            one_of
-                        )
+                        used.one_of
                     } else {
                         continue;
                     };
-                    errors.push(RuleError::new(vec![definition.pos, used.pos], message));
+                    let has_room = ctx.report(|| {
+                        let (name, ty) = (crate::echo(&used.name), crate::echo(ty));
+                        let message = match one_of {
+                            None => format!(
+                                "Variable \"{name}\" of type \"{ty}\" used in position expecting type \"{}\"",
+                                used.ty
+                            ),
+                            Some(one_of) => format!(
+                                "Variable \"{name}\" of type \"{ty}\" must be non-nullable to be used for OneOf Input Object \"{one_of}\""
+                            ),
+                        };
+                        RuleError::new(vec![definition.pos, used.pos], message)
+                    });
+                    if !has_room {
+                        break 'operations;
+                    }
                 }
             }
         }
-        ctx.append_errors(errors);
+        ctx.usage = usage;
         ctx.reached = reached;
         ctx.misfits = if ctx.usage.has_untyped_variables() {
             Misfits::Any

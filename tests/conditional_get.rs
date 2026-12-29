@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-#![cfg(feature = "persisted-queries")]
 //! `ETag`, `If-None-Match`, `Cache-Control` and `Vary` of a response.
+
+#![cfg(feature = "resolvers")]
 
 use graphql_turbo::{http::RequestOptions, *};
 
@@ -188,12 +189,12 @@ async fn who_may_keep_it() {
     assert_eq!(header(&response, "cache-control"), "");
 }
 
-/// Options can be made without the function that sets them.
+/// The two that are there by default are gone, and the one that is there again is named once.
 #[tokio::test]
-async fn headers_that_are_static_are_named() {
-    static HEADERS: [std::borrow::Cow<'static, str>; 1] = [std::borrow::Cow::Borrowed("x-tenant")];
-    let mut options = on();
-    options.credential_headers = std::borrow::Cow::Borrowed(&HEADERS);
+async fn headers_that_replace_the_others_are_named() {
+    let options = on()
+        .only_credential_headers(["x-tenant"])
+        .also_credential_headers(["X-Tenant"]);
     let response = send(Query, "{ kept }", &[], &options).await;
     assert_eq!(header(&response, "vary"), "accept, x-tenant");
 }
@@ -222,4 +223,49 @@ async fn servers_with_one_seed_have_the_same_tags() {
     assert_eq!(tag(&on()).await, tag(&on()).await);
     // It is not to be found in a log.
     assert!(!format!("{:?}", on().etag_seed(123_456)).contains("123"));
+}
+
+/// A field that failed takes nothing from what is said of the whole response, and
+/// neither does the header of another field.
+#[tokio::test]
+async fn a_resolver_cannot_share_a_response_with_errors() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let request = |credentials: bool, options: &RequestOptions, query: &str| {
+        let headers: Headers<'_> = if credentials {
+            &[("cookie", "a=1")]
+        } else {
+            &[]
+        };
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_bytes()));
+        Request::new(query)
+            .variables(Variables::from_value(value!({ "n": null })))
+            .conditional(headers, options)
+    };
+    for query in [
+        "{ shared fails }",
+        r#"query($n: String = "Query") { shared t: __type(name: $n) { name } }"#,
+    ] {
+        for (options, vary) in [
+            (RequestOptions::default(), "accept"),
+            (on(), "accept, authorization, cookie"),
+        ] {
+            for credentials in [false, true] {
+                let response = schema.execute(request(credentials, &options, query)).await;
+                assert!(response.is_err(), "{query}");
+                let response = BatchResponse::from(response).into_http();
+                assert_eq!(header(&response, "cache-control"), "no-store", "{query}");
+                assert_eq!(header(&response, "vary"), vary, "{query}");
+                assert_eq!(header(&response, "etag"), "", "{query}");
+
+                // The same for a body of parts.
+                let mut parts = schema.execute(request(credentials, &options, query)).await;
+                let headers = parts.take_headers_beside_body();
+                assert_eq!(headers["cache-control"], "no-store", "{query}");
+                assert_eq!(headers["vary"], vary, "{query}");
+                assert_eq!(headers.get_all("cache-control").iter().count(), 1);
+            }
+        }
+    }
 }

@@ -23,15 +23,16 @@ use std::{
     pin::Pin,
     ptr::NonNull,
     slice,
-    sync::atomic::{AtomicUsize, Ordering, fence},
+    sync::atomic::{AtomicU32, Ordering, fence},
     task::{Context, Poll},
 };
 
+use super::output::Fallible;
 use super::{
     output::{Call, Output, Returned, Viewed, Wait, Waiter},
     sent::Sent,
 };
-use crate::{OutputType, base::ResolverError};
+use crate::{OutputType, base::ResolverError, budget::Ahead};
 
 /// The most bytes that a thread keeps for the next futures.
 const KEPT: usize = 128 * 1024;
@@ -285,19 +286,17 @@ pub(super) struct Together {
 /// What comes first in that memory.
 #[repr(align(16))]
 struct Shared {
-    /// How many use it: the futures in it, and the `Together`.
-    users: AtomicUsize,
-    from: Origin,
+    /// How many use it: the futures in it, and the `Together`. Each has some of the memory
+    /// or is the one who made it, and there are less than 4 GiB of it.
+    users: AtomicU32,
+    /// How much memory it is with this. It is from [`take`] if there is no `other`.
+    size: u32,
+    /// If this is a part of the memory of another one: that one, of which it is a user.
+    other: Option<NonNull<Shared>>,
 }
 
-/// Where the memory of a [`Shared`] is from.
-#[derive(Clone, Copy)]
-enum Origin {
-    /// From [`take`], for this layout.
-    Taken(Layout),
-    /// It is a part of the memory of another one, and one of its users.
-    Other(NonNull<Shared>),
-}
+// There are up to three for an object that waits.
+const _: () = assert!(size_of::<Shared>() == ALIGN);
 
 /// What is in front of a future.
 type Before = NonNull<Shared>;
@@ -327,11 +326,12 @@ impl Together {
     /// memory yet.
     #[cfg(test)]
     const fn new(room: usize) -> Self {
-        Self::beside(0, room)
+        Self::beside(0, Ahead::of(room))
     }
 
     /// The same with room for `rows` bytes of [`Together::row`] before the futures.
-    pub(super) const fn beside(rows: usize, room: usize) -> Self {
+    pub(super) const fn beside(rows: usize, room: Ahead) -> Self {
+        let room = room.size();
         let room = if room < TOGETHER_ALL {
             room
         } else {
@@ -602,14 +602,26 @@ impl Drop for Together {
 impl Shared {
     /// With one user, and `room` after it.
     fn new(room: usize) -> NonNull<Self> {
-        let layout = Self::layout(room);
+        // Nobody asks for so much, and no allocator would give it on every target.
+        let size = Self::with(room).unwrap_or_else(|| handle_alloc_error(Layout::new::<Self>()));
         // SAFETY: it is memory for this, and more, which is aligned to `ALIGN` as all
         // that `take` gives. Nobody else has it yet.
-        unsafe { Self::begin(take(layout), Origin::Taken(layout)) }
+        unsafe { Self::begin(take(Self::layout(size)), size, None) }
     }
 
-    fn layout(room: usize) -> Layout {
-        match Layout::from_size_align(size_of::<Self>() + room, ALIGN) {
+    /// How much memory this takes with `room` after it, if that is less than 2 GiB.
+    const fn with(room: usize) -> Option<u32> {
+        const MOST: usize = 1 << 30;
+        if room <= MOST {
+            Some((size_of::<Self>() + room) as u32)
+        } else {
+            None
+        }
+    }
+
+    /// For a size from [`Self::with`], which there is a layout for on every target.
+    const fn layout(size: u32) -> Layout {
+        match Layout::from_size_align(size as usize, ALIGN) {
             Ok(layout) => layout,
             Err(_) => Layout::new::<Self>(),
         }
@@ -618,13 +630,13 @@ impl Shared {
     /// # Safety
     ///
     /// There is room for it at `at`, which is aligned to [`ALIGN`], and nobody else has
-    /// that.
+    /// that. Without an `other`, it is from [`take`] for the [`Self::layout`] of the size.
     #[inline]
-    unsafe fn begin(at: NonNull<u8>, from: Origin) -> NonNull<Self> {
+    unsafe fn begin(at: NonNull<u8>, size: u32, other: Option<NonNull<Self>>) -> NonNull<Self> {
         let shared = at.cast::<Self>();
-        let users = AtomicUsize::new(1);
+        let users = AtomicU32::new(1);
         // SAFETY: as the caller says.
-        unsafe { shared.write(Self { users, from }) };
+        unsafe { shared.write(Self { users, size, other }) };
         shared
     }
 
@@ -636,20 +648,21 @@ impl Shared {
         loop {
             // SAFETY: it is there as long as there are users, and this is one until the
             // next line. Where it is from is copied before that, and never changes.
-            let (users, from) = unsafe { (&shared.as_ref().users, shared.as_ref().from) };
+            let Self { users, size, other } = unsafe { shared.as_ref() };
+            let (size, other) = (*size, *other);
             if users.fetch_sub(1, Ordering::Release) != 1 {
                 return;
             }
             // What the others did with the memory comes before it is given away.
             fence(Ordering::Acquire);
-            match from {
+            let Some(other) = other else {
                 // SAFETY: it is from `take` for this layout, whose address is a multiple
                 // of `ALIGN`. There was no user but this one, so none can come, and the
                 // fence has everything they did before.
-                Origin::Taken(layout) => return unsafe { give(shared.cast(), layout) },
-                // All of its users together were one there, which is now this.
-                Origin::Other(other) => shared = other,
-            }
+                return unsafe { give(shared.cast(), Self::layout(size)) };
+            };
+            // All of its users together were one there, which is now this.
+            shared = other;
         }
     }
 }
@@ -813,10 +826,10 @@ impl Batch {
                 return unsafe { batch.as_mut() }.object(room);
             }
             // As in `Shared::new`, without looking for the blocks of the thread again.
-            let layout = Shared::layout(room);
-            let block = blocks.take(Size::of(layout)?)?;
+            let size = Shared::with(room)?;
+            let block = blocks.take(Size::of(Shared::layout(size))?)?;
             // SAFETY: as there.
-            Some(unsafe { Shared::begin(block, Origin::Taken(layout)) })
+            Some(unsafe { Shared::begin(block, size, None) })
         });
         shared.ok().flatten().unwrap_or_else(|| Shared::new(room))
     }
@@ -835,7 +848,7 @@ impl Batch {
         // SAFETY: as in `place`.
         let shared = unsafe {
             let at = other.add(1).byte_add(used).cast();
-            Shared::begin(at, Origin::Other(other))
+            Shared::begin(at, size as u32, Some(other))
         };
         Some(shared)
     }
@@ -932,13 +945,28 @@ pub(crate) fn pin<'a, T, F>(future: F) -> Pinned<dyn Future<Output = T> + Send +
 where
     F: Future<Output = T> + Send + 'a,
 {
+    Pinned {
+        at: put(future),
+        owns: PhantomData,
+    }
+}
+
+/// The same for one whose result is made into what is in the response.
+pub(crate) fn pin_waiter<'a>(
+    future: impl Wait<'a, Fallible> + Send + 'a,
+) -> Pinned<Waiter<'a, Fallible>> {
+    Pinned {
+        at: put(future),
+        owns: PhantomData,
+    }
+}
+
+/// Puts a future where it stays.
+fn put<F>(future: F) -> NonNull<F> {
     let at = take(Layout::new::<F>()).cast::<F>();
     // SAFETY: the memory is for a value of this type.
     unsafe { at.write(future) };
-    Pinned {
-        at,
-        owns: PhantomData,
-    }
+    at
 }
 
 // These are there once per resolver, or once per type, and so is every generic
@@ -1167,7 +1195,7 @@ pub(super) unsafe fn own<'a, Kind>(at: *mut (dyn Wait<'a, Kind> + 'a)) -> Pinned
 mod tests {
     use std::{
         future::{pending, ready},
-        sync::{Arc, mpsc},
+        sync::{Arc, atomic::AtomicUsize, mpsc},
         task::Waker,
         thread,
     };
@@ -1277,6 +1305,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "it runs no unsafe code")]
     fn sizes_are_rounded_up() {
         let of = |size, align| {
             let layout = Layout::from_size_align(size, align).unwrap();
@@ -1348,7 +1377,11 @@ mod tests {
 
     #[test]
     fn many_of_many_sizes() {
-        let mut all: Vec<Number> = (0..500)
+        // Miri takes long for the bytes of the large ones. It has ten of each size.
+        const MANY: usize = if cfg!(miri) { 60 } else { 500 };
+        const MORE: usize = if cfg!(miri) { 20 } else { 100 };
+
+        let mut all: Vec<Number> = (0..MANY)
             .map(|at| match at % 6 {
                 0 => number::<0>(at),
                 1 => number::<1>(at),
@@ -1364,9 +1397,9 @@ mod tests {
             assert_eq!(poll(future), at - 1);
             at % 3 != 0
         });
-        all.extend((0..100).map(number::<50>));
-        for (at, future) in all.iter_mut().rev().take(100).enumerate() {
-            assert_eq!(poll(future), 99 - at);
+        all.extend((0..MORE).map(number::<50>));
+        for (at, future) in all.iter_mut().rev().take(MORE).enumerate() {
+            assert_eq!(poll(future), MORE - 1 - at);
         }
     }
 
@@ -1937,7 +1970,7 @@ mod tests {
     fn lists_are_in_the_memory_of_the_futures() {
         let gone = Arc::new(AtomicUsize::new(0));
         let rows = Row::<Gone>::bytes(3) + Row::<u8>::bytes(5);
-        let mut together = Together::beside(rows, 64);
+        let mut together = Together::beside(rows, Ahead::of(64));
         let mut first = together.row::<Gone>(3);
         let mut second = together.row::<u8>(5);
         let mut future = together.lend_to(|| call(count::<20>(1)));
@@ -1991,7 +2024,7 @@ mod tests {
 
     #[test]
     fn a_list_that_grows_leaves_the_memory_to_the_others() {
-        let mut together = Together::beside(Row::<u32>::bytes(4) * 2, 0);
+        let mut together = Together::beside(Row::<u32>::bytes(4) * 2, Ahead::NONE);
         let mut first = together.row::<u32>(4);
         let mut second = together.row::<u32>(4);
         second.push(9);
@@ -2012,7 +2045,7 @@ mod tests {
             }
         }
 
-        let mut together = Together::beside(Row::<Box<u8>>::bytes(2), 0);
+        let mut together = Together::beside(Row::<Box<u8>>::bytes(2), Ahead::NONE);
         let mut list = together.row::<Option<Panics>>(1);
         list.push(Some(Panics));
         let users = |together: &Together| {

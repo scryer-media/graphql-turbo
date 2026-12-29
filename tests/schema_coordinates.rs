@@ -62,12 +62,12 @@ impl Query {
 fn describe(element: SchemaElement<'_>) -> String {
     match element {
         SchemaElement::Type(ty) => format!("type {}", ty.name()),
-        SchemaElement::Field(field) => format!("field {}", field.name),
-        SchemaElement::InputField(value) => format!("input field {}", value.name),
-        SchemaElement::EnumValue(value) => format!("enum value {}", value.name),
-        SchemaElement::Argument(value) => format!("argument {}", value.name),
+        SchemaElement::Field(field) => format!("field {}", field.name()),
+        SchemaElement::InputField(value) => format!("input field {}", value.name()),
+        SchemaElement::EnumValue(value) => format!("enum value {}", value.name()),
+        SchemaElement::Argument(value) => format!("argument {}", value.name()),
         SchemaElement::Directive(directive) => format!("directive {}", directive.name),
-        SchemaElement::DirectiveArgument(value) => format!("directive argument {}", value.name),
+        SchemaElement::DirectiveArgument(value) => format!("directive argument {}", value.name()),
         _ => "something else".to_owned(),
     }
 }

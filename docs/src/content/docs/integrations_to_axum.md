@@ -19,9 +19,30 @@ let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema));
 ```
 
+## The listener
+
+Turn on `TCP_NODELAY` for the connections that the server accepts. `axum::serve` leaves it off:
+
+```rust,no_run
+# extern crate axum;
+# extern crate tokio;
+use axum::{Router, serve::ListenerExt};
+
+# #[tokio::main]
+# async fn main() -> std::io::Result<()> {
+# let app = Router::new();
+let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?.tap_io(|connection| {
+    let _ = connection.set_nodelay(true);
+});
+axum::serve(listener, app).await
+# }
+```
+
+Without it, the system can hold back a small write until the client has acknowledged the one before, which takes about 40 ms on Linux. That is for a response that is sent in more than one piece: one [in parts](http_requests.md#responses-in-parts), a subscription, or a large body over HTTP/2, which can wait many times. Actix-web turns it on by itself.
+
 ## Data of the HTTP request
 
-`GraphQL::request_data` and `GraphQLSubscription::request_data` take a function that sees what is before the body, such as the headers, the URI and the extensions that a layer has set, and puts data into the request or the connection. A resolver finds it with `Context::data`. What `on_connection_init` returns is added to that of the connection, and takes the place of what has the same type. This needs the `ws` feature for the second one:
+`GraphQL::request_data` and `GraphQLSubscription::request_data` take a function that sees what is before the body, such as the headers, the URI and the extensions that a layer has set, and puts data into the request or the connection. A resolver finds it with `Context::data`. What `WebSocketOptions::on_connection_init` returns is added to that of the connection, and takes the place of what has the same type. This needs the `ws` feature for the second one:
 
 ```rust
 # extern crate graphql_turbo_axum;
@@ -36,7 +57,7 @@ let app: Router = Router::new()
 #     }
 # }
 # let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
-use graphql_turbo::{Data, Value};
+use graphql_turbo::{Data, Value, http::WebSocketOptions};
 use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 use axum::{Router, http::{header::AUTHORIZATION, request::Parts}};
 
@@ -61,7 +82,7 @@ async fn on_connection_init(payload: Value) -> Result<Data> {
 
 let subscriptions = GraphQLSubscription::new(schema.clone())
     .request_data(token)
-    .on_connection_init(on_connection_init);
+    .options(WebSocketOptions::default().on_connection_init(on_connection_init));
 let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema).request_data(token))
     .route_service("/ws", subscriptions);
@@ -71,7 +92,28 @@ The function is called for each request of a batch. It cannot wait. To look up a
 
 ## Services and handlers
 
-`GraphQL` and `GraphQLSubscription` are services. A handler of your own does the same with the extractors `GraphQLRequest`, `GraphQLBatchRequest` and `GraphQLProtocol`, and can do more. [Quickstart](quickstart.md) has one. Prefer the services where they are enough: axum compiles a handler anew for its types, in the crate of your server.
+`GraphQL` and `GraphQLSubscription` are services. A handler of your own does the same with the extractors `GraphQLRequest` and `GraphQLBatchRequest`, and can do more. [Quickstart](quickstart.md) has one. Prefer the services where they are enough: axum compiles a handler anew for its types, in the crate of your server.
+
+A handler that only has data of its own for a WebSocket, like a session that it waited for, starts the connection of a `GraphQLSubscription`. It has the checks and the options of the service:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use axum::{extract::State, http::request::Parts, response::Response};
+# use graphql_turbo::Data;
+# use graphql_turbo_axum::GraphQLSubscription;
+# struct Session;
+# async fn session(_: &Parts) -> Result<Session, Response> { Ok(Session) }
+async fn subscribe(
+    State(subscriptions): State<GraphQLSubscription>,
+    parts: Parts,
+) -> Result<Response, Response> {
+    let mut data = Data::default();
+    data.insert(session(&parts).await?);
+    Ok(subscriptions.start_with_data(parts, data).await)
+}
+```
 
 ## Options
 
@@ -142,7 +184,7 @@ Subscriptions over WebSockets need the `ws` feature:
 
 ```toml
 [dependencies]
-graphql-turbo-axum = { version = "1.0.0", features = ["ws"] }
+graphql-turbo-axum = { version = "2.0.0", features = ["ws"] }
 ```
 
 ```rust
@@ -160,6 +202,6 @@ let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
 
-[WebSockets](websockets.md) has the protocols, the limits and the methods that change them.
+[WebSockets](websockets.md) has the protocols, the limits and the `WebSocketOptions` that change them. By default, only a web page of the same host can open a connection: see [pages of other sites](websockets.md#pages-of-other-sites).
 
-`GraphQL` also runs subscriptions, over HTTP. A client that prefers `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` in its `Accept` header gets each event as a part of the response.
+`GraphQL` also runs subscriptions, over HTTP. A client that prefers `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` in its `Accept` header to the types of JSON gets each event as a part of the response, with the result as the `payload`: `{"payload":{"data":{"value":1}}}`. The answer to a query has one such part. [Responses in parts](http_requests.md#responses-in-parts) has the timers of these.

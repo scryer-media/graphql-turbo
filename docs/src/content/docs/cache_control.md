@@ -57,6 +57,8 @@ A response must not be cached because of what somebody forgot. If anything in th
 - if it has an object, an interface or a union: its own, or that of the object;
 - if it is a field of a root object and has a scalar or an enum: its own, or that of the root object.
 
+A field of an interface has the strictest policy of all objects that implement it: of the object and of its field. The same holds for `__typename` on an interface or a union. A selection in `... on Post` has that of `Post` alone.
+
 If one of them has none, the header is `no-store`. All other scalars are cached as the object they are in. The field `_entities` of a subgraph has the max age of the entities that are asked for.
 
 `SchemaBuilder::default_max_age` sets the seconds for fields that need a max age and have none:
@@ -72,7 +74,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
-There is no header if nothing in the schema says anything about caches. A response with errors has `no-store`.
+There is no header if nothing in the schema says anything about caches. A response with errors has `no-store`, whatever a resolver sets as the header.
 
 ## Requests for what has changed
 
@@ -85,7 +87,7 @@ There is no header if nothing in the schema says anything about caches. A respon
 <div class="wire back"><span>Server · 304 · reuse stored body</span></div>
 </figure>
 
-`"v1"` represents an opaque tag. If the response changes, the server returns a new body and tag. To enable conditional requests, turn on the `persisted-queries` feature and opt in with `RequestOptions::conditional_get`.
+`"v1"` represents an opaque tag. If the response changes, the server returns a new body and tag. To enable conditional requests, opt in with `RequestOptions::conditional_get`.
 
 ```rust
 # extern crate graphql_turbo;

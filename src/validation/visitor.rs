@@ -9,22 +9,29 @@ use std::{
 
 use graphql_turbo_value::Value;
 
-use crate::hash::IndexMap;
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::Types;
+use crate::hash::{HashMap, IndexMap};
 use crate::{
     ErrorCode, ErrorExtensionValues, InputType, Name, Pos, Positioned, ServerError, ServerResult,
     Variables,
+    budget::{Steps, Values},
     context::Argument,
     model::__DirectiveLocation,
-    parser::types::{
-        Directive, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, InlineFragment,
-        OperationDefinition, OperationType, Selection, SelectionSet, TypeCondition,
-        VariableDefinition,
+    parser::{
+        types::{
+            Directive, ExecutableDocument, Field, FragmentDefinition, FragmentSpread,
+            InlineFragment, OperationDefinition, OperationType, Selection, SelectionSet,
+            TypeCondition, VariableDefinition,
+        },
+        with_stack,
     },
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
     resolver_utils::Supplied,
-    spent::Values,
+    validation::suggestion::Suggestions,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
+    validation::{InputCheck, Limits},
 };
 
 /// The field that every object, interface and union has without a definition.
@@ -42,19 +49,20 @@ pub(crate) enum Misfits {
 #[doc(hidden)]
 pub struct VisitorContext<'a> {
     pub(crate) registry: &'a registry::Registry,
+    /// Those of a dynamic schema.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) types: Option<&'a Types>,
     pub(crate) variables: Option<&'a Variables>,
     /// Counts what is read of the arguments.
     pub(crate) values: Values<'a>,
     pub(crate) operation_name: Option<&'a str>,
     pub(crate) errors: Vec<RuleError>,
-    /// How many errors are kept. One more stops the visit.
-    pub(crate) max_errors: usize,
+    /// The limits of the schema. One more error than these allow stops the visit.
+    pub(crate) limits: Limits,
     /// Whether there was one more.
     stopped: bool,
-    /// How many steps the comparison of fields may take.
-    pub(crate) max_comparisons: usize,
-    /// Whether it would have taken more.
-    pub(crate) too_many_comparisons: bool,
+    /// The steps that the comparison of fields may take.
+    pub(crate) comparisons: Steps,
     /// Which right values of variables may still not fit where they are used.
     pub(crate) misfits: Misfits,
     /// What the definitions that were visited use.
@@ -82,6 +90,44 @@ pub struct VisitorContext<'a> {
     pub(crate) has_default: bool,
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     definitions: RefCell<LastDefinitions>,
+    written: RefCell<LastArguments>,
+    suggestions: Suggestions<'a>,
+}
+
+/// Where the arguments are of the field that was asked for one last, by name. Only
+/// for many of them, few are found sooner without.
+#[derive(Default)]
+struct LastArguments {
+    at: usize,
+    index: HashMap<Name, usize>,
+}
+
+impl LastArguments {
+    const FEW: usize = 16;
+
+    /// The first one with the name.
+    fn find<'f>(&mut self, field: &'f Field, name: &str) -> Option<&'f Positioned<Value>> {
+        let arguments = &field.arguments;
+        let read = |(name, _): &(Positioned<Name>, _)| {
+            #[cfg(test)]
+            NAMES_READ.set(NAMES_READ.get() + 1);
+            name.node.clone()
+        };
+        if arguments.len() <= Self::FEW {
+            return field.get_argument(name);
+        }
+        let at = arguments.as_ptr().addr();
+        if self.at != at {
+            self.at = at;
+            self.index.clear();
+            for (at, argument) in arguments.iter().enumerate() {
+                self.index.entry(read(argument)).or_insert(at);
+            }
+        }
+        arguments
+            .get(*self.index.get(name)?)
+            .map(|(_, value)| value)
+    }
 }
 
 /// Where the variables are of the operation whose arguments were asked for last,
@@ -159,14 +205,15 @@ impl<'a> VisitorContext<'a> {
     ) -> Self {
         Self {
             registry,
+            #[cfg(feature = "dynamic-schema")]
+            types: None,
             variables,
             values: Values::UNCOUNTED,
             operation_name,
             errors: Default::default(),
-            max_errors: super::MAX_ERRORS,
+            limits: Limits::default(),
             stopped: false,
-            max_comparisons: super::MAX_COMPARISONS,
-            too_many_comparisons: false,
+            comparisons: Steps::new(Limits::DEFAULT.comparisons),
             misfits: Misfits::None,
             usage: Default::default(),
             reached: Default::default(),
@@ -182,23 +229,13 @@ impl<'a> VisitorContext<'a> {
             has_default: false,
             fragments: &doc.fragments,
             definitions: RefCell::default(),
+            written: RefCell::default(),
+            suggestions: Suggestions::default(),
         }
     }
 
     pub(crate) fn report_error<T: Into<String>>(&mut self, locations: Vec<Pos>, msg: T) {
         self.append_errors([RuleError::new(locations, msg)]);
-    }
-
-    pub(crate) fn report_coded_error<T: Into<String>>(
-        &mut self,
-        code: ErrorCode,
-        locations: Vec<Pos>,
-        msg: T,
-    ) {
-        self.append_errors([RuleError {
-            code,
-            ..RuleError::new(locations, msg)
-        }]);
     }
 
     /// Reports a value that is not of its type.
@@ -211,14 +248,43 @@ impl<'a> VisitorContext<'a> {
         }]);
     }
 
+    /// Reports an error if there is room for one more, and says whether there was.
+    /// Otherwise the error is not even made, and nothing else has to be looked at. A
+    /// rule that can find many errors in one step reports each of them with this.
+    pub(crate) fn report(&mut self, error: impl FnOnce() -> RuleError) -> bool {
+        if self.errors.len() >= self.limits.errors {
+            self.stopped = true;
+            return false;
+        }
+        self.errors.push(error());
+        true
+    }
+
     pub(crate) fn append_errors(&mut self, errors: impl IntoIterator<Item = RuleError>) {
         for error in errors {
-            if self.errors.len() >= self.max_errors {
+            if self.errors.len() >= self.limits.errors {
                 self.stopped = true;
                 return;
             }
             self.errors.push(error);
         }
+    }
+
+    /// What to add to the error for a name that is not one of `names`. They are what
+    /// `on` has, which is the address of something in the registry.
+    ///
+    /// There is nothing to add to an error that is not kept, or once this took too
+    /// much for one document.
+    pub(crate) fn suggestion<'n>(
+        &mut self,
+        on: usize,
+        names: impl Iterator<Item = &'n str>,
+        input: &'a str,
+    ) -> String {
+        if !self.registry.enable_suggestions || self.errors.len() >= self.limits.errors {
+            return String::new();
+        }
+        self.suggestions.get(on, names, input)
     }
 
     /// Whether there are more errors than are kept, so that nothing else has to be
@@ -269,6 +335,31 @@ impl<'a> VisitorContext<'a> {
         self.fragments.get(name)
     }
 
+    /// The value that a variable has in an operation with these definitions, `None`
+    /// if it is left out. It is an error if the operation does not have it.
+    pub(crate) fn variable<'v>(
+        &'v self,
+        definitions: &'v [Positioned<VariableDefinition>],
+        name: &str,
+        pos: Pos,
+    ) -> Result<Option<&'v crate::Value>, Box<ServerError>> {
+        let def = self
+            .definitions
+            .borrow_mut()
+            .find(definitions, name)
+            .ok_or_else(|| {
+                Box::new(ServerError::coded(
+                    ErrorCode::BadUserInput,
+                    format!("Variable {} is not defined.", crate::echo(&name)),
+                    Some(pos),
+                ))
+            })?;
+        Ok(self
+            .variables
+            .and_then(|variables| variables.get(&def.node.name.node))
+            .or_else(|| def.node.default_value.as_ref().map(|value| &value.node)))
+    }
+
     #[doc(hidden)]
     pub fn param_value<T: InputType>(
         &self,
@@ -279,23 +370,28 @@ impl<'a> VisitorContext<'a> {
     ) -> ServerResult<T> {
         let mut argument = Argument::default();
         let value = self.argument(variable_definitions, field, name, &mut argument);
-        argument.parse(value, default).map(|(_, value)| value)
+        let read = match &value {
+            // There may be values of variables in a list and an object, and these are lent.
+            Ok(value) if value.items_or_fields_are_owned() => {
+                argument.parse(Ok(value.lend()), default)
+            }
+            _ => argument.parse(value, default),
+        };
+        read.map(|(_, value)| value)
     }
 
-    /// The value of an argument, unless the field leaves it out.
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn argument_value(
-        &self,
-        variable_definitions: &[Positioned<VariableDefinition>],
-        field: &Field,
-        name: &str,
-    ) -> ServerResult<Option<crate::Value>> {
-        self.argument(variable_definitions, field, name, &mut Argument::default())
-            .map(|mut value| value.take())
-            .map_err(|err| *err)
+    /// What the values in the document, and those of its variables, are checked against.
+    pub(crate) fn input_check(&self) -> InputCheck<'a> {
+        InputCheck {
+            registry: self.registry,
+            rules: self.limits.input,
+            values: self.values,
+        }
     }
 
-    fn argument<'v>(
+    /// The value that a field has for an argument. The `argument` enters the rules of the
+    /// schema until it is dropped, so it is for one alone.
+    pub(crate) fn argument<'v>(
         &'v self,
         variable_definitions: &'v [Positioned<VariableDefinition>],
         field: &'v Field,
@@ -303,34 +399,15 @@ impl<'a> VisitorContext<'a> {
         argument: &mut Argument,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
         let variable = |name: &str, pos| {
-            let def = self
-                .definitions
-                .borrow_mut()
-                .find(variable_definitions, name)
-                .ok_or_else(|| {
-                    Box::new(ServerError::coded(
-                        ErrorCode::BadUserInput,
-                        format!("Variable {} is not defined.", crate::echo(&name)),
-                        Some(pos),
-                    ))
-                })?;
-            let value = self
-                .variables
-                .and_then(|variables| variables.get(&def.node.name.node))
-                .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
-            if let Some(value) = value
-                && !self.values.spend(value)
-            {
-                return Err(Box::new(self.values.error(Some(pos))));
-            }
-            Ok(value)
+            let value = self.variable(variable_definitions, name, pos)?;
+            value.map(|value| self.values.lend(value, pos)).transpose()
         };
         argument.find(
-            field.get_argument(name),
+            self.written.borrow_mut().find(field, name),
             None,
             &variable,
-            || self.values,
-            self.registry.input,
+            &self.values,
+            self.limits.input,
         )
     }
 }
@@ -660,12 +737,14 @@ fn visit_selection_set<'a, V: Visitor<'a>>(
 ) {
     if !selection_set.node.items.is_empty() {
         v.enter_selection_set(ctx, selection_set);
-        for selection in &selection_set.node.items {
-            if ctx.is_stopped() {
-                return;
+        with_stack!({
+            for selection in &selection_set.node.items {
+                if ctx.is_stopped() {
+                    return;
+                }
+                visit_selection(v, ctx, selection);
             }
-            visit_selection(v, ctx, selection);
-        }
+        });
     }
 }
 
@@ -681,15 +760,16 @@ fn visit_selection<'a, V: Visitor<'a>>(
             let schema_field = if name != "__typename" {
                 ty.and_then(|ty| ctx.field_by_name(ty, name))
             } else {
-                if let Some(MetaType::Object {
-                    name,
-                    is_subscription: true,
-                    ..
-                }) = ty
+                if let Some(
+                    ty @ MetaType::Object {
+                        is_subscription: true,
+                        ..
+                    },
+                ) = ty
                 {
                     ctx.report_error(
                         vec![field.pos],
-                        format!("Unknown field \"__typename\" on type \"{name}\"."),
+                        format!("Unknown field \"__typename\" on type \"{}\".", ty.name()),
                     );
                     return;
                 }
@@ -729,7 +809,7 @@ fn visit_field<'a, V: Visitor<'a>>(
     field: &'a Positioned<Field>,
 ) {
     v.enter_field(ctx, field);
-    ctx.arguments = ctx.field.map(|field| &field.args);
+    ctx.arguments = ctx.field.map(MetaField::args);
     visit_arguments(v, ctx, field.pos, &field.node.arguments);
     visit_directives(v, ctx, __DirectiveLocation::FIELD, &field.node.directives);
     visit_selection_set(v, ctx, &field.node.selection_set);
@@ -752,8 +832,8 @@ fn visit_arguments<'a, V: Visitor<'a>>(
         v.enter_argument(ctx, name, value);
         ctx.usage.note_argument(name.pos, &value.node);
         if let Some(argument) = ctx.argument {
-            ctx.has_default = argument.default_value.is_some();
-            let ty = MetaTypeName::create(&argument.ty);
+            ctx.has_default = argument.default_value().is_some();
+            let ty = MetaTypeName::create(argument.ty());
             let named = argument.concrete_type(ctx.registry);
             visit_input_value(ctx, pos, ty, named, None, &value.node);
         }
@@ -789,18 +869,19 @@ fn visit_input_value<'a>(
         }
         Value::Object(values) => {
             // One object may stand for a list of them.
-            if let Some(MetaType::InputObject {
-                name,
-                input_fields,
-                oneof,
-                ..
-            }) = named
+            if let Some(
+                ty @ MetaType::InputObject {
+                    input_fields,
+                    oneof,
+                    ..
+                },
+            ) = named
             {
-                let one_of = oneof.then_some(name.as_ref());
+                let one_of = oneof.then_some(ty.name());
                 for (name, value) in values {
                     if let Some(field) = input_fields.get(name.as_str()) {
-                        ctx.has_default = field.default_value.is_some();
-                        let ty = MetaTypeName::create(&field.ty);
+                        ctx.has_default = field.default_value().is_some();
+                        let ty = MetaTypeName::create(field.ty());
                         let named = field.concrete_type(ctx.registry);
                         visit_input_value(ctx, pos, ty, named, one_of, value);
                     }
@@ -882,6 +963,14 @@ fn visit_inline_fragment<'a, V: Visitor<'a>>(
     v.exit_inline_fragment(ctx, inline_fragment);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many names of arguments were looked at on this thread.
+    static NAMES_READ: Cell<usize> = const { Cell::new(0) };
+    /// How many errors were made on this thread, whether or not they were kept.
+    pub(crate) static ERRORS_MADE: Cell<usize> = const { Cell::new(0) };
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct RuleError {
     pub(crate) code: ErrorCode,
@@ -892,6 +981,8 @@ pub(crate) struct RuleError {
 
 impl RuleError {
     pub(crate) fn new(locations: Vec<Pos>, msg: impl Into<String>) -> Self {
+        #[cfg(test)]
+        ERRORS_MADE.set(ERRORS_MADE.get() + 1);
         Self {
             code: ErrorCode::ValidationFailed,
             locations,
@@ -933,6 +1024,7 @@ impl From<RuleError> for ServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::parse_query;
 
     #[test]
     fn a_memo_tells_apart_what_shares_a_place() {
@@ -945,5 +1037,30 @@ mod tests {
             assert_eq!(memo.get(16, "b", || None), None);
             assert_eq!(memo.get(16, "b", || unreachable!()), None);
         }
+    }
+
+    /// The complexity of a field may depend on many of its arguments.
+    #[test]
+    fn arguments_are_read_once_for_the_complexity() {
+        let mut arguments = "a0: 7 ".repeat(1000);
+        for n in 0..64 {
+            arguments += &format!("a{n}: {n} ");
+        }
+        let document = parse_query(format!("{{ value({arguments}) }}")).unwrap();
+        let operation = document.operations.iter().next().unwrap().1;
+        let Selection::Field(field) = &operation.node.selection_set.node.items[0].node else {
+            unreachable!();
+        };
+        let registry = registry::Registry::default();
+        let ctx = VisitorContext::new(&registry, &document, None, None);
+        for n in 0..64 {
+            let value = ctx.param_value::<Option<i32>>(&[], &field.node, &format!("a{n}"), None);
+            // The first one of a name counts.
+            assert_eq!(value.unwrap(), Some(if n == 0 { 7 } else { n }));
+        }
+        let missing = ctx.param_value::<Option<i32>>(&[], &field.node, "b", None);
+        assert_eq!(missing.unwrap(), None);
+        let read = NAMES_READ.get();
+        assert!(read <= 1064, "{read} names were read of 1064");
     }
 }

@@ -10,6 +10,10 @@ Apply `#[Directive]` to a function whose parameters define the directive argumen
 
 The only location is `Field`.
 
+A field that an operation selects twice under one response name is resolved once, so its directives have to be the same in both places: the same names and arguments in the same order. Otherwise the operation is refused. `@skip` and `@include` may differ.
+
+On the field of a subscription, a directive runs for each event. The resolver that returns the stream has been called by then, so use a [guard](field_guard.md) to keep a subscription from starting.
+
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
@@ -100,6 +104,8 @@ type SimpleValue @testDirective(scope: "simple object type", input: 1, opt: 3) {
 
 directive @testDirective(scope: String!, input: Int!, opt: Int) on FIELD_DEFINITION | OBJECT
 ```
+
+An argument of either macro takes `validator`, `process_with` and `secret`, as that of a [resolver](input_value_validators.md) does. For an executable directive they run for each request. For a type system directive they run where it is applied, and a value that is refused is an error of `finish()`.
 
 A directive can be on one thing once. With `repeatable` in the macro it can be there
 more often; without it the second is an error of `finish()`.

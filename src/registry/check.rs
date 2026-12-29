@@ -7,7 +7,7 @@ use std::fmt::{self, Display, Formatter};
 
 use crate::hash::{HashMap, HashSet, IndexMap, IndexSet};
 use crate::{
-    Value as ConstValue,
+    LimitKind, Value as ConstValue,
     parser::{parse_const_value, types::OperationType},
     registry::{
         __DirectiveLocation, Deprecation, MetaDirective, MetaDirectiveInvocation, MetaField,
@@ -289,10 +289,26 @@ pub enum SchemaError {
         /// The directive.
         directive: String,
     },
+    /// An object, an interface or a subscription of a dynamic schema has more than 65535
+    /// fields.
+    TooManyFields {
+        /// The type.
+        at: String,
+    },
     /// A directive that can be nowhere.
     NoLocations {
         /// The directive.
         at: String,
+    },
+    /// A setter of the builder allows requests that are nested deeper than there is stack
+    /// for.
+    LimitTooLarge {
+        /// The limit.
+        limit: LimitKind,
+        /// What the setter was given.
+        value: usize,
+        /// The most that it can be given.
+        most: usize,
     },
 }
 
@@ -313,6 +329,15 @@ impl Display for SchemaError {
                 name,
                 rust_types: None,
             } => write!(f, "Type \"{name}\" already exists"),
+            // Such as two in two functions, for which there is no path to say.
+            Self::DuplicateType {
+                name,
+                rust_types: Some([first, second]),
+            } if first == second => write!(
+                f,
+                "Type \"{name}\" already exists: two types that are both `{first}` have the same \
+                 name. Give one of them another with `#[graphql(name = \"...\")]`"
+            ),
             Self::DuplicateType {
                 name,
                 rust_types: Some([first, second]),
@@ -468,7 +493,13 @@ impl Display for SchemaError {
                 f,
                 "\"{at}\" has \"{directive}\" twice, which is not repeatable"
             ),
+            Self::TooManyFields { at } => write!(f, "\"{at}\" has more than 65535 fields"),
             Self::NoLocations { at } => write!(f, "\"{at}\" has no locations"),
+            Self::LimitTooLarge { limit, value, most } => write!(
+                f,
+                "The limit {} is {value}, and can be {most} at most",
+                limit.as_str()
+            ),
         }
     }
 }
@@ -478,7 +509,7 @@ impl std::error::Error for SchemaError {}
 type Result = std::result::Result<(), SchemaError>;
 
 /// The types of introspection, which are in the registry like any other.
-const INTROSPECTION_TYPES: [&str; 8] = [
+pub(super) const INTROSPECTION_TYPES: [&str; 8] = [
     "__Schema",
     "__Type",
     "__TypeKind",
@@ -488,6 +519,11 @@ const INTROSPECTION_TYPES: [&str; 8] = [
     "__Directive",
     "__DirectiveLocation",
 ];
+
+/// Whether introspection has a type of this name.
+pub(super) fn is_of_introspection(name: &str) -> bool {
+    name.starts_with("__") && INTROSPECTION_TYPES.contains(&name)
+}
 
 impl Registry {
     /// Checks what the types, and what builds the registry, do not rule out.
@@ -512,7 +548,7 @@ impl Registry {
             self.check_arguments(at, &directive.args)?;
         }
         for (name, ty) in &self.types {
-            if !INTROSPECTION_TYPES.contains(&name.as_ref()) {
+            if !is_of_introspection(name) {
                 self.check_type(name, ty)?;
             }
         }
@@ -582,9 +618,9 @@ impl Registry {
             MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
                 // The query root has two fields for introspection.
                 let is_query = name == self.query_type;
-                let mut fields = fields.values().filter(|field| {
-                    !(is_query && matches!(field.name.as_ref(), "__schema" | "__type"))
-                });
+                let mut fields = fields
+                    .values()
+                    .filter(|field| !(is_query && matches!(field.name(), "__schema" | "__type")));
                 let mut is_empty = true;
                 fields.try_for_each(|field| {
                     is_empty = false;
@@ -607,11 +643,13 @@ impl Registry {
                 for (value, meta) in enum_values {
                     let at = at.member(value);
                     let location = __DirectiveLocation::ENUM_VALUE;
-                    self.check_directives(at, location, &meta.directive_invocations)?;
-                    if matches!(value.as_ref(), "true" | "false" | "null") {
-                        return Err(SchemaError::ReservedName { at: at.to_string() });
+                    self.check_directives(at, location, meta.directive_invocations())?;
+                    if !meta.name_is_checked {
+                        if matches!(value.as_ref(), "true" | "false" | "null") {
+                            return Err(SchemaError::ReservedName { at: at.to_string() });
+                        }
+                        check_name(value, at)?;
                     }
-                    check_name(value, at)?;
                 }
                 enum_values.is_empty()
             }
@@ -621,10 +659,10 @@ impl Registry {
                 ..
             } => {
                 for field in input_fields.values() {
-                    let at = at.member(&field.name);
+                    let at = at.member(field.name());
                     self.check_input_value(field, at)?;
-                    let is_required = MetaTypeName::create(&field.ty).is_non_null();
-                    if *oneof && (is_required || field.default_value.is_some()) {
+                    let is_required = MetaTypeName::create(field.ty()).is_non_null();
+                    if *oneof && (is_required || field.default_value().is_some()) {
                         return Err(SchemaError::InvalidOneOfField { at: at.to_string() });
                     }
                 }
@@ -644,12 +682,18 @@ impl Registry {
         Ok(())
     }
 
+    /// The type that is named, with nothing around it.
     fn known(
         &self,
         at: SchemaCoordinate<'_>,
         name: &str,
     ) -> std::result::Result<&MetaType, SchemaError> {
-        self.known_type(at, self.concrete_type_by_name(name), name)
+        self.types
+            .get(name)
+            .ok_or_else(|| SchemaError::UnknownType {
+                at: at.to_string(),
+                name: name.to_string(),
+            })
     }
 
     fn known_type<'a>(
@@ -665,20 +709,22 @@ impl Registry {
     }
 
     fn check_field(&self, parent: &str, field: &MetaField) -> Result {
-        let at = SchemaCoordinate::Type(parent).member(&field.name);
-        check_name(&field.name, at)?;
+        let at = SchemaCoordinate::Type(parent).member(field.name());
+        if !field.name_is_checked {
+            check_name(field.name(), at)?;
+        }
         if matches!(
-            self.known_type(at, field.concrete_type(self), &field.ty)?,
+            self.known_type(at, field.concrete_type(self), field.ty())?,
             MetaType::InputObject { .. }
         ) {
             return Err(SchemaError::NotOutputType {
                 at: at.to_string(),
-                ty: field.ty.to_string(),
+                ty: field.ty().to_string(),
             });
         }
         let location = __DirectiveLocation::FIELD_DEFINITION;
-        self.check_directives(at, location, &field.directive_invocations)?;
-        self.check_arguments(at, &field.args)
+        self.check_directives(at, location, field.directive_invocations())?;
+        self.check_arguments(at, field.args())
     }
 
     /// Checks the directives of something at `location`.
@@ -753,10 +799,10 @@ impl Registry {
             }
         }
         let mut required = definition.args.values().filter(|it| is_required(it));
-        match required.find(|it| !directive.args.contains_key(&it.name)) {
+        match required.find(|it| !directive.args.contains_key(it.name())) {
             Some(missing) => Err(SchemaError::MissingDirectiveArgument {
                 at: at.to_string(),
-                argument: argument(&missing.name),
+                argument: argument(missing.name()),
             }),
             None => Ok(()),
         }
@@ -769,27 +815,29 @@ impl Registry {
     ) -> Result {
         arguments
             .values()
-            .try_for_each(|argument| self.check_input_value(argument, at.argument(&argument.name)))
+            .try_for_each(|argument| self.check_input_value(argument, at.argument(argument.name())))
     }
 
     fn check_input_value(&self, value: &MetaInputValue, at: SchemaCoordinate<'_>) -> Result {
-        check_name(&value.name, at)?;
+        if !value.name_is_checked {
+            check_name(value.name(), at)?;
+        }
         let location = match at {
             SchemaCoordinate::Member { .. } => __DirectiveLocation::INPUT_FIELD_DEFINITION,
             _ => __DirectiveLocation::ARGUMENT_DEFINITION,
         };
-        self.check_directives(at, location, &value.directive_invocations)?;
+        self.check_directives(at, location, value.directive_invocations())?;
         if !self
-            .known_type(at, value.concrete_type(self), &value.ty)?
+            .known_type(at, value.concrete_type(self), value.ty())?
             .is_input()
         {
             return Err(SchemaError::NotInputType {
                 at: at.to_string(),
-                ty: value.ty.to_string(),
+                ty: value.ty().to_string(),
             });
         }
         #[cfg(feature = "regex")]
-        if let Some(pattern) = &value.pattern
+        if let Some(pattern) = value.pattern()
             && let Err(error) = crate::validators::check_pattern(pattern)
         {
             return Err(SchemaError::InvalidPattern {
@@ -798,7 +846,7 @@ impl Registry {
                 error,
             });
         }
-        match &value.default_value {
+        match value.default_value() {
             Some(default) => {
                 let is_valid = parse_const_value(default)
                     .is_ok_and(|default| invalid_default(self, value, &default).is_none());
@@ -810,7 +858,7 @@ impl Registry {
                 }
             }
             None if is_required(value)
-                && matches!(value.deprecation, Deprecation::Deprecated { .. }) =>
+                && matches!(value.deprecation(), Deprecation::Deprecated { .. }) =>
             {
                 return Err(SchemaError::DeprecatedRequired { at: at.to_string() });
             }
@@ -856,8 +904,8 @@ impl Registry {
                 }
             }
             for expected in expected.values() {
-                let of = SchemaCoordinate::Type(interface).member(&expected.name);
-                match fields.get(&expected.name) {
+                let of = SchemaCoordinate::Type(interface).member(expected.name());
+                match fields.get(expected.name()) {
                     Some(field) => self.check_implementation(name, field, of, expected)?,
                     None => {
                         return Err(SchemaError::MissingField {
@@ -879,44 +927,44 @@ impl Registry {
         of: SchemaCoordinate<'_>,
         expected: &MetaField,
     ) -> Result {
-        let at = SchemaCoordinate::Type(name).member(&field.name);
-        for expected in expected.args.values() {
-            let of = of.argument(&expected.name);
-            match field.args.get(&expected.name) {
+        let at = SchemaCoordinate::Type(name).member(field.name());
+        for expected in expected.args().values() {
+            let of = of.argument(expected.name());
+            match field.args().get(expected.name()) {
                 None => {
                     return Err(SchemaError::MissingArgument {
                         at: at.to_string(),
                         of: of.to_string(),
                     });
                 }
-                Some(argument) if argument.ty != expected.ty => {
+                Some(argument) if argument.ty() != expected.ty() => {
                     return Err(SchemaError::InvalidArgumentType {
-                        at: at.argument(&argument.name).to_string(),
-                        ty: argument.ty.to_string(),
+                        at: at.argument(argument.name()).to_string(),
+                        ty: argument.ty().to_string(),
                         of: of.to_string(),
-                        expected: expected.ty.to_string(),
+                        expected: expected.ty().to_string(),
                     });
                 }
                 Some(_) => {}
             }
         }
-        for argument in field.args.values() {
-            if is_required(argument) && !expected.args.contains_key(&argument.name) {
+        for argument in field.args().values() {
+            if is_required(argument) && !expected.args().contains_key(argument.name()) {
                 return Err(SchemaError::AddedArgument {
-                    at: at.argument(&argument.name).to_string(),
+                    at: at.argument(argument.name()).to_string(),
                     of: of.to_string(),
                 });
             }
         }
-        if !self.is_covariant(&field.ty, &expected.ty) {
+        if !self.is_covariant(field.ty(), expected.ty()) {
             return Err(SchemaError::InvalidFieldType {
                 at: at.to_string(),
-                ty: field.ty.to_string(),
+                ty: field.ty().to_string(),
                 of: of.to_string(),
-                expected: expected.ty.to_string(),
+                expected: expected.ty().to_string(),
             });
         }
-        if field.deprecation.is_deprecated() && !expected.deprecation.is_deprecated() {
+        if field.deprecation().is_deprecated() && !expected.deprecation().is_deprecated() {
             return Err(SchemaError::DeprecatedImplementation {
                 at: at.to_string(),
                 of: of.to_string(),
@@ -961,13 +1009,17 @@ impl Registry {
     fn check_input_cycles(&self) -> Result {
         // The input object that a value of the field has in it, if it has to.
         let needed = |field: &MetaInputValue, oneof| {
-            let ty = match MetaTypeName::create(&field.ty) {
+            let ty = match MetaTypeName::create(field.ty()) {
                 MetaTypeName::NonNull(ty) => ty,
                 MetaTypeName::Named(ty) if oneof => ty,
                 _ => return None,
             };
-            match self.types.get_key_value(ty) {
-                Some((name, MetaType::InputObject { .. })) => Some(name.as_ref()),
+            // A list can be empty.
+            if ty.starts_with('[') {
+                return None;
+            }
+            match field.concrete_type(self) {
+                Some(ty @ MetaType::InputObject { .. }) => Some(ty.name()),
                 _ => None,
             }
         };
@@ -1035,7 +1087,9 @@ impl Registry {
                     }
                     Some(needed) if seen.contains(needed) => {
                         return Err(SchemaError::EndlessInputObject {
-                            at: SchemaCoordinate::Type(name).member(&field.name).to_string(),
+                            at: SchemaCoordinate::Type(name)
+                                .member(field.name())
+                                .to_string(),
                         });
                     }
                     _ => {}
@@ -1057,8 +1111,8 @@ impl Registry {
                 continue;
             };
             for field in input_fields.values() {
-                let coordinate = (name.as_ref(), field.name.as_ref());
-                if field.default_value.is_none() || ends.contains_key(&coordinate) {
+                let coordinate = (name.as_ref(), field.name());
+                if field.default_value().is_none() || ends.contains_key(&coordinate) {
                     continue;
                 }
                 let next = self.next_defaults(field);
@@ -1073,12 +1127,12 @@ impl Registry {
                         path.pop();
                         continue;
                     };
-                    let coordinate = (ty, field.name.as_ref());
+                    let coordinate = (ty, field.name());
                     match ends.get(&coordinate) {
                         Some(true) => {}
                         Some(false) => {
                             return Err(SchemaError::EndlessDefault {
-                                at: SchemaCoordinate::Type(ty).member(&field.name).to_string(),
+                                at: SchemaCoordinate::Type(ty).member(field.name()).to_string(),
                             });
                         }
                         None => {
@@ -1099,12 +1153,12 @@ impl Registry {
         field: &'a MetaInputValue,
     ) -> Vec<(&'a str, &'a MetaInputValue)> {
         let mut found = Vec::new();
-        if let Some(default) = &field.default_value
+        if let Some(default) = field.default_value()
             // Without an object in it there is nothing that it can leave out.
             && default.contains('{')
             && let Ok(default) = parse_const_value(default)
         {
-            self.find_defaults(&field.ty, &default, &mut found);
+            self.find_defaults(field.ty(), &default, &mut found);
         }
         found
     }
@@ -1127,9 +1181,9 @@ impl Registry {
                     return;
                 };
                 for field in input_fields.values() {
-                    match values.get(field.name.as_ref()) {
-                        Some(value) => self.find_defaults(&field.ty, value, found),
-                        None if field.default_value.is_some() => found.push((name, field)),
+                    match values.get(field.name()) {
+                        Some(value) => self.find_defaults(field.ty(), value, found),
+                        None if field.default_value().is_some() => found.push((name, field)),
                         None => {}
                     }
                 }
@@ -1143,19 +1197,81 @@ impl Registry {
 type Coordinate<'a> = (&'a str, &'a str);
 
 fn is_required(value: &MetaInputValue) -> bool {
-    value.default_value.is_none() && MetaTypeName::create(&value.ty).is_non_null()
+    value.default_value().is_none() && MetaTypeName::create(value.ty()).is_non_null()
 }
 
 fn check_name(name: &str, at: SchemaCoordinate<'_>) -> Result {
     if name.starts_with("__") {
         return Err(SchemaError::ReservedName { at: at.to_string() });
     }
-    let mut bytes = name.bytes();
-    let is_start = |byte: u8| byte == b'_' || byte.is_ascii_alphabetic();
-    let is_name = bytes.next().is_some_and(is_start)
-        && bytes.all(|byte| is_start(byte) || byte.is_ascii_digit());
-    match is_name {
+    match is_name(name.as_bytes()) {
         true => Ok(()),
         false => Err(SchemaError::InvalidName { at: at.to_string() }),
+    }
+}
+
+/// Whether it is a `Name` of the specification. It looks at eight bytes at a time.
+fn is_name(name: &[u8]) -> bool {
+    if name.first().is_none_or(u8::is_ascii_digit) {
+        return false;
+    }
+    let (words, rest) = name.as_chunks::<8>();
+    let end = match (name.last_chunk::<8>(), name.first_chunk::<4>()) {
+        // The last word may have some of the bytes of the one before it.
+        (Some(end), _) => u64::from_le_bytes(*end),
+        (None, Some(start)) => {
+            let end = name.last_chunk::<4>().copied().unwrap_or(*start);
+            u64::from(u32::from_le_bytes(*start)) << 32 | u64::from(u32::from_le_bytes(end))
+        }
+        (None, None) => {
+            let mut word = [b'_'; 8];
+            word.iter_mut().zip(rest).for_each(|(to, from)| *to = *from);
+            u64::from_le_bytes(word)
+        }
+    };
+    words
+        .iter()
+        .all(|word| has_name_bytes(u64::from_le_bytes(*word)))
+        && has_name_bytes(end)
+}
+
+/// Whether all bytes of the word are letters of ASCII, digits or `_`.
+fn has_name_bytes(word: u64) -> bool {
+    const ONES: u64 = u64::from_le_bytes([1; 8]);
+    const HIGH: u64 = ONES << 7;
+    if word & HIGH != 0 {
+        return false;
+    }
+    // No byte is over 0x7f, so that no sum goes into the next byte. The high bit of each
+    // says whether the byte is at least that large.
+    let from = |word: u64, byte: u8| word + ONES * u64::from(0x80 - byte);
+    let within = |word, first: u8, last: u8| from(word, first) & !from(word, last + 1);
+    let letters = within(word | (ONES * 0x20), b'a', b'z');
+    let others = within(word, b'0', b'9') | within(word, b'_', b'_');
+    (letters | others) & HIGH == HIGH
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each byte at each place of names of each length.
+    #[test]
+    fn names() {
+        assert!(!is_name(b""));
+        for length in 1..=20 {
+            for at in 0..length {
+                for byte in 0..=u8::MAX {
+                    let mut name = b"aZ_z0A9b8Yq_x7Kc1_dE"[..length].to_vec();
+                    name[at] = byte;
+                    let is_right = match byte {
+                        b'a'..=b'z' | b'A'..=b'Z' | b'_' => true,
+                        b'0'..=b'9' => at > 0,
+                        _ => false,
+                    };
+                    assert_eq!(is_name(&name), is_right, "{byte} at {at} of {length}");
+                }
+            }
+        }
     }
 }

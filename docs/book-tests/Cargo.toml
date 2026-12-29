@@ -15,6 +15,7 @@ graphql-turbo = { path = "../..", features = [
     "default",
     "dynamic-schema",
     "graphiql",
+    "incremental-delivery",
     "jiff",
     "log",
     "persisted-queries",
@@ -35,7 +36,7 @@ graphql-turbo-axum = { path = "../../integrations/axum", features = ["ws"] }
 graphql-turbo-actix-web = { path = "../../integrations/actix-web", features = ["ws"] }
 
 # Crates referenced directly in book examples
-axum = { version = "0.8.1" }
+axum = { version = "0.8.9" }
 # Without its defaults for cookies and HTTP/2, which no example uses.
 actix-web = { version = "4.5.1", default-features = false, features = [
     "macros",
@@ -48,6 +49,7 @@ tokio-stream = "0.1.15"
 futures-util = "0.3.30"
 serde = { version = "1.0.197", features = ["derive"] }
 chrono = { version = "0.4.37", features = ["clock", "std"] }
+jiff = "1.0"
 thiserror = "2.0.17"
 http = "1.1.0"
 secrecy = "0.10.3"

@@ -11,11 +11,17 @@ use graphql_turbo::http::{MultipartOptions, receive_body};
 use graphql_turbo::{
     futures_util::{FutureExt, Stream, StreamExt, stream},
     http::{
-        ClientMessage, RequestOptions, WebSocket, WebSocketProtocols, WsMessage,
+        RequestOptions, WebSocketOptions, WebSocketProtocols, WsCloseCode, WsMessage,
         parse_query_string, receive_batch_body, receive_json,
     },
     *,
 };
+
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
 
 struct Query;
 
@@ -524,16 +530,16 @@ pub async fn test_values_limit() {
         let list = vec!["[]"; n].join(",");
         format!(r#"{{"query":"{{a}}","variables":{{"v":[{list}]}}}}"#)
     };
-    assert!(receive(&body(400_000), options()).await.is_ok());
-    let past = receive(&body(1_000_000), options()).await.unwrap_err();
-    assert!(matches!(past, ParseRequestError::TooManyValues(1_000_000)));
+    assert!(receive(&body(240_000), options()).await.is_ok());
+    let past = receive(&body(250_000), options()).await.unwrap_err();
+    assert!(matches!(past, ParseRequestError::TooManyValues(250_000)));
     let refusal = http::RequestRefusal::from(past);
     let response = refusal.to_response().format(http::ResponseFormat::Json);
     assert_eq!(response.http_status(), 413);
     let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
     assert_eq!(
         json["errors"][0]["extensions"],
-        serde_json::json!({ "code": "TOO_MANY_INPUT_VALUES", "limit": 1_000_000 })
+        serde_json::json!({ "code": "TOO_MANY_JSON_VALUES", "limit": 250_000 })
     );
     for (max, fits) in [(100, false), (10_000_000, true)] {
         let received = receive(&body(1_000_000), options().max_json_values(max)).await;
@@ -570,7 +576,8 @@ pub async fn test_get_requests_are_queries() {
         const ALL: &str = "query=query%20Q%7B__typename%7Dmutation%20M%7Bchange%7D\
             subscription%20S%7Becho(value:1)%7D&operationName=";
         for (name, status) in [("Q", 200), ("M", 405), ("S", 405)] {
-            let request = || parse_query_string(&format!("{ALL}{name}")).unwrap();
+            let request =
+                || parse_query_string(&format!("{ALL}{name}"), &RequestOptions::default()).unwrap();
             let streamed = executor.execute_stream(request(), None).next().await;
             for response in [executor.execute(request()).await, streamed.unwrap()] {
                 assert_eq!(response.http_status(), status, "{name} {response:?}");
@@ -658,15 +665,18 @@ pub async fn test_multipart_inside_multipart() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, ParseRequestError::InvalidRequest(_)));
+    assert!(matches!(
+        err,
+        ParseRequestError::InvalidMultipart(graphql_turbo::MultipartError::NestedRequest)
+    ));
 }
 
 /// Everything a server answers to these messages, until it has nothing more to
 /// say.
 fn talk(protocol: WebSocketProtocols, messages: Vec<String>) -> Vec<WsMessage> {
     let messages = stream::iter(messages).chain(stream::pending());
-    let mut socket = WebSocket::new(schema(), messages, protocol)
-        .on_ping(|_, payload| async move { Ok(payload) });
+    let options = WebSocketOptions::default().on_ping(|_, payload| async move { Ok(payload) });
+    let mut socket = Socket::new(schema(), messages, protocol).options(&options);
     let mut answers = Vec::new();
     while let Some(Some(answer)) = socket.next().now_or_never() {
         answers.push(answer);
@@ -681,12 +691,8 @@ fn test_websocket_messages() {
     let (sent, received) = (sent.join(","), received.join(","));
 
     for (protocol, start, kind) in [
-        (WebSocketProtocols::GraphQLWS, "subscribe", "next"),
-        (
-            WebSocketProtocols::SubscriptionsTransportWS,
-            "start",
-            "data",
-        ),
+        (WebSocketProtocols::GraphqlTransportWs, "subscribe", "next"),
+        (WebSocketProtocols::GraphqlWs, "start", "data"),
     ] {
         let answers = talk(
             protocol,
@@ -718,138 +724,16 @@ fn test_bad_websocket_messages() {
         r#"{"type":"ping","payload":"hunter2"#,
         r#"{"type":"ping"} hunter2"#,
     ] {
-        let answers = talk(WebSocketProtocols::GraphQLWS, vec![message.to_string()]);
-        let [WsMessage::Close(4400, reason)] = &answers[..] else {
+        let answers = talk(
+            WebSocketProtocols::GraphqlTransportWs,
+            vec![message.to_string()],
+        );
+        let [WsMessage::Close(WsCloseCode::InvalidMessage, reason)] = &answers[..] else {
             panic!("{answers:?}");
         };
         assert!(!reason.contains("hunter2"), "{reason}");
         // More does not fit in the frame that closes a connection.
         assert!(reason.len() <= 123, "{reason}");
-    }
-
-    let err = ClientMessage::from_bytes("{\n\"type\": }").err().unwrap();
-    assert_eq!(err.to_string(), "invalid JSON at line 2 column 9");
-}
-
-#[test]
-fn test_errors_do_not_quote_values() {
-    let err = ClientMessage::from_bytes(r#"{"type":"hunter2"}"#)
-        .err()
-        .unwrap();
-    assert!(!err.to_string().contains("hunter2"), "{err}");
-    assert_eq!(err.kind(), json::ErrorKind::Structure);
-}
-
-#[test]
-fn a_client_message_is_read_in_any_order() {
-    let read = |text: &str| ClientMessage::from_bytes(text);
-    let query = r#"{"query":"{ value }","variables":{"a":[1,18446744073709551615,0.5]}}"#;
-    for ty in ["subscribe", "start"] {
-        for text in [
-            format!(r#"{{"id":"1","type":"{ty}","payload":{query}}}"#),
-            format!(r#"{{"type":"{ty}","more":[{{"type":1}}],"payload":{query},"id":"1"}}"#),
-            format!(r#"{{"payload":{query},"id":"1","type":"{ty}"}}"#),
-        ] {
-            let (id, payload) = match read(&text) {
-                Ok(ClientMessage::Start { id, payload }) if ty == "start" => (id, payload),
-                Ok(ClientMessage::Subscribe { id, payload }) if ty != "start" => (id, payload),
-                _ => panic!("{text}"),
-            };
-            assert_eq!(id, "1");
-            assert_eq!(payload.query, "{ value }");
-            assert_eq!(
-                payload.variables,
-                Variables::from_value(value!({ "a": [1, (u64::MAX), 0.5] }))
-            );
-        }
-    }
-
-    let answer = |text: &str| match read(text) {
-        Ok(ClientMessage::ConnectionInit { payload }) => ("init", payload),
-        Ok(ClientMessage::Ping { payload }) => ("ping", payload),
-        Ok(ClientMessage::Pong { payload }) => ("pong", payload),
-        Ok(ClientMessage::ConnectionTerminate) => ("terminate", None),
-        Ok(ClientMessage::Stop { id }) => ("stop", Some(id.into())),
-        Ok(ClientMessage::Complete { id }) => ("complete", Some(id.into())),
-        _ => ("refused", None),
-    };
-    for (text, expected) in [
-        (r#"{"type":"connection_init"}"#, ("init", None)),
-        (
-            r#"{"type":"connection_init","payload":null}"#,
-            ("init", None),
-        ),
-        (
-            r#"{"payload":{"a":1},"type":"connection_init"}"#,
-            ("init", Some(value!({ "a": 1 }))),
-        ),
-        (
-            r#"{"type":"ping","payload":[true],"id":1}"#,
-            ("ping", Some(value!([true]))),
-        ),
-        // Nothing reads the payload of these.
-        (r#"{"type":"pong","payload":{}}"#, ("pong", None)),
-        (r#"{"payload":{},"type":"pong"}"#, ("pong", None)),
-        (
-            r#"{"type":"pong","payload":1,"payload":1}"#,
-            ("refused", None),
-        ),
-        (
-            r#"{"type":"connection_terminate","payload":1}"#,
-            ("terminate", None),
-        ),
-        (r#"{"type":"stop","id":"a"}"#, ("stop", Some(value!("a")))),
-        (
-            r#"{"id":"\u0062","type":"complete"}"#,
-            ("complete", Some(value!("b"))),
-        ),
-        // There is no such message, or something is missing or not what it has to be.
-        ("{}", ("refused", None)),
-        ("[]", ("refused", None)),
-        (r#"["ping",null]"#, ("refused", None)),
-        (r#"{"type":null}"#, ("refused", None)),
-        (r#"{"type":"Ping"}"#, ("refused", None)),
-        (r#"{"type":"ping","type":"ping"}"#, ("refused", None)),
-        (
-            r#"{"type":"ping","payload":1,"payload":1}"#,
-            ("refused", None),
-        ),
-        (r#"{"type":"stop","id":"a","id":"a"}"#, ("refused", None)),
-        (r#"{"type":"stop"}"#, ("refused", None)),
-        (r#"{"type":"stop","id":1}"#, ("refused", None)),
-        (r#"{"type":"start","id":"a"}"#, ("refused", None)),
-        (
-            r#"{"type":"start","payload":{"query":"{a}"}}"#,
-            ("refused", None),
-        ),
-        (
-            r#"{"type":"start","id":"a","payload":null}"#,
-            ("refused", None),
-        ),
-        (
-            r#"{"id":"a","payload":{"query":1},"type":"start"}"#,
-            ("refused", None),
-        ),
-        (
-            r#"{"id":"a","payload":{},"type":"start"}"#,
-            ("refused", None),
-        ),
-    ] {
-        assert_eq!(answer(text), expected, "{text}");
-    }
-}
-
-#[test]
-fn what_the_payload_of_a_message_says_is_not_quoted() {
-    for text in [
-        r#"{"payload":{"query":["hunter2"]},"id":"a","type":"start"}"#,
-        r#"{"payload":"hunter2","id":"a","type":"start"}"#,
-        r#"{"type":"start","payload":"hunter2","id":"a"}"#,
-        r#"{"type":"stop","id":["hunter2"]}"#,
-    ] {
-        let err = ClientMessage::from_bytes(text).err().unwrap();
-        assert!(!err.to_string().contains("hunter2"), "{err}");
-        assert_eq!(err.kind(), json::ErrorKind::Structure);
     }
 }
 
@@ -889,4 +773,22 @@ fn the_types_of_the_library_come_back_from_json() {
     let (id, list, long): (ID, Json<Vec<i32>>, Long) =
         json::from_slice(br#"["a",[1],-1]"#).unwrap();
     assert_eq!((&*id.0, list.0, long.0), ("a", vec![1], -1));
+}
+
+/// The name that `serde_json` gives to a number that it hands over as text.
+#[tokio::test]
+async fn no_key_makes_a_number_of_an_object() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let object = r#"{"$serde_json::private::Number":"12"}"#;
+    for value in [object, "12", "1.5"] {
+        let body = format!(
+            r#"{{"query":"query($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":[{value}]}}}}"#
+        );
+        let request: Request = json::from_slice(body.as_bytes()).unwrap();
+        let response = schema.execute(request).await;
+        assert_eq!(
+            String::from_utf8(response.into_json_text()).unwrap(),
+            format!(r#"{{"data":{{"echo":[{value}]}}}}"#)
+        );
+    }
 }

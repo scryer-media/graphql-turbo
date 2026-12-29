@@ -179,6 +179,8 @@ let loader = DataLoader::new(UserNames, TokioSpawner::current(), TokioTimer::def
 
 一个批次最多有 1,000 个键，可以用 `max_batch_size` 修改。
 
+当一个请求（或一个 HTTP 批量请求）中有 2,048 个字段和列表项在等待，并且某个列表已有列表项在等待，或某个对象已有字段在等待时，不会再开始解析该列表的下一项或该对象的下一个字段。`_entities` 的 representations 也是这样的列表。[一次为列表所有项解析](define_complex_object.md#一次为多个对象解析一个字段)的字段算作一个字段。等待中的一部分完成后，才会开始后面的列表项和字段，因此它们加载的键会进入之后的批次，即使 `max_batch_size` 更大也是如此。响应不变。模式构建器的 [`limit_waiting`](limits.md#模式) 可以更改这个数量。
+
 请用 `.await` 等待加载结果。使用 `block_on` 阻塞执行器线程可能使请求无法让出执行权，导致加载器一直等待。
 
 在请求之外（例如单独的任务中）请求的内容，如果没有设置延迟，则等待一毫秒；使用 `without_delay()` 后不等待。

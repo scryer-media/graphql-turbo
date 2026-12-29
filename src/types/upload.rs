@@ -200,12 +200,9 @@ impl std::error::Error for UploadError {}
 /// `multipart` feature. Files are kept in memory, or in a temporary file for
 /// each request with the `tempfile` feature.
 /// Enable this feature by accepting an argument of type `Upload` (single file)
-/// or `Vec<Upload>` (multiple files) in your mutation like in the example blow.
-///
+/// or `Vec<Upload>` (multiple files) in your mutation like in the example below.
 ///
 /// # Example
-/// *[Full Example](<https://github.com/async-graphql/examples/blob/master/models/files/src/lib.rs>)*
-///
 /// ```
 /// use graphql_turbo::*;
 ///
@@ -259,12 +256,22 @@ impl Deref for Upload {
     }
 }
 
-/// Which of the files that were sent the value stands for. A client can send any
-/// string in its place.
-fn index(value: &Value) -> Option<usize> {
-    match value {
-        Value::String(text) => text.strip_prefix("#__graphql_file__:")?.parse().ok(),
-        _ => None,
+/// What a variable has in the place of a file: which of the files that were sent it is.
+/// A client can send any string there.
+pub(crate) struct FileMarker(pub(crate) usize);
+
+impl FileMarker {
+    const PREFIX: &str = "#__graphql_file__:";
+
+    pub(crate) fn to_value(&self) -> Value {
+        Value::String(format!("{}{}", Self::PREFIX, self.0))
+    }
+
+    fn read(value: &Value) -> Option<Self> {
+        match value {
+            Value::String(text) => text.strip_prefix(Self::PREFIX)?.parse().ok().map(Self),
+            _ => None,
+        }
     }
 }
 
@@ -276,22 +283,18 @@ impl InputType for Upload {
     }
 
     fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
-        registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| registry::MetaType::Scalar {
-            name: Self::type_name(),
-            description: Some("A multipart file upload".into()),
-            check: Some(Arc::new(|value| match index(value) {
-                Some(_) => Ok(()),
-                None => Err(InputValueError::refused(&"no file was sent for it")),
-            })),
-            visible: None,
-            inaccessible: false,
-            tags: Default::default(),
-            specified_by_url: Some(
-                "https://github.com/jaydenseric/graphql-multipart-request-spec".into(),
-            ),
-            directive_invocations: Default::default(),
-            requires_scopes: Default::default(),
-            rust_typename: Some(std::any::type_name::<Self>()),
+        registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| {
+            registry::ScalarBuilder::new(Self::type_name())
+                .description(Some("A multipart file upload".into()))
+                .check(Some(Arc::new(|value| match FileMarker::read(value) {
+                    Some(_) => Ok(()),
+                    None => Err(InputValueError::refused(&"no file was sent for it")),
+                })))
+                .specified_by_url(Some(
+                    "https://github.com/jaydenseric/graphql-multipart-request-spec".into(),
+                ))
+                .rust_typename(std::any::type_name::<Self>())
+                .build()
         })
     }
 
@@ -300,8 +303,8 @@ impl InputType for Upload {
     }
 
     fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
-        match index(value.get()) {
-            Some(index) => Ok(Upload(index)),
+        match FileMarker::read(value.get()) {
+            Some(FileMarker(index)) => Ok(Upload(index)),
             None => Err(value.unexpected(<Self as InputType>::type_name())),
         }
     }

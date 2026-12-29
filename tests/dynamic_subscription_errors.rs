@@ -15,6 +15,12 @@ use graphql_turbo::{
     value,
 };
 
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
+
 fn query() -> Object {
     Object::new("Query").field(Field::new(
         "ready",
@@ -294,7 +300,7 @@ async fn interleaved_operations_of_a_connection_keep_their_errors() {
         extensions::{
             BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
         },
-        http::{WebSocket, WebSocketProtocols},
+        http::WebSocketProtocols,
     };
     use tokio::sync::Notify;
 
@@ -374,7 +380,7 @@ async fn interleaved_operations_of_a_connection_keep_their_errors() {
         .unwrap();
 
     let (mut sender, receiver) = futures_channel::mpsc::unbounded();
-    let mut messages = WebSocket::new(schema, receiver, WebSocketProtocols::GraphQLWS);
+    let mut messages = Socket::new(schema, receiver, WebSocketProtocols::GraphqlTransportWs);
     for message in [
         r#"{"type":"connection_init"}"#,
         r#"{"type":"subscribe","id":"failed","payload":{"query":"subscription { broken { bad } }"}}"#,
@@ -384,7 +390,7 @@ async fn interleaved_operations_of_a_connection_keep_their_errors() {
     }
     let mut next = async || {
         let message = tokio::time::timeout(Duration::from_secs(60), messages.next()).await;
-        let text = message.unwrap().unwrap().unwrap_text();
+        let text = message.unwrap().unwrap().into_text().unwrap();
         serde_json::from_str::<serde_json::Value>(&text).unwrap()
     };
     assert_eq!(next().await["type"], "connection_ack");

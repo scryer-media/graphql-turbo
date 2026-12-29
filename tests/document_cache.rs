@@ -423,6 +423,60 @@ async fn a_condition_that_is_null_is_an_error() {
     }
 }
 
+/// Every value that the variable of a condition may have. Only without the rules may one
+/// be left out that has no default: then it is as if it were false.
+#[tokio::test]
+async fn the_variable_of_a_condition() {
+    let query = |ty: &str| {
+        format!("query($on: {ty}) {{ a: name @include(if: $on) b: name @skip(if: $on) }}")
+    };
+    let run = async |schema: &Schema<_, _, _>, ty: &str, variables: Value| {
+        let request = Request::new(query(ty)).variables(Variables::from_value(variables));
+        schema.execute(request).await
+    };
+    let (yes, no) = (value!({ "a": "query" }), value!({ "b": "query" }));
+    for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+        let schema = schema().validation_mode(mode).finish().unwrap();
+        // The second time the document is known.
+        for _ in 0..2 {
+            for ty in ["Boolean!", "Boolean = true", "Boolean = false"] {
+                for (value, data) in [(true, &yes), (false, &no)] {
+                    let response = run(&schema, ty, value!({ "on": value })).await;
+                    assert_eq!(response.into_result().unwrap().data, *data, "{ty}");
+                }
+            }
+            for (ty, data) in [("Boolean = true", &yes), ("Boolean = false", &no)] {
+                let left_out = run(&schema, ty, value!({})).await;
+                assert_eq!(left_out.into_result().unwrap().data, *data, "{ty}");
+                let null = run(&schema, ty, value!({ "on": null })).await;
+                let message = "The argument \"if\" of \"@include\" must not be null.";
+                assert_eq!(null.errors[0].message, message);
+            }
+            for (variables, message) in [
+                (
+                    value!({}),
+                    "Variable \"$on\" of the required type \"Boolean!\" was not provided.",
+                ),
+                (
+                    value!({ "on": null }),
+                    "Variable \"$on\" of the type \"Boolean!\" must not be null.",
+                ),
+            ] {
+                let response = run(&schema, "Boolean!", variables).await;
+                assert_eq!(response.errors[0].message, message);
+            }
+            let left_out = run(&schema, "Boolean", value!({})).await;
+            match mode {
+                ValidationMode::Strict => {
+                    assert_eq!(left_out.data, Value::Null);
+                    assert_eq!(left_out.errors[0].code, Some(ErrorCode::ValidationFailed));
+                }
+                ValidationMode::Fast => assert_eq!(left_out.into_result().unwrap().data, no),
+            }
+        }
+    }
+}
+
 struct Tree;
 
 #[Object]
@@ -488,7 +542,12 @@ async fn what_a_fragment_skips_is_up_to_each_request() {
 async fn many_variables() {
     use std::fmt::Write;
 
-    let schema = schema().finish().unwrap();
+    let schema = schema()
+        .limit_document_items(usize::MAX)
+        .limit_selections(usize::MAX)
+        .limit_input_values(usize::MAX)
+        .finish()
+        .unwrap();
     let count = 100_000;
     let mut query = String::from("query(");
     for at in 0..count {

@@ -7,12 +7,12 @@ use std::{borrow::Cow, fmt::Display};
 
 use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts};
 
-#[doc(hidden)]
-pub mod borrowed;
+#[allow(missing_docs)]
+pub(crate) mod borrowed;
 mod digits;
 mod length;
-#[doc(hidden)]
-pub mod limits;
+#[allow(missing_docs)]
+pub(crate) mod limits;
 mod number;
 #[cfg(feature = "regex")]
 #[cfg_attr(docsrs, doc(cfg(feature = "regex")))]
@@ -90,7 +90,7 @@ fn refuse(
             InputErrorParts::about(&type_name, before, value, after)
         }
         #[cfg(feature = "regex")]
-        Message::Without(message) => InputErrorParts::custom(type_name, message),
+        Message::Without(message) => InputErrorParts::custom(&type_name, message),
     };
     parts.set_code(code);
     for (name, value) in facts {

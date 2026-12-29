@@ -15,8 +15,10 @@ mod assertion;
 mod attrs;
 mod bodies;
 mod case;
+mod checked;
 mod code;
 mod complex_object;
+mod definition;
 mod description;
 mod directive;
 mod entry;
@@ -41,6 +43,7 @@ mod type_directive;
 mod union;
 mod utils;
 mod validators;
+mod variant;
 mod wait;
 
 use proc_macro2::TokenStream;

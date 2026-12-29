@@ -412,9 +412,15 @@ async fn many_methods() {
     }
     assert_eq!(NAMES.len(), 260);
     let schema = Schema::new(Many, EmptyMutation, EmptySubscription).unwrap();
-    let response = schema.execute(format!("{{ {} }}", NAMES.join(" "))).await;
+    // Every method is called in the same way. Miri has at least one of each letter.
+    let names: Vec<_> = NAMES
+        .iter()
+        .step_by(if cfg!(miri) { 13 } else { 1 })
+        .copied()
+        .collect();
+    let response = schema.execute(format!("{{ {} }}", names.join(" "))).await;
     assert_eq!(response.errors, []);
-    let expected = NAMES
+    let expected = names
         .iter()
         .map(|name| (Name::new(*name), Value::from(*name)))
         .collect();

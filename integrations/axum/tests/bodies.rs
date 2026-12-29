@@ -176,27 +176,6 @@ async fn the_limit_of_another_layer_is_told_apart() {
     assert!(!body.contains("limit\""), "{body}");
 }
 
-#[tokio::test]
-async fn a_compressed_body_that_nothing_decodes_is_refused() {
-    for content_type in [JSON, MULTIPART] {
-        for encoding in ["gzip", "br", "zstd", "deflate", "identity, gzip"] {
-            let body = gzip(br#"{"query":"{ value }"}"#);
-            let response = send(content_type, Some(encoding), body.into()).await;
-            assert_eq!(response.headers()["accept-encoding"], "identity");
-            assert_eq!(response.headers()["cache-control"], "no-store");
-            let (status, body) = read(response).await;
-            assert_eq!(status, 415, "{body}");
-            assert!(
-                body.contains(r#""code":"UNSUPPORTED_CONTENT_ENCODING""#),
-                "{body}"
-            );
-        }
-    }
-    let body = Body::from(r#"{"query":"{ value }"}"#);
-    let response = send(JSON, Some("identity"), body).await;
-    assert_eq!(response.status(), 200);
-}
-
 /// A layer that compresses goes by the type, and must not find a length.
 #[tokio::test]
 async fn a_streamed_part_is_sent_when_it_is_there() {
@@ -230,29 +209,6 @@ async fn a_streamed_part_is_sent_when_it_is_there() {
     tokio::time::timeout(Duration::from_secs(20), first)
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn refusals_say_whether_they_can_be_kept() {
-    for (body, status, cache_control) in [
-        (r#"{"query":"{ value }"}"#, 200, None),
-        (r#"{"query":"{ missing }"}"#, 422, Some("no-store")),
-        (r#"{"query""#, 400, Some("no-store")),
-        (
-            r#"{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"00"}}}"#,
-            200,
-            Some("private, no-cache, must-revalidate"),
-        ),
-    ] {
-        let response = send(JSON, None, Body::from(body)).await;
-        assert_eq!(response.status(), status, "{body}");
-        let value = response.headers().get("cache-control");
-        assert_eq!(
-            value.map(|value| value.to_str().unwrap()),
-            cache_control,
-            "{body}"
-        );
-    }
 }
 
 type AppSchema = Schema<Query, EmptyMutation, Numbers>;

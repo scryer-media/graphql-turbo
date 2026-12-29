@@ -87,7 +87,7 @@ all_sent! {
 macro_rules! __prove_send {
     ($($sent:ident $types:tt $($type:ident)*;)*) => {$(
         $(let $type = ::std::marker::PhantomData;)*
-        let ($($type,)*) = $crate::resolver_utils::$sent $types;
+        let ($($type,)*) = $crate::__private::$sent $types;
     )*};
 }
 
@@ -321,31 +321,31 @@ impl<F: Future, S, R> Future for AssuredThen<F, S, R> {
 ///
 /// ```compile_fail,E0308
 /// use std::{marker::PhantomData, rc::Rc};
-/// use graphql_turbo::resolver_utils::{Sent, sent};
+/// use graphql_turbo::__private::{Sent, sent};
 /// let _: Sent<Rc<i32>> = sent(PhantomData::<i32>);
 /// ```
 ///
 /// ```compile_fail,E0277
 /// use std::{marker::PhantomData, rc::Rc};
-/// use graphql_turbo::resolver_utils::{Sent, sent_2};
+/// use graphql_turbo::__private::{Sent, sent_2};
 /// let _: (Sent<i32>, Sent<Rc<i32>>) = sent_2(PhantomData, PhantomData);
 /// ```
 ///
 /// ```compile_fail,E0423
 /// use std::{marker::PhantomData, rc::Rc};
-/// use graphql_turbo::resolver_utils::Sent;
+/// use graphql_turbo::__private::Sent;
 /// let _: Sent<Rc<i32>> = Sent(PhantomData);
 /// ```
 ///
 /// Neither the one of a subtype nor that of a supertype.
 ///
 /// ```compile_fail
-/// use graphql_turbo::resolver_utils::Sent;
+/// use graphql_turbo::__private::Sent;
 /// fn shorter<'a>(it: Sent<&'static i32>, _: &'a i32) -> Sent<&'a i32> { it }
 /// ```
 ///
 /// ```compile_fail
-/// use graphql_turbo::resolver_utils::Sent;
+/// use graphql_turbo::__private::Sent;
 /// fn shorter<'a>(it: Sent<fn(&'a i32)>, _: &'a i32) -> Sent<fn(&'static i32)> { it }
 /// ```
 ///

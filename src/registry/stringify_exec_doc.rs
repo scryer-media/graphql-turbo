@@ -9,10 +9,17 @@ use crate::{
     Name, Positioned, Variables,
     error::SECRET,
     hash::{HashMap, HashSet, IndexMap},
-    parser::types::{
-        Directive, ExecutableDocument, OperationType, Selection, SelectionSet, VariableDefinition,
+    parser::{
+        types::{
+            Directive, ExecutableDocument, OperationType, Selection, SelectionSet,
+            VariableDefinition,
+        },
+        with_stack,
     },
-    registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text, export_sdl::escape_string},
+    registry::{
+        MetaInputValue, MetaType, MetaTypeName, Registry, Text, export_sdl::escape_string,
+        federation,
+    },
 };
 
 /// How many bytes the values of variables may take where they are written again.
@@ -158,6 +165,9 @@ struct Printer<'a> {
     defaults: HashMap<&'a Name, &'a ConstValue>,
     /// The variables that are used in a secret place.
     secrets: HashSet<&'a Name>,
+    /// What the variables that may hold objects are used as. If that is more than one
+    /// thing, it is none of them.
+    uses: HashMap<&'a Name, Option<Inside<'a>>>,
     /// How long the text of each value of a variable was that is written already.
     /// Two operations may have other defaults for one name, so it is the value that
     /// counts, by its address.
@@ -170,8 +180,43 @@ struct Printer<'a> {
 #[derive(Clone, Copy, Default)]
 struct Place<'a> {
     is_secret: bool,
-    /// If the value is an input object, or a list of them.
-    fields: Option<&'a IndexMap<Text, MetaInputValue>>,
+    inside: Inside<'a>,
+}
+
+impl Place<'_> {
+    /// It is also what a place is that the schema does not have: the name may be that of
+    /// a secret one, not written right.
+    const SECRET: Self = Self {
+        is_secret: true,
+        inside: Inside::Unmarked,
+    };
+}
+
+/// What is known of the objects in a value, which may be in lists.
+#[derive(Clone, Copy, Default)]
+enum Inside<'a> {
+    /// Nothing in it is secret.
+    #[default]
+    Unmarked,
+    /// It is an input object with these fields.
+    Fields(&'a IndexMap<Text, MetaInputValue>),
+    /// It is a representation of an entity, which says itself what it is.
+    Representation,
+    /// It is a representation for resolvers that take these arguments. The schema does
+    /// not have the types of all of them.
+    Params(&'a IndexMap<Text, MetaInputValue>),
+}
+
+impl Inside<'_> {
+    fn is_same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Unmarked, Self::Unmarked) | (Self::Representation, Self::Representation) => true,
+            (Self::Fields(a), Self::Fields(b)) | (Self::Params(a), Self::Params(b)) => {
+                std::ptr::eq(a, b)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl<'a> Printer<'a> {
@@ -181,20 +226,117 @@ impl<'a> Printer<'a> {
             variables,
             defaults: HashMap::default(),
             secrets: HashSet::default(),
+            uses: HashMap::default(),
             written: HashMap::default(),
             repeated_left: REPEATED_MAX,
         }
     }
 
     fn place(&self, input: Option<&'a MetaInputValue>) -> Place<'a> {
-        input.map_or_else(Place::default, |input| Place {
-            is_secret: input.is_secret,
-            fields: self.registry.input_fields(&input.ty),
+        input.map_or(Place::SECRET, |input| Place {
+            is_secret: input.is_secret(),
+            inside: self.inside(input.ty()),
         })
     }
 
+    fn inside(&self, ty: &str) -> Inside<'a> {
+        let fields = self.registry.input_fields(ty);
+        fields.map_or(Inside::Unmarked, Inside::Fields)
+    }
+
     fn field_place(&self, object: Place<'a>, name: &Name) -> Place<'a> {
-        self.place(object.fields.and_then(|fields| fields.get(name.as_str())))
+        match object.inside {
+            Inside::Unmarked | Inside::Representation => Place::default(),
+            Inside::Fields(fields) => self.place(fields.get(name.as_str())),
+            // It is what says whose representation this is, and no resolver takes it.
+            Inside::Params(_) if name == "__typename" => Place::default(),
+            Inside::Params(params) => match params.get(name.as_str()) {
+                // What is in it cannot be told.
+                Some(param) if self.registry.concrete_type_by_name(param.ty()).is_none() => {
+                    Place::SECRET
+                }
+                param => self.place(param),
+            },
+        }
+    }
+
+    /// The place of a representation with this `__typename`. All of it is secret if
+    /// nobody knows what the resolver for it takes.
+    fn entity_place(&self, typename: Option<&str>) -> Place<'a> {
+        let registry = self.registry;
+        let Some(typename) = typename else {
+            return Place::SECRET;
+        };
+        if let Some(params) = registry.entity_params.get(typename) {
+            return Place {
+                is_secret: false,
+                inside: Inside::Params(params),
+            };
+        }
+        // The one resolver of a dynamic schema has no arguments of its own to mark.
+        let is_unmarked = registry.entity_params.is_empty()
+            && registry
+                .types
+                .get(federation::ENTITY)
+                .is_some_and(|entity| entity.is_possible_type(typename));
+        if is_unmarked {
+            Place::default()
+        } else {
+            Place::SECRET
+        }
+    }
+
+    fn representation(&self, value: &Value) -> Place<'a> {
+        let typename = match value {
+            Value::Null => return Place::default(),
+            Value::Object(object) => match object.get("__typename") {
+                Some(Value::String(typename)) => Some(typename.as_str()),
+                Some(Value::Variable(name)) => match self.variable(name) {
+                    Some(ConstValue::String(typename)) => Some(typename.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        self.entity_place(typename)
+    }
+
+    fn const_representation(&self, value: &ConstValue) -> Place<'a> {
+        let typename = match value {
+            ConstValue::Null => return Place::default(),
+            ConstValue::Object(object) => match object.get("__typename") {
+                Some(ConstValue::String(typename)) => Some(typename.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        self.entity_place(typename)
+    }
+
+    /// Remembers what a variable is used as, for its default.
+    fn keep_use(&mut self, name: &'a Name, inside: Inside<'a>) {
+        if matches!(inside, Inside::Unmarked) {
+            return;
+        }
+        let used = self.uses.entry(name).or_insert(Some(inside));
+        if used.is_some_and(|used| !used.is_same(inside)) {
+            *used = None;
+        }
+    }
+
+    /// The place of the default of a variable, which is known after all of its uses.
+    fn default_place(&self, name: &Name, ty: &str) -> Place<'a> {
+        let is_secret = self.secrets.contains(name);
+        match (self.inside(ty), self.uses.get(name)) {
+            // The type of a variable in a representation may say nothing.
+            (Inside::Unmarked, Some(Some(inside))) => Place {
+                is_secret,
+                inside: *inside,
+            },
+            (Inside::Unmarked, Some(None)) => Place::SECRET,
+            (inside, _) => Place { is_secret, inside },
+        }
     }
 
     /// The value of a variable, which has none if the request leaves it out and
@@ -224,10 +366,7 @@ impl<'a> Printer<'a> {
             write!(output, "${}: {ty}", definition.name.node)?;
             if let Some(value) = &definition.default_value {
                 output.push_str(" = ");
-                let place = Place {
-                    is_secret: self.secrets.contains(&definition.name.node),
-                    fields: self.registry.input_fields(&ty.to_string()),
-                };
+                let place = self.default_place(&definition.name.node, &ty.to_string());
                 self.const_value(output, &value.node, place)?;
             }
             self.directives(output, &definition.directives)?;
@@ -249,6 +388,7 @@ impl<'a> Printer<'a> {
                 output,
                 &directive.node.arguments,
                 args.map(|directive| &directive.args),
+                false,
             )?;
         }
         Ok(())
@@ -259,10 +399,14 @@ impl<'a> Printer<'a> {
         output: &mut String,
         arguments: &'a [(Positioned<Name>, Positioned<Value>)],
         inputs: Option<&'a IndexMap<Text, MetaInputValue>>,
+        are_representations: bool,
     ) -> FmtResult {
         let mut is_empty = true;
         for (name, value) in arguments {
-            let place = self.place(inputs.and_then(|inputs| inputs.get(name.node.as_str())));
+            let mut place = self.place(inputs.and_then(|inputs| inputs.get(name.node.as_str())));
+            if are_representations {
+                place.inside = Inside::Representation;
+            }
             if !place.is_secret && self.is_left_out(&value.node) {
                 continue;
             }
@@ -278,18 +422,26 @@ impl<'a> Printer<'a> {
     }
 
     fn value(&mut self, output: &mut String, value: &'a Value, place: Place<'a>) -> FmtResult {
+        let place = match (place.inside, value) {
+            (Inside::Representation, Value::List(_) | Value::Variable(_)) => place,
+            (Inside::Representation, _) => self.representation(value),
+            _ => place,
+        };
         if place.is_secret {
             self.keep_secret(value);
             return write!(output, "\"{SECRET}\"");
         }
         match value {
-            Value::Variable(name) => match self.variable(name) {
-                Some(value) => self.variable_value(output, name, value, place),
-                None => {
-                    output.push_str("null");
-                    Ok(())
+            Value::Variable(name) => {
+                self.keep_use(name, place.inside);
+                match self.variable(name) {
+                    Some(value) => self.variable_value(output, name, value, place),
+                    None => {
+                        output.push_str("null");
+                        Ok(())
+                    }
                 }
-            },
+            }
             Value::List(items) => {
                 output.push('[');
                 for (at, item) in items.iter().enumerate() {
@@ -350,11 +502,16 @@ impl<'a> Printer<'a> {
     }
 
     fn const_value(&self, output: &mut String, value: &ConstValue, place: Place<'a>) -> FmtResult {
+        let place = match (place.inside, value) {
+            (Inside::Representation, ConstValue::List(_)) => place,
+            (Inside::Representation, _) => self.const_representation(value),
+            _ => place,
+        };
         if place.is_secret {
             return write!(output, "\"{SECRET}\"");
         }
         // Nothing in it can be secret otherwise.
-        if place.fields.is_none() {
+        if matches!(place.inside, Inside::Unmarked) {
             return write!(output, "{value}");
         }
         match value {
@@ -416,13 +573,20 @@ impl<'a> Printer<'a> {
                     }
                     write!(output, "{}", field.name.node)?;
                     let meta = parent_type.and_then(|ty| ty.field_by_name(&field.name.node));
-                    self.arguments(output, &field.arguments, meta.map(|meta| &meta.args))?;
+                    let are_representations = field.name.node == federation::ENTITIES_FIELD
+                        && parent_type.is_some_and(|ty| ty.name() == self.registry.query_type);
+                    self.arguments(
+                        output,
+                        &field.arguments,
+                        meta.map(super::MetaField::args),
+                        are_representations,
+                    )?;
                     self.directives(output, &field.directives)?;
                     if !field.selection_set.node.items.is_empty() {
                         output.push(' ');
                         let ty = meta
-                            .and_then(|meta| types.get(MetaTypeName::concrete_typename(&meta.ty)));
-                        self.selection_set(output, &field.selection_set.node, ty)?;
+                            .and_then(|meta| types.get(MetaTypeName::concrete_typename(meta.ty())));
+                        with_stack!(self.selection_set(output, &field.selection_set.node, ty))?;
                     }
                 }
                 Selection::FragmentSpread(spread) => {
@@ -441,7 +605,7 @@ impl<'a> Printer<'a> {
                     };
                     self.directives(output, &fragment.directives)?;
                     output.push(' ');
-                    self.selection_set(output, &fragment.selection_set.node, ty)?;
+                    with_stack!(self.selection_set(output, &fragment.selection_set.node, ty))?;
                 }
             }
         }
@@ -461,11 +625,62 @@ fn write_description(output: &mut String, description: &Option<Positioned<String
 #[allow(clippy::diverging_sub_expression)]
 mod tests {
     use super::*;
-    use crate::{Value, parser::parse_query, *};
+    use crate::{
+        Value,
+        parser::parse_query,
+        registry::{MetaDirective, MetaField},
+        *,
+    };
+
+    /// A schema with a type `T`, the root of queries, that has fields with these
+    /// arguments, and with directives that have these.
+    fn knowing(fields: &[(&str, &[&str])], directives: &[(&str, &[&str])]) -> Registry {
+        struct T;
+
+        #[Object(internal)]
+        impl T {
+            async fn e(&self) -> i32 {
+                0
+            }
+        }
+
+        let args = |names: &[&str]| -> IndexMap<Text, MetaInputValue> {
+            let args = names.iter().map(|name| (*name).to_owned());
+            args.map(|name| (name.clone().into(), MetaInputValue::new(name, "JSON")))
+                .collect()
+        };
+        let mut registry = Registry::default();
+        T::create_type_info(&mut registry);
+        registry.query_type = "T".into();
+        let Some(MetaType::Object { fields: known, .. }) = registry.types.get_mut("T") else {
+            unreachable!()
+        };
+        for (name, names) in fields {
+            let mut field = MetaField::new((*name).to_owned(), "T");
+            field.set_args(args(names));
+            known.insert((*name).to_owned().into(), field);
+        }
+        for (name, names) in directives {
+            let directive = MetaDirective {
+                name: (*name).to_owned().into(),
+                description: None,
+                locations: Vec::new(),
+                args: args(names),
+                is_repeatable: false,
+                deprecation: Default::default(),
+                visible: None,
+                composable: None,
+            };
+            registry
+                .directives
+                .insert(directive.name.clone(), directive);
+        }
+        registry
+    }
 
     #[test]
     fn test_stringify() {
-        let registry = Registry::default();
+        let registry = knowing(&[("c", &["a", "b"]), ("value", &["input"])], &[]);
         let doc = parse_query(
             r#"
             query Abc {
@@ -534,7 +749,16 @@ mod tests {
 
     #[test]
     fn test_stringify_everything() {
-        let registry = Registry::default();
+        let registry = knowing(
+            &[("a", &["b", "c", "d"])],
+            &[
+                ("d", &["e"]),
+                ("include", &["if"]),
+                ("skip", &["if"]),
+                ("x", &["y"]),
+                ("z", &["a"]),
+            ],
+        );
         check(
             &registry,
             Value::Null,
@@ -563,7 +787,15 @@ mod tests {
 
     #[test]
     fn test_stringify_variables() {
-        let registry = Registry::default();
+        let registry = knowing(
+            &[
+                ("b", &["a"]),
+                ("d", &["a", "c"]),
+                ("f", &["a", "c", "d", "l", "o"]),
+                ("g", &["d"]),
+            ],
+            &[("include", &["if"])],
+        );
         // One that is left out has its default. Without one, what it is the
         // value of is not there either, but the place in a list is.
         check(
@@ -588,7 +820,7 @@ mod tests {
 
     #[test]
     fn test_stringify_repeated_variables() {
-        let registry = Registry::default();
+        let registry = knowing(&[("a", &["x"]), ("b", &["o", "x"])], &[]);
         let text = |variables: Value, query: &str| {
             registry
                 .stringify_exec_doc(
@@ -710,13 +942,13 @@ mod tests {
         // However it gets there.
         let variables = value!({
             "b": "hidden",
-            "c": { "v2": "hidden", "v3": [{ "v4": 4, "v5": "hidden" }] },
+            "c": { "v2": "hidden", "v3": [{ "v4": 4, "v5": "hidden" }], "v6": "hidden" },
         });
         for (query, expected) in [
             (
                 "query ($b: Int, $c: C) { ... { value(b: $b, c: $c) } }",
                 "query ($b: Int, $c: C) { ... { value(b: \"<secret>\", \
-                 c: {v2: \"<secret>\", v3: [{v4: 4, v5: \"<secret>\"}]}) } }",
+                 c: {v2: \"<secret>\", v3: [{v4: 4, v5: \"<secret>\"}], v6: \"<secret>\"}) } }",
             ),
             (
                 "{ value(c: [{ v2: $b }, { v3: { v5: $d } }]) }",
@@ -729,6 +961,37 @@ mod tests {
                  query ($d: Int = \"<secret>\", $e: MyInput = {v1: 1, v2: \"<secret>\"}, \
                  $f: Int = 3) \
                  { ...F value(a: 3, c: {v1: 1, v2: \"<secret>\"}) }",
+            ),
+            // The schema does not have the argument, so it may be a secret one with
+            // another name.
+            (
+                "query ($b: Int, $d: Int = 1) { value(a: 1, bb: 2, B: $b, d: [$d]) }",
+                "query ($b: Int, $d: Int = \"<secret>\") { value(a: 1, bb: \"<secret>\", \
+                 B: \"<secret>\", d: \"<secret>\") }",
+            ),
+            // Nor the field, or what is in it.
+            (
+                "query ($b: Int) { valeu(a: 1, b: $b) { value(a: 1) } }",
+                "query ($b: Int) { valeu(a: \"<secret>\", b: \"<secret>\") \
+                 { value(a: \"<secret>\") } }",
+            ),
+            // Nor the type.
+            (
+                "{ ... on Qeury { value(a: 1) } }",
+                "query { ... on Qeury { value(a: \"<secret>\") } }",
+            ),
+            // Nor the field of an input object.
+            (
+                "query ($c: C) { value(c: { v1: 1, V2: 2, v3: { v4: 4, w: { v4: 4 } } }) \
+                 b: value(c: $c) }",
+                "query ($c: C) { value(c: {v1: 1, V2: \"<secret>\", v3: {v4: 4, \
+                 w: \"<secret>\"}}) b: value(c: {v2: \"<secret>\", v3: [{v4: 4, \
+                 v5: \"<secret>\"}], v6: \"<secret>\"}) }",
+            ),
+            // Nor the directive, or its argument.
+            (
+                "{ value @one(a: 1) @skip(if: true, b: 2) }",
+                "query { value @one(a: \"<secret>\") @skip(if: true, b: \"<secret>\") }",
             ),
         ] {
             let doc = parse_query(query).unwrap();

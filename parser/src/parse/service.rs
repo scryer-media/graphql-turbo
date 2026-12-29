@@ -10,7 +10,7 @@ use crate::Error;
 ///
 /// Fails if the schema is not a valid GraphQL document.
 pub fn parse_schema<T: AsRef<str>>(input: T) -> Result<ServiceDocument> {
-    service_document(&mut Cursor::new(input.as_ref()))
+    service_document(&mut Cursor::new(input.as_ref(), ItemBudget::unlimited()))
 }
 
 fn service_document(cursor: &mut Cursor<'_>) -> Result<ServiceDocument> {
@@ -20,6 +20,31 @@ fn service_document(cursor: &mut Cursor<'_>) -> Result<ServiceDocument> {
         if cursor.peek().is_none() {
             return Ok(ServiceDocument { definitions });
         }
+    }
+}
+
+/// The keyword that a definition of a type starts with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypeKeyword {
+    Scalar,
+    Type,
+    Interface,
+    Union,
+    Enum,
+    Input,
+}
+
+impl TypeKeyword {
+    fn of(word: &str) -> Option<Self> {
+        Some(match word {
+            "scalar" => Self::Scalar,
+            "type" => Self::Type,
+            "interface" => Self::Interface,
+            "union" => Self::Union,
+            "enum" => Self::Enum,
+            "input" => Self::Input,
+            _ => return None,
+        })
     }
 }
 
@@ -44,19 +69,19 @@ impl Cursor<'_> {
                 };
                 TypeSystemDefinition::Directive(Positioned::new(directive, pos))
             }
-            kind @ ("scalar" | "type" | "interface" | "union" | "enum" | "input") => {
+            word => {
+                let Some(kind) = TypeKeyword::of(word) else {
+                    return Err(self.unexpected(match (extend, description) {
+                        (true, _) => Expected::ExtendedDefinition,
+                        (false, Some(_)) => Expected::DescribedDefinition,
+                        (false, None) => Expected::TypeSystemDefinition,
+                    }));
+                };
                 self.word()?;
                 TypeSystemDefinition::Type(Positioned::new(
                     self.type_definition(kind, extend, description)?,
                     pos,
                 ))
-            }
-            _ => {
-                return Err(self.unexpected(match (extend, description) {
-                    (true, _) => Expected::ExtendedDefinition,
-                    (false, Some(_)) => Expected::DescribedDefinition,
-                    (false, None) => Expected::TypeSystemDefinition,
-                }));
             }
         })
     }
@@ -120,19 +145,21 @@ impl Cursor<'_> {
     /// Reads what comes after the keyword for the kind of a type.
     fn type_definition(
         &mut self,
-        kind: &str,
+        kind: TypeKeyword,
         extend: bool,
         description: Option<Positioned<String>>,
     ) -> Result<TypeDefinition> {
         let name = self.name()?;
         let implements = match kind {
-            "type" | "interface" if self.eat_keyword("implements") => self.names(b'&')?,
+            TypeKeyword::Type | TypeKeyword::Interface if self.eat_keyword("implements") => {
+                self.names(b'&')?
+            }
             _ => Vec::new(),
         };
         let directives = self.const_directives()?;
         let mut is_empty = implements.is_empty() && directives.is_empty();
         let kind = match kind {
-            "type" | "interface" => {
+            TypeKeyword::Type | TypeKeyword::Interface => {
                 let fields: Vec<_> = self.many(
                     b'{',
                     b'}',
@@ -140,12 +167,13 @@ impl Cursor<'_> {
                     Self::field_definition,
                 )?;
                 is_empty &= fields.is_empty();
-                match kind {
-                    "type" => TypeKind::Object(ObjectType { implements, fields }),
-                    _ => TypeKind::Interface(InterfaceType { implements, fields }),
+                if kind == TypeKeyword::Type {
+                    TypeKind::Object(ObjectType { implements, fields })
+                } else {
+                    TypeKind::Interface(InterfaceType { implements, fields })
                 }
             }
-            "union" => {
+            TypeKeyword::Union => {
                 let members = match self.eat(b'=') {
                     true => self.names(b'|')?,
                     false => Vec::new(),
@@ -153,7 +181,7 @@ impl Cursor<'_> {
                 is_empty &= members.is_empty();
                 TypeKind::Union(UnionType { members })
             }
-            "enum" => {
+            TypeKeyword::Enum => {
                 let values: Vec<_> = self.many(
                     b'{',
                     b'}',
@@ -163,7 +191,7 @@ impl Cursor<'_> {
                 is_empty &= values.is_empty();
                 TypeKind::Enum(EnumType { values })
             }
-            "input" => {
+            TypeKeyword::Input => {
                 let fields: Vec<_> = self.many(
                     b'{',
                     b'}',
@@ -173,7 +201,7 @@ impl Cursor<'_> {
                 is_empty &= fields.is_empty();
                 TypeKind::InputObject(InputObjectType { fields })
             }
-            _ => TypeKind::Scalar,
+            TypeKeyword::Scalar => TypeKind::Scalar,
         };
         if extend && is_empty {
             return Err(self.unexpected(Expected::Extension));

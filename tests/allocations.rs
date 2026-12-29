@@ -287,7 +287,48 @@ fn the_smallest_query_takes_four_allocations() {
     assert_eq!(allocations, 4, "{bytes} bytes");
     // What a request that runs takes in all. With a box for the future that runs
     // the operation it was 1,451.
-    assert!(bytes <= 976, "{bytes} bytes");
+    // What a response can leave for later is a pointer in it and what its parts share.
+    let most = if cfg!(feature = "incremental-delivery") {
+        992
+    } else {
+        976
+    };
+    assert!(bytes <= most, "{bytes} bytes");
+}
+
+/// The text of a list is moved out once all items are in it, and nothing is made in its
+/// place. Each of the ten lists has an item that waits, so none is written at once.
+#[test]
+fn a_list_that_waits_leaves_no_text_behind() {
+    let schema = schema();
+    let run = |lists: usize| {
+        let lists: String = (0..lists)
+            .map(|at| format!("l{at}: shown(first: 1) {{ waits }} "))
+            .collect();
+        let request = || Request::new(format!("{{ {lists}}}"));
+        let execute = |request| {
+            let mut response = pin!(schema.execute(request));
+            let mut cx = std::task::Context::from_waker(Waker::noop());
+            for _ in 0..100 {
+                if let Poll::Ready(response) = response.as_mut().poll(&mut cx) {
+                    assert!(response.is_ok(), "{:?}", response.errors);
+                    return;
+                }
+            }
+            panic!("it still waits");
+        };
+        // Buffers of a thread that were used before are used again.
+        for _ in 0..3 {
+            execute(request());
+        }
+        let request = request();
+        let (allocations, bytes, ()) = count(|| execute(request));
+        println!("{allocations} allocations, {bytes} bytes");
+        allocations
+    };
+    // Without optimizations the future of a list beside others has a box of its own.
+    let boxes = if cfg!(unoptimized) { 9 } else { 0 };
+    assert_eq!((run(1), run(10)), (10, 29 + boxes));
 }
 
 /// Buffers double, so more objects take a few more allocations at most.
@@ -344,7 +385,7 @@ fn dates_of_chrono_are_not_made_into_strings() {
         .now_or_never()
         .unwrap();
     let made = value!([{
-        "at": "1970-01-01T00:00:00.999999999+00:00",
+        "at": "1970-01-01T00:00:00.999999999Z",
         "day": "0001-02-03",
     }]);
     assert_eq!(response.data, value!({ "made": made }));
@@ -371,6 +412,22 @@ fn times_of_time_and_jiff_are_not_made_into_strings() {
             time::OffsetDateTime::UNIX_EPOCH.date().midnight()
         }
 
+        async fn utc(&self) -> time::UtcDateTime {
+            time::UtcDateTime::UNIX_EPOCH
+        }
+
+        async fn instant(&self) -> time::Timestamp {
+            time::OffsetDateTime::UNIX_EPOCH.into()
+        }
+
+        async fn time(&self) -> time::Time {
+            time::Time::MIDNIGHT
+        }
+
+        async fn took(&self) -> time::Duration {
+            time::Duration::minutes(90)
+        }
+
         async fn jiff_at(&self) -> jiff::Timestamp {
             jiff::Timestamp::UNIX_EPOCH
         }
@@ -381,6 +438,14 @@ fn times_of_time_and_jiff_are_not_made_into_strings() {
 
         async fn jiff_time(&self) -> civil::Time {
             civil::Time::MAX
+        }
+
+        async fn jiff_local(&self) -> civil::DateTime {
+            civil::DateTime::ZERO
+        }
+
+        async fn zone(&self) -> jiff::tz::TimeZone {
+            jiff::tz::TimeZone::UTC
         }
 
         async fn span(&self) -> jiff::Span {
@@ -408,7 +473,8 @@ fn times_of_time_and_jiff_are_not_made_into_strings() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let run = |first: usize| {
-        let fields = "at day local jiffAt jiffDay jiffTime span noSpan";
+        let fields = "at day local utc instant time took jiffAt jiffDay jiffTime jiffLocal \
+                      zone span noSpan";
         let request = || format!("{{ made(first: {first}) {{ {fields} }} }}");
         schema.execute(request()).now_or_never().unwrap();
         let request = request();
@@ -419,12 +485,18 @@ fn times_of_time_and_jiff_are_not_made_into_strings() {
     let ((few, _), (many, _)) = (run(100), run(400));
     assert!(many <= few + GROWTH, "{few} for 100, {many} for 400");
     let made = value!([{
-        "at": "1970-01-01T00:00:01.25Z",
+        "at": "1970-01-01T00:00:01.250Z",
         "day": "1970-01-01",
-        "local": "1970-01-01T00:00:00.0",
+        "local": "1970-01-01T00:00:00",
+        "utc": "1970-01-01T00:00:00Z",
+        "instant": "1970-01-01T00:00:00Z",
+        "time": "00:00:00",
+        "took": "PT1H30M",
         "jiffAt": "1970-01-01T00:00:00Z",
         "jiffDay": "0000-01-01",
         "jiffTime": "23:59:59.999999999",
+        "jiffLocal": "0000-01-01T00:00:00",
+        "zone": "UTC",
         "span": "P1Y2M10DT2H30M",
         "noSpan": "PT0S",
     }]);
@@ -942,4 +1014,22 @@ fn a_literal_is_not_copied_to_be_read() {
             "{field}({written}): {few} for {TIMES} arguments, {many} for twice as many"
         );
     }
+}
+
+/// A long answer is not read to learn that it is no scalar.
+#[test]
+fn a_long_answer_is_compared_with_a_scalar_without_a_tree() {
+    let json = format!("[{}1]", "{\"id\":1},".repeat(1000));
+    let answer = Value::Rendered(Rendered::from_json(json).unwrap());
+    for scalar in [
+        Value::Null,
+        Value::from(1),
+        Value::from(true),
+        Value::from("a"),
+    ] {
+        let (allocations, _, is_equal) = count(|| answer == scalar);
+        assert_eq!((allocations, is_equal), (0, false), "{scalar:?}");
+    }
+    let (allocations, _, is_null) = count(|| answer.is_null());
+    assert_eq!((allocations, is_null), (0, false));
 }

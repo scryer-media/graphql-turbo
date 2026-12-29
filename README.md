@@ -26,19 +26,36 @@ The fork also takes in fixes that are waiting to be merged into async-graphql, a
 
 ## Compile time
 
-The time to build a crate that defines a schema, after the library itself is built. The same schema is built with both libraries, each with its default features, in the `dev` profile:
+The time to build a crate that defines a schema, after the library itself is built, and the most memory that rustc holds while it does. The same schema is built with both libraries, each with its default features, in the `dev` profile:
 
-| Types in the schema | graphql-turbo | async-graphql 8.0.0-rc.5 | Times as long |
-| ---: | ---: | ---: | ---: |
-| 24 | 0.4 s | 1.5 s | 3.7 |
-| 112 | 0.9 s | 5.9 s | 6.3 |
-| 442 | 3.0 s | 26.2 s | 8.7 |
-| 1,102 | 7.4 s | 73.3 s | 10.0 |
-| 2,752 | 18.6 s | 220.2 s | 11.8 |
+| Types in the schema | graphql-turbo | async-graphql 8.0.0-rc.5 | Times as long | Memory, graphql-turbo | Memory, async-graphql |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 24 | 0.4 s | 1.5 s | 3.6 | 192 MiB | 332 MiB |
+| 112 | 0.9 s | 5.7 s | 6.1 | 274 MiB | 886 MiB |
+| 442 | 2.9 s | 22.8 s | 7.8 | 557 MiB | 2.6 GiB |
+| 1,102 | 7.2 s | 60.8 s | 8.5 | 1.1 GiB | 5.9 GiB |
+| 2,752 | 18.1 s | 159.9 s | 8.8 | 2.4 GiB | 13.5 GiB |
 
-At the largest size rustc held 2.4 GiB with graphql-turbo and 13.6 GiB with async-graphql. The library and what it depends on build from nothing in 8.0 s, against 15.0 s. With every feature of each library turned on, the largest schema takes 20.7 s and 387.4 s.
+The library and what it depends on build from nothing in 9.0 s, against 12.8 s. With every feature of each library turned on, the largest schema takes 18.1 s and 2.5 GiB, against 243.9 s and 14.4 GiB.
 
 These are from an Apple M1 Max with Rust 1.97.1, the better of two builds. `cargo xtask compile-bench versus` measures them again on a Mac; the schema is that of a shop, with customers, orders, inputs, a union, queries and mutations.
+
+## Run time
+
+What a server does for a request once it has the query: run it and write the response as JSON. One schema and the same requests with both libraries, in the `release` profile, with `serde_json` as the JSON engine of graphql-turbo and the features `dataloader`, `dynamic-schema` and `tokio` of both. Memory is the most that is allocated at once for the request:
+
+| Case | graphql-turbo | async-graphql 8.0.0-rc.5 | Times as long | Memory, graphql-turbo | Memory, async-graphql |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| The smallest query | 2.1 µs | 3.5 µs | 1.7 | 1.6 KiB | 4.0 KiB |
+| 100 objects | 10.2 µs | 217.5 µs | 21.4 | 11.9 KiB | 175.3 KiB |
+| A query of a real application, 19 kB of response | 128.8 µs | 453.9 µs | 3.5 | 58.7 KiB | 245.1 KiB |
+| A response of 1 MB | 0.56 ms | 17.81 ms | 31.8 | 1.0 MiB | 15.7 MiB |
+| A subscription of 100 events | 31.5 µs | 117.6 µs | 3.7 | 24.8 KiB | 38.9 KiB |
+| Building the schema | 31.9 µs | 59.0 µs | 1.8 | 57.0 KiB | 125.9 KiB |
+
+Behind axum on the same machine, with 16 clients, the query of a real application is answered 8,418 times a second, against 3,836, and the 100 objects 72,892 times, against 8,070.
+
+These are from the same Apple M1 Max, the best of five rounds. `cargo run --release` in `benches/versus` measures them again, and with `http` the requests over HTTP.
 
 ## Coming from async-graphql
 
@@ -52,8 +69,8 @@ graphql-turbo needs Rust 1.97.0 or later. The two examples below use these depen
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "1.0.0", features = ["graphiql"] }
-graphql-turbo-axum = "1.0.0"
+graphql-turbo = { version = "2.0.0", features = ["graphiql"] }
+graphql-turbo-axum = "2.0.0"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
@@ -69,7 +86,7 @@ use std::error::Error;
 
 use graphql_turbo::{http::GraphiQLSource, EmptyMutation, EmptySubscription, Object, Schema};
 use graphql_turbo_axum::GraphQL;
-use axum::{Router, response::{Html, IntoResponse}, routing::get};
+use axum::{Router, response::{Html, IntoResponse}, routing::get, serve::ListenerExt};
 use tokio::net::TcpListener;
 
 struct Query;
@@ -93,7 +110,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // start the http server
     let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
     println!("GraphiQL: http://localhost:8000");
-    axum::serve(TcpListener::bind("0.0.0.0:8000").await?, app).await?;
+    let listener = TcpListener::bind("0.0.0.0:8000").await?.tap_io(|connection| {
+        let _ = connection.set_nodelay(true);
+    });
+    axum::serve(listener, app).await?;
     Ok(())
 }
 ```
@@ -105,9 +125,9 @@ A dynamic schema is built while the program runs, for a schema that is not known
 ```rs
 use std::error::Error;
 
-use graphql_turbo::{dynamic::*, http::GraphiQLSource};
+use graphql_turbo::{Value, dynamic::*, http::GraphiQLSource};
 use graphql_turbo_axum::GraphQL;
-use axum::{Router, response::{Html, IntoResponse}, routing::get};
+use axum::{Router, response::{Html, IntoResponse}, routing::get, serve::ListenerExt};
 use tokio::net::TcpListener;
 
 async fn graphiql() -> impl IntoResponse {
@@ -119,7 +139,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let query = Object::new("Query").field(Field::new(
         "howdy",
         TypeRef::named_nn(TypeRef::STRING),
-        |_| FieldFuture::new(async { "partner" }),
+        |_| FieldFuture::from_value(Some(Value::from("partner"))),
     ));
 
     // create the schema
@@ -128,7 +148,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // start the http server
     let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
     println!("GraphiQL: http://localhost:8000");
-    axum::serve(TcpListener::bind("0.0.0.0:8000").await?, app).await?;
+    let listener = TcpListener::bind("0.0.0.0:8000").await?.tap_io(|connection| {
+        let _ = connection.set_nodelay(true);
+    });
+    axum::serve(listener, app).await?;
     Ok(())
 }
 ```
@@ -141,14 +164,19 @@ More examples: async-graphql keeps [a repository of examples](https://github.com
 - async/await throughout
 - Type safety
 - Procedural macros that rustfmt can format
-- Scalars for dates, durations, UUIDs, bytes, 64-bit and exact numbers, and your own
+- Scalars for dates, times and durations (of `time`, `jiff` and `chrono`), UUIDs, bytes, 64-bit and exact numbers, and your own
 - Validators for arguments and input fields
-- Integrations for [axum](https://crates.io/crates/axum) and [actix-web](https://crates.io/crates/actix-web)
+- [Guards](docs/src/content/docs/field_guard.md) on types and fields
+- Integrations for [axum](https://crates.io/crates/axum) and [actix-web](https://crates.io/crates/actix-web), and what [a server of your own](docs/src/content/docs/http_requests.md#a-server-of-your-own) needs
 - File uploads (multipart requests), with the `multipart` feature
-- Subscriptions over WebSockets, with the `ws` feature of the integration
+- Subscriptions over WebSockets, with the `ws` feature of the integration, and as a multipart response over HTTP
+- [`@defer` and `@stream`](docs/src/content/docs/http_requests.md#responses-in-parts) for queries and mutations, with the `incremental-delivery` feature, after a draft of the specification. The tests run them with Apollo Client
+- [An orderly end](docs/src/content/docs/websockets.md#when-the-server-stops) for WebSockets and streamed responses when the server stops
 - Custom extensions
 - Error extensions
 - Limits on query complexity and depth
+- [Limits on what one request can use](docs/src/content/docs/limits.md), on by default: its size, its nesting, its response and its memory. A [report](docs/src/content/docs/limits.md#what-a-request-uses) says how much a request used, and a [safe maximum](docs/src/content/docs/limits.md#the-safe-maximum) is there for requests that you trust
+- Requests that are [nested deep](docs/src/content/docs/limits.md#deeper-requests), with the `grow-stack` feature
 - Batch queries
 - Persisted queries, registered by clients or from a list
 - Apollo Tracing extension
@@ -185,42 +213,46 @@ With axum, prefer these services to a handler of your own. A handler written wit
 
 Subscriptions over WebSockets need the `ws` feature of the integration, which is off by default. Subscriptions sent as a multipart response over HTTP work without it.
 
+With actix-web, a server that sends multipart responses should set `HttpServer::h1_allow_half_closed(false)`. By default, actix-web goes on with a request whose client has left until it writes to the connection again. The part that is sent every 30 seconds when there is nothing else bounds that time.
+
 ## Crate features
 
-Only `resolvers` and `serde_json` are on by default. The integration crates have three features of their own: `serde_json` and `sonic-rs`, which turn on the features of the same names in this crate, and `ws`.
+Only `resolvers` and `serde_json` are on by default. The integration crates have the features `serde_json` and `sonic-rs`, which turn on the features of the same names in this crate, and `ws`. They have `incremental-delivery` too, which does the same.
 
-The **adds** column is what a feature costs to build. It is what the feature adds to a debug build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 on an Apple M5 Max (`cargo xtask compile-bench features`). For scale, the build takes 148.5 with the default features and 88.9 with none. When reading the column:
+The **adds** column is what a feature costs to build. It is what the feature adds to a debug build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 on an Apple M5 Max (`cargo xtask compile-bench features`). For scale, the build takes 166.1 with the default features and 95.3 with none. When reading the column:
 
 - A dependency that your build has anyway adds nothing, so features that share a dependency add less together than the sum of their rows.
 - The same build differs by up to 1 from one run to the next.
 
 | feature                        | enables                                                                                                                                                                                       |    adds |
 | :----------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------: |
-| **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |    13.1 |
+| **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |     0.4 |
 | **`big-numbers`**              | The scalars `BigInt` and `BigDecimal`, exact numbers of any size.                                                                                                                             |     0.7 |
 | **`bytes`**                    | The `Bytes` of the [`bytes` crate](https://crates.io/crates/bytes) as the scalar `Bytes`, and in `Value::Binary`. `resolvers` activates it.                                                   |     0.2 |
-| **`chrono`**                   | Integrate with the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                         |    13.6 |
-| **`chrono-duration`**          | Integrate the durations of the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                             |    13.0 |
+| **`chrono`**                   | The types of the [`chrono` crate](https://crates.io/crates/chrono), which is no longer maintained. New types are added for `time` and `jiff` only.                                            |    13.4 |
+| **`chrono-duration`**          | The durations of the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                       |    13.0 |
 | **`chrono-local`**             | The scalar for `chrono::DateTime<Local>` in a build without `resolvers`, which has it anyway. It needs the clock of `chrono`.                                                                 |    13.4 |
-| **`chrono-tz`**                | Integrate with the [`chrono-tz` crate](https://crates.io/crates/chrono-tz).                                                                                                                   |    42.8 |
+| **`chrono-tz`**                | The time zones of the [`chrono-tz` crate](https://crates.io/crates/chrono-tz), which is no longer maintained.                                                                                 |    42.8 |
 | **`dataloader`**               | Support [DataLoader](dataloader/struct.DataLoader.html).                                                                                                                                      |     1.3 |
 | **`decimal`**                  | Integrate with the [`rust_decimal` crate](https://crates.io/crates/rust_decimal).                                                                                                             |     9.9 |
 | **`dynamic-schema`**           | Support dynamic schema. Activates `resolvers`.                                                                                                                                                |     6.6 |
 | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |     0.6 |
+| **`grow-stack`**               | Add to the stack for a request that is nested deep, so that `limit_recursive_depth` can be up to 256. Needs a C compiler.                                                                     |    38.3 |
 | **`hash-rapidhash`**           | Hash with [`rapidhash`](https://crates.io/crates/rapidhash) in the hash tables, instead of with [`foldhash`](https://crates.io/crates/foldhash).                                              |     4.4 |
 | **`hash-siphash`**             | Hash with the hasher of the standard library in the hash tables, also when `hash-rapidhash` is activated.                                                                                     |     0.0 |
-| **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |    21.3 |
+| **`incremental-delivery`**     | [`@defer` and `@stream`](docs/src/content/docs/http_requests.md#responses-in-parts) for queries and mutations, after a draft of the specification. Activates `resolvers`.                     |    10.9 |
+| **`jiff`**                     | The dates, times, durations and time zones of the [`jiff` crate](https://crates.io/crates/jiff), version 1.                                                                                   |    21.9 |
 | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |     0.8 |
 | **`multipart`**                | Accept file uploads, which come in multipart requests. The files are kept in memory.                                                                                                          |     1.4 |
 | **`persisted-queries`**        | Accept the hash of a query in place of its text, with [persisted queries](https://docs.rs/graphql-turbo/latest/graphql_turbo/persisted_queries/index.html).                                   |    24.1 |
 | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. Activates `serde_json`.                                                                                   |     0.5 |
 | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |    34.1 |
-| **`resolvers`**                | Compile the resolvers, and all else that executes a request. Activated by default. Without it, a program can only write `Schema::sdl` to a file.                                              |    47.0 |
+| **`resolvers`**                | Compile the resolvers, and all else that executes a request. Activated by default. Without it, a program can only write `Schema::sdl` to a file.                                              |    59.2 |
 | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |     0.9 |
-| **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |    11.0 |
+| **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |    11.6 |
 | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |    70.3 |
 | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |     5.6 |
-| **`time`**                     | Integrate with the [`time` crate](https://github.com/time-rs/time).                                                                                                                           |    17.9 |
+| **`time`**                     | The dates, times and durations of the [`time` crate](https://github.com/time-rs/time), version 0.3.                                                                                           |    16.9 |
 | **`tokio`**                    | Provide the spawner and the timer for [`tokio`](https://crates.io/crates/tokio). The integration crates activate it.                                                                          |     7.8 |
 | **`tracing`**                  | Enable the [Tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Tracing.html).                                                                            |     3.5 |
 | **`tempfile`**                 | Keep the uploaded files of a request in a temporary file instead of in memory. Activates `multipart`.                                                                                         |    27.3 |
@@ -237,8 +269,8 @@ A build with `resolvers` needs at least one of `serde_json` and `sonic-rs`. When
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "1.0.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
-graphql-turbo-axum = { version = "1.0.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "2.0.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
+graphql-turbo-axum = { version = "2.0.0", default-features = false, features = ["sonic-rs", "ws"] }
 axum = "0.8"
 ```
 

@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use std::{
-    any::Any,
+    any::{Any, TypeId},
     fmt::{self, Debug, Formatter},
     sync::Arc,
 };
@@ -14,16 +14,21 @@ use serde_core::{
 };
 
 use crate::http::RequestOptions;
+#[cfg(feature = "incremental-delivery")]
+use crate::http::Subscribed;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::QueryHash;
 use crate::{
-    Data, Extensions, ParseRequestError, ServerError, UploadValue, Value, Variables,
+    Data, ErrorCode, Extensions, ParseRequestError, ServerError, ServerResult, UploadValue, Value,
+    Variables,
+    budget::{Batch, Peers},
     http::{Condition, ResponseFormat},
     members::read_members,
-    parser::{parse_query, types::ExecutableDocument},
+    parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
     persisted_queries::{Received, Sent},
     schema::IntrospectionMode,
-    spent::Batch,
+    types::FileMarker,
+    validation::{LimitMode, Limits, PerMode, too_many_nested_selections},
 };
 
 /// GraphQL request.
@@ -64,7 +69,8 @@ pub struct Request {
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     pub persisted_query: Option<QueryHash>,
 
-    pub(crate) parsed_query: Option<Arc<ExecutableDocument>>,
+    /// Boxed, as hardly any request has it.
+    pub(crate) parsed_query: Option<Box<ParsedAhead>>,
 
     /// Sets the introspection mode for this request (defaults to
     /// [IntrospectionMode::Enabled]).
@@ -75,6 +81,18 @@ pub struct Request {
     /// [`parse_query_string`](crate::http::parse_query_string) sets this.
     pub queries_only: bool,
 
+    /// Whether the client takes more than one response to a query or a mutation. Without it,
+    /// what `@defer` and `@stream` leave for later is in the only one. Off by default.
+    ///
+    /// A subscription has events, and no parts. With this it is refused, with
+    /// [`OperationNotSupported`](crate::ErrorCode::OperationNotSupported).
+    ///
+    /// It is for `execute_stream`. [`Schema::execute`](crate::Schema::execute) and its like
+    /// give one response to each request.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    pub accept_parts: bool,
+
     /// The content type that the client accepts for the response, which the
     /// [`Response`](crate::Response) takes over.
     /// [`response_format`](crate::http::response_format) tells it.
@@ -83,11 +101,22 @@ pub struct Request {
     /// What decides whether the client has the response already.
     pub(crate) condition: Condition,
 
-    /// What the requests of its batch use up together.
-    pub(crate) batch: Option<Arc<Batch>>,
+    /// The others that it uses up the limits with.
+    pub(crate) peers: Option<Arc<Peers>>,
 
-    /// How long the query was, once it is taken for the cache.
-    pub(crate) query_bytes: u32,
+    /// Hears of a subscription that came with `accept_parts`, which is not refused then.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) subscribed: Option<Arc<Subscribed>>,
+}
+
+/// The document of a request that was there before a schema has the request.
+#[derive(Debug)]
+pub(crate) struct ParsedAhead {
+    pub(crate) document: Arc<ExecutableDocument>,
+    /// How many items it has.
+    pub(crate) items: usize,
+    /// Whether it was given to the request, which is not held to `limit_document_items` then.
+    pub(crate) is_from_server: bool,
 }
 
 impl Serialize for Request {
@@ -153,14 +182,13 @@ impl Request {
             parsed_query: None,
             introspection_mode: IntrospectionMode::Enabled,
             queries_only: false,
+            #[cfg(feature = "incremental-delivery")]
+            accept_parts: false,
             response_format: ResponseFormat::default(),
-            #[allow(
-                clippy::default_constructed_unit_structs,
-                reason = "it has a field with the feature `persisted-queries`"
-            )]
             condition: Condition::default(),
-            batch: None,
-            query_bytes: 0,
+            peers: None,
+            #[cfg(feature = "incremental-delivery")]
+            subscribed: None,
         }
     }
 
@@ -170,6 +198,26 @@ impl Request {
     pub fn queries_only(mut self) -> Self {
         self.queries_only = true;
         self
+    }
+
+    /// Take what `@defer` and `@stream` leave for later in responses of its own. See
+    /// [`accept_parts`](Request#structfield.accept_parts).
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn accept_parts(mut self) -> Self {
+        self.accept_parts = true;
+        self
+    }
+
+    /// For whoever has room for one response only: `@defer` and `@stream` leave nothing for
+    /// later then.
+    #[inline]
+    pub(crate) const fn take_one_response(&mut self) {
+        #[cfg(feature = "incremental-delivery")]
+        {
+            self.accept_parts = false;
+        }
     }
 
     /// Set the content type of the response. See
@@ -183,7 +231,7 @@ impl Request {
     }
 
     /// Answer with `304 Not Modified` where the client has the response already,
-    /// if [`RequestOptions::conditional_get`](crate::http::RequestOptions#structfield.conditional_get)
+    /// if [`RequestOptions::conditional_get`](crate::http::RequestOptions::conditional_get)
     /// is on. This is for a request that came with the HTTP method `GET`.
     ///
     /// `headers` has the names and the values of all headers of the request, a name
@@ -273,17 +321,47 @@ impl Request {
         self
     }
 
-    #[inline]
+    /// Set which limits of the schema this request is held to. Without it the
+    /// [`LimitMode`] in the data of its session counts, and then the schema's own.
+    ///
+    /// This is the same as a [`LimitMode`] in its [data](Request#structfield.data), so of
+    /// the two the last one counts. Nothing that a client sends sets it.
+    #[must_use]
+    pub fn limit_mode(self, limit_mode: LimitMode) -> Self {
+        self.data(limit_mode)
+    }
+
+    /// The limits that it is marked with.
+    fn own_limit_mode(&self) -> Option<LimitMode> {
+        let data = self.data.get(&TypeId::of::<LimitMode>())?;
+        data.downcast_ref().copied()
+    }
+
     /// Performs parsing of query ahead of execution.
     ///
     /// This effectively allows to inspect query information, before passing
     /// request to schema for execution as long as query is valid.
+    ///
+    /// No schema is known here, so the document can have at most as many items, and be
+    /// nested as deep, as one allows that says nothing about it. A schema that allows less
+    /// refuses the request once it has it. For one that allows more, parse the query with
+    /// [`parse_query`](crate::parser::parse_query), and give it to
+    /// [`set_parsed_query`](Request::set_parsed_query).
     pub fn parsed_query(&mut self) -> Result<&ExecutableDocument, ServerError> {
+        static LIMITS: PerMode<Limits> = Limits::DEFAULT.by_mode();
         let parsed = match self.parsed_query.take() {
             Some(parsed) => parsed,
-            None => Arc::new(parse_query(&self.query)?),
+            None => {
+                let limits = LIMITS.of(self.own_limit_mode().unwrap_or_default());
+                let (document, items) = parse_document(&self.query, limits, None)?;
+                Box::new(ParsedAhead {
+                    document: Arc::new(document),
+                    items,
+                    is_from_server: false,
+                })
+            }
         };
-        Ok(self.parsed_query.insert(parsed))
+        Ok(&self.parsed_query.insert(parsed).document)
     }
 
     /// Sets the parsed query into the request.
@@ -291,8 +369,17 @@ impl Request {
     /// This is useful special with dynamic schema when the query has been
     /// parsed ahead of time. It can reduce performance overhead of parsing
     /// the query again.
+    ///
+    /// It may have more items than
+    /// [`limit_document_items`](crate::SchemaBuilder::limit_document_items) allows, so what
+    /// parses it has to have a limit for them. They are counted here, once, as
+    /// [`limit_input_values`](crate::SchemaBuilder::limit_input_values) goes by them.
     pub fn set_parsed_query(&mut self, doc: ExecutableDocument) {
-        self.parsed_query = Some(Arc::new(doc));
+        self.parsed_query = Some(Box::new(ParsedAhead {
+            items: doc.count_items(),
+            document: Arc::new(doc),
+            is_from_server: true,
+        }));
     }
 
     /// Set a variable to an upload value.
@@ -326,8 +413,9 @@ impl Request {
             Some(variable) => variable,
             None => return false,
         };
+        let marker = FileMarker(self.uploads.len());
         self.uploads.push(upload.into());
-        *variable = Value::String(format!("#__graphql_file__:{}", self.uploads.len() - 1));
+        *variable = marker.to_value();
         true
     }
 }
@@ -352,6 +440,84 @@ impl Debug for Request {
     }
 }
 
+/// Parses the document of a request, and says how many items it has. All that are parsed
+/// for a batch have no more together than one may have.
+pub(crate) fn parse_document(
+    query: &str,
+    limits: &Limits,
+    batch: Option<&Batch>,
+) -> ServerResult<(ExecutableDocument, usize)> {
+    let read = read_document(query, limits, batch)?;
+    Ok((read.document, read.items))
+}
+
+/// What there is to know of a document once it is parsed.
+pub(crate) struct Read {
+    pub(crate) document: ExecutableDocument,
+    pub(crate) items: usize,
+    /// Whether it has a `@defer` or a `@stream` somewhere.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) has_later: bool,
+}
+
+/// [`parse_document`] for who asks for more of it.
+pub(crate) fn read_document(
+    query: &str,
+    limits: &Limits,
+    batch: Option<&Batch>,
+) -> ServerResult<Read> {
+    let limit = limits.document_items;
+    let allowed = batch.map_or(limit, |batch| batch.items_left(limit));
+    let mut budget = ItemBudget::new(allowed);
+    let document = parse_query_within(query, &mut budget, limits.parsed_nesting());
+    if let Some(batch) = batch {
+        batch.add_items(allowed - budget.left());
+    }
+    let items = allowed - budget.left();
+    match document {
+        Ok(document) => Ok(Read {
+            document,
+            items,
+            #[cfg(feature = "incremental-delivery")]
+            has_later: budget.has_later(),
+        }),
+        Err(err @ parser::Error::TooManyItems { pos, .. }) => {
+            let code = ErrorCode::TooManyDocumentItems;
+            Err(limits.refuse(code, err.to_string(), Some(pos), None))
+        }
+        Err(parser::Error::TooManyNestedSelections { pos }) => {
+            Err(too_many_nested_selections(limits, pos))
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// The document of a request that was parsed with other limits, if its `items` are no more
+/// than these allow. `text` is what it was parsed from, if that is there. Only a request
+/// that is refused parses it again, up to where there are too many: that is the position
+/// of the error.
+#[inline]
+pub(crate) fn parsed_before(
+    document: &Arc<ExecutableDocument>,
+    items: usize,
+    limits: &Limits,
+    text: Option<&str>,
+) -> ServerResult<Arc<ExecutableDocument>> {
+    #[cold]
+    fn refused(limits: &Limits, text: Option<&str>) -> ServerError {
+        if let Some(Err(err)) = text.map(|text| parse_document(text, limits, None)) {
+            return err;
+        }
+        let message = "the document has too many items";
+        limits.refuse(ErrorCode::TooManyDocumentItems, message, None, None)
+    }
+
+    if items > limits.document_items {
+        return Err(refused(limits, text));
+    }
+    Ok(document.clone())
+}
+
 /// Batch support for GraphQL requests, which is either a single query, or an
 /// array of queries
 ///
@@ -367,13 +533,28 @@ pub enum BatchRequest {
 }
 
 /// Has the requests of a batch use up the limits of a schema together, as they come
-/// in one body.
+/// in one body. So they are held to the same ones as well.
 pub(crate) fn share_limits(requests: Vec<Request>) -> impl Iterator<Item = Request> {
-    let batch = Arc::<Batch>::default();
+    let peers = Arc::new(Peers::Batch(Batch::new(shared_limit_mode(&requests))));
     requests.into_iter().map(move |request| Request {
-        batch: Some(batch.clone()),
+        peers: Some(peers.clone()),
         ..request
     })
+}
+
+/// The one mark of a batch: [`LimitMode::Strict`] if a request has it, and
+/// [`LimitMode::SafeMax`] if all have it. Otherwise it is up to the schema: a request
+/// without a mark is held to that one's limits, and the others with it.
+fn shared_limit_mode(requests: &[Request]) -> Option<LimitMode> {
+    let mut all_marked = true;
+    for request in requests {
+        match request.own_limit_mode() {
+            Some(LimitMode::Strict) => return Some(LimitMode::Strict),
+            Some(LimitMode::SafeMax) => {}
+            None => all_marked = false,
+        }
+    }
+    (all_marked && !requests.is_empty()).then_some(LimitMode::SafeMax)
 }
 
 impl BatchRequest {
@@ -441,6 +622,13 @@ impl BatchRequest {
             request.data.insert(data.clone());
         }
         self
+    }
+
+    /// Set which limits of the schema each request is held to. See
+    /// [`Request::limit_mode`].
+    #[must_use]
+    pub fn limit_mode(self, limit_mode: LimitMode) -> Self {
+        self.data(limit_mode)
     }
 
     /// Disable introspection queries for each request.

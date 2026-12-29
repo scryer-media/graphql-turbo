@@ -41,7 +41,7 @@ async fn index(
 
 ## 选项
 
-接受哪些请求、它们有哪些限制，以及响应得到什么状态和内容类型，见 [HTTP 请求](http_requests.md)。`RequestOptions` 可以改变这些。用 `app_data` 注册它，外面不要包 `web::Data`。如果没有注册，上传的限制会使用 `app_data` 中的 `MultipartOptions`。
+接受哪些请求、它们有哪些限制，以及响应得到什么状态和内容类型，见 [HTTP 请求](http_requests.md)。`RequestOptions` 可以改变这些。用 `app_data` 注册它，外面不要包 `web::Data`。`GraphQL::options` 为单个处理函数设置它们，并优先于应用的设置。
 
 ```rust
 # extern crate graphql_turbo;
@@ -109,13 +109,19 @@ let app = App::new()
 
 `Compress` 也会压缩流式响应，即 `multipart/mixed`。为此请使用 `actix-http` 3.18.12 或更高版本。它在流等待时会发送已有的内容，而更旧的版本会留住一个部分，直到后面有更多部分。
 
+## 被拒绝的请求
+
+请求可能在请求体到达之前就被拒绝，例如请求体过长。此时 actix-web 会发送响应，并在 `HttpServer::client_disconnect_timeout` 的时间内（默认 1 秒）继续读取，然后关闭连接。如果客户端发送剩余内容的时间更长，它看到的可能是断开的连接，而不是响应。如果客户端通过慢速连接发送大的请求体，请设置更长的时间。
+
+直接用 `actix-http` 的 `HttpService::build()` 构建的服务器，在不设置 `client_disconnect_timeout` 时没有这段时间。它不会继续读取，仍在发送的客户端都可能收不到响应。
+
 ## 订阅
 
 通过 WebSocket 的订阅需要特性 `ws`：
 
 ```toml
 [dependencies]
-graphql-turbo-actix-web = { version = "1.0.0", features = ["ws"] }
+graphql-turbo-actix-web = { version = "2.0.0", features = ["ws"] }
 ```
 
 `GraphQLSubscription` 是处理所有连接的处理函数。`request_data`（`GraphQL` 也有）把来自 HTTP 请求的数据放进每个连接，或者批量请求中的每个请求，Resolver 用 `Context::data` 取得它：
@@ -169,6 +175,43 @@ async fn index_ws(
 }
 ```
 
-协议、限制以及改变它们的方法见 [WebSocket](websockets.md)。
+协议、限制以及改变它们的 `WebSocketOptions` 见 [WebSocket](websockets.md)。默认只有同一主机的网页可以建立连接，见[其他网站的页面](websockets.md#其他网站的页面)。
 
-`GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0`，每个事件就作为响应的一个部分发送。
+`GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` 而不是 JSON 类型，每个事件就作为响应的一个部分发送，结果在 `payload` 中：`{"payload":{"data":{"value":1}}}`。查询的响应只有一个这样的部分。这种响应的计时器见[分部分的响应](http_requests.md#分部分的响应)。
+
+## 离开的客户端
+
+发送分部分响应的服务器应当设置 `h1_allow_half_closed(false)`：
+
+```rust,no_run
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+use actix_web::{web, App, HttpServer};
+use graphql_turbo_actix_web::GraphQL;
+
+# async fn serve() -> std::io::Result<()> {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+HttpServer::new(move || {
+    App::new().service(web::resource("/graphql").to(GraphQL::new(schema.clone())))
+})
+.h1_allow_half_closed(false)
+.bind("127.0.0.1:8000")?
+.run()
+.await
+# }
+```
+
+默认情况下，actix-web 认为关闭连接的客户端只是发送完了最后一个请求，仍在读取。于是操作继续运行，直到服务器向该连接写入并失败。设置为 `false` 时，客户端一离开操作就结束。
+
+没有这项设置时，30 秒没有其他内容就会发送的那个部分限制了这需要多久。`MultipartResponseOptions::keepalive_interval` 可以设置更短的间隔。这是 `HttpServer` 的设置，因此集成无法替你完成。它只用于 HTTP/1。
+
+使用 HTTP/2 时，actix-web 只有在向客户端发送内容时才会发现它已经离开。因此订阅或分部分的响应会在发送下一个部分时结束，最迟是 30 秒没有其他内容时发送的那个部分。只有一个响应的查询会运行到结束。
+
+## HTTP/2
+
+本集成不会开启 actix-web 的 `http2` 特性。如果你开启它，actix-web 会用 `h2` 0.3 提供 HTTP/2，而该版本有安全公告 [RUSTSEC-2026-0258](https://rustsec.org/advisories/RUSTSEC-2026-0258)，并且没有修复它的发布：修复在 `h2` 0.4.16 中。在 actix-web 使用该版本之前，请让 actix-web 提供 HTTP/1，并由它前面的代理与客户端使用 HTTP/2。

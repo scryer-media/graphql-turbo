@@ -4,7 +4,8 @@
 use crate::{
     InputType, InputValueError, InputValueResult, IntWidth, JsonWriter, Number, Scalar, ScalarType,
     Value,
-    resolver_utils::{Returned, View},
+    misfit::{Misfit, integer},
+    resolver_utils::{Returned, Shown, View},
 };
 
 /// The smallest and the largest number of a type.
@@ -30,21 +31,16 @@ impl As {
     }
 }
 
-fn whole(number: &Number) -> Option<i128> {
-    let signed = number.as_i64().map(i128::from);
-    signed.or_else(|| number.as_u64().map(i128::from))
-}
-
 enum Refused {
     Type,
-    Message(String),
+    Misfit(Misfit<'static>),
 }
 
 impl Refused {
     fn of<T: InputType>(self, value: &Value) -> InputValueError<T> {
         match self {
             Self::Type => InputValueError::expected_type(value.clone()),
-            Self::Message(message) => InputValueError::custom(message),
+            Self::Misfit(misfit) => InputValueError::custom(misfit.text().0),
         }
     }
 }
@@ -54,17 +50,16 @@ fn read(value: &Value, (min, max): Bounds, zero: bool) -> Result<i128, Refused> 
     let Value::Number(number) = value else {
         return Err(Refused::Type);
     };
-    match whole(number) {
-        None => Err(Refused::Message("Invalid number".to_owned())),
-        Some(0) if !zero => Err(Refused::Message("Only non zero are accepted.".to_owned())),
-        Some(number) if number < min || number > max => Err(Refused::Message(format!(
-            "Only integers from {min} to {max} are accepted."
-        ))),
-        Some(number) => Ok(number),
+    match integer(number, (min, max)) {
+        Ok(0) if !zero => Err(Refused::Misfit(Misfit::Zero)),
+        read => read.map_err(Refused::Misfit),
     }
 }
 
 /// The number, if it is within the bounds and `make` can make the type of it.
+// Never a part of what reads a number that is `plain`, which would have to save registers
+// for the errors in here each time.
+#[inline(never)]
 pub(crate) fn parse_whole<T: InputType>(
     value: &Value,
     kind: As,
@@ -91,7 +86,7 @@ pub(crate) fn check_whole<T: InputType>(
 /// The number, if there is nothing to look up for it: that it is an integer of the type
 /// which every schema accepts for an `Int`. Nearly all are.
 #[inline]
-fn plain<T: TryFrom<i32>>(value: &Value) -> Option<T> {
+pub(crate) fn plain_whole<T: TryFrom<i32>>(value: &Value) -> Option<T> {
     match value {
         Value::Number(number) => {
             let number = i32::try_from(number.as_i64()?).ok()?;
@@ -108,13 +103,15 @@ macro_rules! integers {
         impl ScalarType for $ty {
             const LOOKS: bool = true;
 
+            const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
+
             fn parse(value: Value) -> InputValueResult<Self> {
                 Self::parse_ref(&value)
             }
 
             fn parse_ref(value: &Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($ty::MIN as i128, $ty::MAX as i128);
-                if let Some(number) = plain(value) {
+                if let Some(number) = plain_whole(value) {
                     return Ok(number);
                 }
                 parse_whole(value, As::Int, ALL, true, |number| Self::try_from(number).ok())
@@ -126,7 +123,7 @@ macro_rules! integers {
 
             fn parse_long_ref(value: &Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($ty::MIN as i128, $ty::MAX as i128);
-                if let Some(number) = plain(value) {
+                if let Some(number) = plain_whole(value) {
                     return Ok(number);
                 }
                 parse_whole(value, As::Long, ALL, true, |number| Self::try_from(number).ok())

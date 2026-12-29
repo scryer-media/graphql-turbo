@@ -95,7 +95,7 @@ let app: Router = Router::new()
 
 ## Headers
 
-`insert_http_header` and `append_http_header` set headers of the response, for a request over HTTP:
+`insert_http_header` and `append_http_header` set headers of the response, for a request over HTTP. They are sent with the first part of a [response in parts](http_requests.md#responses-in-parts), so later ones cannot add any:
 
 ```rust
 # extern crate graphql_turbo;
@@ -157,6 +157,8 @@ impl Query {
     }
 }
 ```
+
+A field in a fragment is there once, however many spreads lead to it. Each call goes over the selections of the field again, so in a resolver that runs for many objects ask once and keep the answer.
 
 ### Interfaces and unions
 

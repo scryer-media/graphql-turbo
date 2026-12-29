@@ -8,7 +8,9 @@ use crate::resolver_utils::layout::{cursor_view, edge_view};
 use crate::{
     ObjectType, OutputType, TypeName,
     connection::{DefaultEdgeName, EmptyFields},
-    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, non_null_name},
+    registry::{
+        Identity, MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, non_null_name,
+    },
     resolver_utils::{ContainerType, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EdgeNameType},
 };
@@ -125,20 +127,26 @@ fn create_type_info(
         let mut fields = Default::default();
         let ty = registry.create_type_by_ref(node);
         let field = add_field(&mut fields, "node", ty);
-        field.description = Some("The item at the end of the edge".into());
+        field.set_description(Some("The item at the end of the edge".into()));
         field.sure = node.is_sure();
-        let more = registry.merged_fields(&[additional_fields]).0;
-        registry.join_fields(&mut fields, more.into_iter().collect());
+        let more = registry.fields_of(additional_fields);
+        registry.join_fields(&mut fields, more);
         registry
             .add_field(&mut fields, "cursor", <String as OutputType>::TYPE_REF)
-            .description = Some("A cursor for use in pagination".into());
+            .set_description(Some("A cursor for use in pagination".into()));
         ObjectBuilder::new(name.clone(), fields)
             .description(description())
             .shareable(true)
             .rust_typename(rust_typename)
             .build()
     };
-    registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
+    registry.create_type(
+        &mut create,
+        name.clone(),
+        rust_typename,
+        MetaTypeId::Object,
+        Identity::Named,
+    );
     non_null_name(&name)
 }
 

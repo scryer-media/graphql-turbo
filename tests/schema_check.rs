@@ -184,6 +184,106 @@ fn roots() {
     assert!(of(Some("Other"), Some("Events")).finish().is_ok());
 }
 
+/// A member of a union and an interface are named, and have no `!` and no list.
+#[test]
+fn members_and_interfaces_are_names() {
+    let hit = |member: &str| Type::from(Union::new("Hit").possible_type(member));
+    for member in ["Query!", "[Query]", "[Query!]!"] {
+        invalid!(
+            [hit(member)],
+            UnknownType {
+                at: "Hit",
+                name: member
+            }
+        );
+    }
+    let schema = builder([hit("Query")]).finish().unwrap();
+    let sdl = schema.sdl();
+    assert!(sdl.contains("union Hit = Query\n"), "{sdl}");
+    graphql_turbo::parser::parse_schema(&sdl).unwrap();
+
+    let implements = |interface: &str| {
+        types![
+            Interface::new("Shape").field(InterfaceField::new("a", ty("Int"))),
+            Object::new("Square")
+                .field(field("a", "Int"))
+                .implement(interface),
+        ]
+    };
+    assert!(builder(implements("Shape")).finish().is_ok());
+    for interface in ["Shape!", "[Shape]"] {
+        invalid!(
+            implements(interface),
+            UnknownType {
+                at: "Square",
+                name: interface
+            }
+        );
+    }
+}
+
+/// The scalars of the library are there when a directive takes one, as they are when a
+/// field does.
+#[test]
+fn scalars_that_only_a_directive_takes() {
+    let stamp = |of: &str| {
+        DirectiveDefinition::new("stamp")
+            .location(DirectiveLocation::OBJECT)
+            .argument(input("when", of))
+    };
+    for (of, scalar) in [
+        ("DateTime", "scalar DateTime"),
+        ("[Long!]", "scalar Long"),
+        ("JSON", "scalar JSON"),
+    ] {
+        let schema = builder([]).type_directive(stamp(of)).finish().unwrap();
+        let sdl = schema.sdl();
+        assert!(sdl.contains(scalar), "{sdl}");
+    }
+    let error = builder([]).type_directive(stamp("Date2")).finish();
+    assert_eq!(
+        error.map(|_| ()).unwrap_err(),
+        SchemaError::UnknownType {
+            at: "@stamp(when:)".into(),
+            name: "Date2".into(),
+        }
+    );
+    // One of your own stays.
+    let own = Scalar::new("DateTime").description("Mine.");
+    let schema = builder(types![own]).type_directive(stamp("DateTime"));
+    let sdl = schema.finish().unwrap().sdl();
+    assert!(sdl.contains("Mine."), "{sdl}");
+}
+
+/// What introspection adds to a schema is not what the application has there.
+#[test]
+fn names_of_introspection() {
+    let build = |query: Object| Schema::build("Query", None, None).register(query);
+    for name in ["__schema", "__type"] {
+        let at = || SchemaError::ReservedName {
+            at: format!("Query.{name}"),
+        };
+        let query = || build(query().field(field(name, "Int")));
+        for builder in [
+            query(),
+            query().disable_introspection(),
+            query().introspection_only(),
+        ] {
+            assert_eq!(builder.finish().map(|_| ()).unwrap_err(), at());
+        }
+    }
+    for name in ["__Type", "__Schema"] {
+        let own = || builder(types![Object::new(name).field(field("a", "Int"))]);
+        for builder in [own(), own().disable_introspection()] {
+            assert_eq!(
+                builder.finish().map(|_| ()).unwrap_err(),
+                SchemaError::ReservedName { at: name.into() }
+            );
+        }
+    }
+    assert!(builder([]).disable_introspection().finish().is_ok());
+}
+
 #[test]
 fn types_with_nothing_in_them() {
     let types: [Type; 5] = types![

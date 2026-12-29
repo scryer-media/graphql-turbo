@@ -466,3 +466,163 @@ fn arguments_of_a_directive() {
         "\"@weight(by:)\" has no value: Float cannot represent the value NaN."
     );
 }
+
+/// Has a `null` in place of a value.
+struct Nothing;
+
+#[Scalar]
+impl ScalarType for Nothing {
+    fn parse(_value: Value) -> InputValueResult<Self> {
+        Ok(Self)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Null
+    }
+}
+
+#[derive(SimpleObject)]
+struct Nulls {
+    kept: Json<Option<i32>>,
+    allowed: Option<Json<Option<i32>>>,
+}
+
+struct NullQuery;
+
+#[Object]
+impl NullQuery {
+    async fn json(&self) -> Json<Option<i32>> {
+        Json(None)
+    }
+
+    async fn waits(&self) -> Json<Option<i32>> {
+        tokio::task::yield_now().await;
+        Json(None)
+    }
+
+    fn at_once(&self) -> Json<Option<i32>> {
+        Json(None)
+    }
+
+    #[cfg(feature = "serde_json")]
+    async fn serde(&self) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+
+    async fn own(&self) -> Nothing {
+        Nothing
+    }
+
+    async fn any(&self) -> Result<Json<Value>> {
+        Ok(Json(Value::Null))
+    }
+
+    async fn allowed(&self) -> Option<Json<Option<i32>>> {
+        Some(Json(None))
+    }
+
+    async fn allowed_own(&self) -> Option<Nothing> {
+        tokio::task::yield_now().await;
+        Some(Nothing)
+    }
+
+    #[cfg(feature = "serde_json")]
+    async fn allowed_serde(&self) -> Option<serde_json::Value> {
+        Some(serde_json::Value::Null)
+    }
+
+    async fn inside(&self) -> Json<Vec<Option<i32>>> {
+        Json(vec![None])
+    }
+
+    async fn list(&self) -> Option<Vec<Json<Option<i32>>>> {
+        Some(vec![Json(Some(1)), Json(None)])
+    }
+
+    async fn list_allowed(&self) -> Vec<Option<Json<Option<i32>>>> {
+        vec![Some(Json(Some(1))), Some(Json(None)), None]
+    }
+
+    async fn held(&self) -> Option<Nulls> {
+        Some(Nulls {
+            kept: Json(None),
+            allowed: Some(Json(None)),
+        })
+    }
+}
+
+/// Wants to know of every field.
+struct Hooks;
+
+impl extensions::ExtensionFactory for Hooks {
+    fn create(&self) -> std::sync::Arc<dyn extensions::Extension> {
+        std::sync::Arc::new(Self)
+    }
+}
+
+impl extensions::Extension for Hooks {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a extensions::ExtensionContext<'_>,
+        info: extensions::ResolveInfo<'a>,
+        next: extensions::NextResolve<'a>,
+    ) -> extensions::BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(next.run(ctx, info))
+    }
+}
+
+/// JSON has a `null`, which is none for a field whose type does not have one.
+#[tokio::test]
+async fn null_where_the_type_has_none() {
+    let build = || Schema::build(NullQuery, EmptyMutation, EmptySubscription);
+    for schema in [
+        build().finish().unwrap(),
+        build().extension(Hooks).finish().unwrap(),
+    ] {
+        let run = async |query: &str| serde_json::to_value(schema.execute(query).await).unwrap();
+        let error = |column: usize, path: serde_json::Value| {
+            json!([{
+                "message": "A value that is not nullable is null.",
+                "locations": [{ "line": 1, "column": column }],
+                "path": path,
+                "extensions": { "code": "INTERNAL_SERVER_ERROR" },
+            }])
+        };
+        let mut fields = vec!["json", "waits", "atOnce", "own", "any"];
+        if cfg!(feature = "serde_json") {
+            fields.push("serde");
+        }
+        for field in fields {
+            assert_eq!(
+                run(&format!("{{ {field} }}")).await,
+                json!({ "data": null, "errors": error(3, json!([field])) }),
+            );
+        }
+        let mut fields = vec!["allowed", "allowedOwn"];
+        if cfg!(feature = "serde_json") {
+            fields.push("allowedSerde");
+        }
+        for field in fields {
+            assert_eq!(
+                run(&format!("{{ {field} }}")).await,
+                json!({ "data": { field: null } })
+            );
+        }
+        assert_eq!(
+            run("{ inside listAllowed }").await,
+            json!({ "data": { "inside": [null], "listAllowed": [1, null, null] } })
+        );
+        assert_eq!(
+            run("{ list }").await,
+            json!({ "data": { "list": null }, "errors": error(3, json!(["list", 1])) })
+        );
+        assert_eq!(
+            run("{ held { allowed } }").await,
+            json!({ "data": { "held": { "allowed": null } } })
+        );
+        assert_eq!(
+            run("{ held { allowed kept } }").await,
+            json!({ "data": { "held": null }, "errors": error(18, json!(["held", "kept"])) })
+        );
+    }
+}

@@ -12,8 +12,8 @@ use std::{
 };
 
 use graphql_turbo::{
-    DocumentCacheOptions, EmptyMutation, EmptySubscription, Name, Object, Request, Schema,
-    SimpleObject, Variables, hash, value,
+    DocumentCacheOptions, EmptyMutation, EmptySubscription, ErrorCode, Name, Object, Request,
+    Schema, SimpleObject, Variables, hash, value,
 };
 
 struct Counting;
@@ -123,6 +123,37 @@ impl Parts {
     }
 }
 
+/// How often the resolver for many rows was called.
+static BATCHES: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Row {
+    id: usize,
+}
+
+#[graphql_turbo::ComplexObject]
+impl Row {
+    #[graphql(batch)]
+    async fn both(rows: &[&Self]) -> Vec<usize> {
+        BATCHES.fetch_add(1, Ordering::Relaxed);
+        rows.iter().map(|row| row.id % 10).collect()
+    }
+
+    fn own(&self) -> usize {
+        self.id % 10
+    }
+}
+
+struct Rows;
+
+#[Object]
+impl Rows {
+    async fn rows(&self, len: usize) -> Vec<Row> {
+        (0..len).map(|id| Row { id }).collect()
+    }
+}
+
 /// Runs the requests on a schema of their own. Returns the most memory they
 /// took at once, and what the schema still holds after them.
 async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
@@ -131,6 +162,8 @@ async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
             entries: 64,
             ..Default::default()
         })
+        .limit_selections(250_000)
+        .limit_input_values(10_000_000)
         .finish()
         .unwrap();
     // What the first request sets up is not about the query.
@@ -149,12 +182,69 @@ async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
 async fn memory_stays_small() {
     many_plans_share_one_allowance().await;
     plans_take_little_memory().await;
+    places_of_a_fragment_share_a_plan().await;
     a_huge_object_does_not_make_the_next_ones_huge().await;
     huge_objects_do_not_make_the_next_ones_huge().await;
     huge_and_tiny_ones_in_turn().await;
     the_first_item_does_not_stand_for_all_of_them().await;
     the_cache_counts_what_it_takes().await;
     a_long_name_is_kept_once().await;
+    plans_share_the_names_of_fields().await;
+    fields_of_many_rows_take_what_they_have().await;
+    rows_that_do_not_fit_are_not_begun().await;
+}
+
+/// 1000 fields, and what a list of 1000 rows with them takes at most. Half of the fields
+/// have a resolver for all rows, so each field is resolved for all of them at once.
+async fn rows_of(limit: usize) -> (usize, graphql_turbo::Response) {
+    let schema = Schema::build(Rows, EmptyMutation, EmptySubscription)
+        .limit_response_bytes(limit)
+        .finish()
+        .unwrap();
+    let fields = (0..500).map(|n| format!("a{n}: both b{n}: own "));
+    let query = format!("{{ rows(len: 1000) {{ {} }} }}", fields.collect::<String>());
+    schema.execute("{ rows(len: 1) { id } }").await;
+    BATCHES.store(0, Ordering::Relaxed);
+    let before = LIVE.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    let response = schema.execute(query).await;
+    (PEAK.load(Ordering::Relaxed) - before, response)
+}
+
+async fn fields_of_many_rows_take_what_they_have() {
+    let (peak, response) = rows_of(usize::MAX).await;
+    assert_eq!(response.errors, []);
+    assert_eq!(BATCHES.load(Ordering::Relaxed), 500);
+    let len = response.into_json_text().len();
+    println!("rows: {} KB for {} KB", peak / KB, len / KB);
+    // 81,304 KB: nearly all of it is what became of each of the million values. A path for
+    // each that is kept makes it 104,789 KB.
+    assert!(peak < 90_000 * KB, "{} KB", peak / KB);
+}
+
+/// The names of the fields alone are more than the response may have.
+async fn rows_that_do_not_fit_are_not_begun() {
+    let (peak, response) = rows_of(1000 * KB).await;
+    let codes: Vec<_> = response.errors.iter().map(|err| err.code).collect();
+    assert_eq!(codes, [Some(ErrorCode::ResponseTooLarge)]);
+    assert_eq!(BATCHES.load(Ordering::Relaxed), 0);
+    println!("refused rows: {} KB", peak / KB);
+    // 489 KB: the rows and what is known of the query.
+    assert!(peak < 2000 * KB, "{} KB", peak / KB);
+}
+
+/// The names of the fields in a fragment are kept once, wherever it is used.
+async fn plans_share_the_names_of_fields() {
+    let name = "n".repeat(100 * KB);
+    let places = (0..64).map(|n| format!("p{n}: node {{ ...Long }} "));
+    let query = format!(
+        "{{ {} }} fragment Long on Node {{ {name}: __typename }}",
+        places.collect::<String>()
+    );
+    let (peak, _) = run(std::iter::once_with(|| Request::new(&query))).await;
+    // The response has all 64 of them, in the texts it is made of as well. With one more
+    // for each plan it would be 6400 KB more.
+    assert!(peak < 22_000 * KB, "{} KB", peak / KB);
 }
 
 /// Each way to run a document has the name of its operation.
@@ -374,6 +464,29 @@ async fn many_plans_share_one_allowance() {
             first / KB
         );
     }
+}
+
+/// A plan has more than 200 bytes for each field. The response has 9 for each here.
+async fn places_of_a_fragment_share_a_plan() {
+    let query = |uses: usize| {
+        let uses = (0..uses).map(|n| format!("a{n}: node {{ ...F }} "));
+        let fields = (0..500).map(|n| format!("b{n}: __typename "));
+        format!(
+            "{{ {} }} fragment F on Node {{ {} }}",
+            uses.collect::<String>(),
+            fields.collect::<String>()
+        )
+    };
+    let (one, _) = run(std::iter::once_with(|| Request::new(query(1)))).await;
+    let (peak, kept) = run(std::iter::once_with(|| Request::new(query(400)))).await;
+    println!(
+        "200,000 fields: {} KB, {} KB kept, {} KB for 500",
+        peak / KB,
+        kept / KB,
+        one / KB
+    );
+    assert!(peak < 10_000 * KB, "{} KB", peak / KB);
+    assert!(kept < 2_000 * KB, "{} KB", kept / KB);
 }
 
 async fn plans_take_little_memory() {

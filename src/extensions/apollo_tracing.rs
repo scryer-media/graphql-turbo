@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
 
-use chrono::{DateTime, Utc};
 use futures_util::lock::Mutex;
 use serde_core::{Serialize, Serializer, ser::SerializeMap};
 
 use crate::{
-    Response, ServerResult, Value,
+    DateTime, Response, ServerResult, Value,
     extensions::{
         BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve,
         ResolveInfo,
@@ -21,9 +23,8 @@ struct ResolveState {
     field_name: String,
     parent_type: String,
     return_type: String,
-    start_time: DateTime<Utc>,
-    end_time: DateTime<Utc>,
-    start_offset: i64,
+    start_offset: Duration,
+    duration: Duration,
 }
 
 impl Serialize for ResolveState {
@@ -33,13 +34,20 @@ impl Serialize for ResolveState {
         map.serialize_entry("fieldName", &self.field_name)?;
         map.serialize_entry("parentType", &self.parent_type)?;
         map.serialize_entry("returnType", &self.return_type)?;
-        map.serialize_entry("startOffset", &self.start_offset)?;
-        map.serialize_entry(
-            "duration",
-            &(self.end_time - self.start_time).num_nanoseconds(),
-        )?;
+        map.serialize_entry("startOffset", &nanoseconds(self.start_offset))?;
+        map.serialize_entry("duration", &nanoseconds(self.duration))?;
         map.end()
     }
+}
+
+fn nanoseconds(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// The time of the clock in UTC. It is `null` for a clock whose year does not have four
+/// digits, as RFC 3339 has no text for that.
+fn now() -> Option<DateTime> {
+    DateTime::try_from(SystemTime::now()).ok()
 }
 
 /// Apollo tracing extension for performance tracing
@@ -53,6 +61,9 @@ impl Serialize for ResolveState {
 ///
 /// It has the first 10,000 resolvers of each response. The rest run without being
 /// measured, as each one takes about 3 KB until the response is written.
+///
+/// With the feature `incremental-delivery`, an operation with `@defer` or `@stream` has the
+/// resolvers of its first response there. Those of the later ones are not measured.
 #[cfg_attr(docsrs, doc(cfg(feature = "apollo_tracing")))]
 pub struct ApolloTracing;
 
@@ -60,7 +71,8 @@ impl ExtensionFactory for ApolloTracing {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(ApolloTracingExtension {
             inner: Mutex::new(Inner {
-                start_time: Utc::now(),
+                start_time: now(),
+                start: Instant::now(),
                 started: 0,
                 resolves: Default::default(),
             }),
@@ -72,7 +84,10 @@ impl ExtensionFactory for ApolloTracing {
 const MAX_RESOLVERS: usize = 10_000;
 
 struct Inner {
-    start_time: DateTime<Utc>,
+    start_time: Option<DateTime>,
+    /// The same time. What takes how long goes by it, as the clock of the machine may be
+    /// set in between.
+    start: Instant,
     /// How many resolvers of this response there are so far, up to `MAX_RESOLVERS`.
     started: usize,
     resolves: Vec<ResolveState>,
@@ -92,14 +107,17 @@ impl Extension for ApolloTracingExtension {
         Box::pin(async move {
             {
                 let mut inner = self.inner.lock().await;
-                inner.start_time = Utc::now();
+                inner.start_time = now();
+                inner.start = Instant::now();
                 inner.started = 0;
                 inner.resolves.clear();
             }
             let resp = next.run(ctx, operation_name).await;
 
             let mut inner = self.inner.lock().await;
-            let end_time = Utc::now();
+            let (end_time, duration) = (now(), inner.start.elapsed());
+            // Nor is what is resolved after the response, for `@defer` and `@stream`.
+            inner.started = MAX_RESOLVERS;
             // A subscription has the same extension for the next response.
             let mut resolves = std::mem::take(&mut inner.resolves);
             resolves.sort_by_key(|resolve| resolve.start_offset);
@@ -107,9 +125,9 @@ impl Extension for ApolloTracingExtension {
                 "tracing",
                 value!({
                     "version": 1,
-                    "startTime": inner.start_time.to_rfc3339(),
-                    "endTime": end_time.to_rfc3339(),
-                    "duration": (end_time - inner.start_time).num_nanoseconds(),
+                    "startTime": inner.start_time,
+                    "endTime": end_time,
+                    "duration": nanoseconds(duration),
                     "execution": {
                         "resolvers": resolves
                     }
@@ -129,7 +147,7 @@ impl Extension for ApolloTracingExtension {
                 let mut inner = self.inner.lock().await;
                 let measured = inner.started < MAX_RESOLVERS;
                 inner.started += usize::from(measured);
-                measured.then_some(inner.start_time)
+                measured.then_some(inner.start)
             };
             let Some(started) = started else {
                 return next.run(ctx, info).await;
@@ -138,20 +156,18 @@ impl Extension for ApolloTracingExtension {
             let field_name = info.path_node.field_name().to_string();
             let parent_type = info.parent_type.to_string();
             let return_type = info.return_type.to_string();
-            let start_time = Utc::now();
-            let start_offset = (start_time - started).num_nanoseconds().unwrap_or(i64::MAX);
+            let start = Instant::now();
 
             let res = next.run(ctx, info).await;
-            let end_time = Utc::now();
+            let duration = start.elapsed();
 
             self.inner.lock().await.resolves.push(ResolveState {
                 path,
                 field_name,
                 parent_type,
                 return_type,
-                start_time,
-                end_time,
-                start_offset,
+                start_offset: start.duration_since(started),
+                duration,
             });
             res
         })
@@ -223,5 +239,43 @@ mod tests {
         let each: Vec<_> = events.iter().map(resolvers).collect();
         assert_eq!(each.len(), 3);
         assert!(each.iter().all(|count| *count == each[0]), "{each:?}");
+    }
+
+    #[tokio::test]
+    async fn the_times_are_those_of_the_clock_in_utc() {
+        let schema = Schema::build(Query, EmptyMutation, Events)
+            .extension(ApolloTracing)
+            .finish()
+            .unwrap();
+        let before = now();
+        let response = schema.execute("{ items(count: 1) { id } }").await;
+        let after = now();
+        let Some(Value::Object(tracing)) = response.extensions.get("tracing") else {
+            panic!("no tracing");
+        };
+        let [start, end] = ["startTime", "endTime"].map(|name| match tracing.get(name) {
+            Some(Value::String(text)) => {
+                assert!(text.ends_with('Z'), "{text}");
+                Some(DateTime::parse(text).unwrap())
+            }
+            other => panic!("{name}: {other:?}"),
+        });
+        assert!(before <= start && start <= end && end <= after);
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    #[tokio::test]
+    async fn the_first_response_has_what_it_resolved() {
+        let schema = Schema::build(Query, EmptyMutation, Events)
+            .extension(ApolloTracing)
+            .finish()
+            .unwrap();
+        let query = "{ items(count: 10) { __typename ... @defer { id } } }";
+        let request = crate::Request::new(query).accept_parts();
+        let all: Vec<_> = schema.execute_stream(request).collect().await;
+        let whole = schema.execute("{ items(count: 10) { __typename } }").await;
+        assert_eq!(resolvers(&all[0]), resolvers(&whole));
+        assert!(all.len() > 1);
+        assert!(all[1..].iter().all(|later| later.extensions.is_empty()));
     }
 }

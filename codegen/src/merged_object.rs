@@ -12,10 +12,10 @@ use crate::{
     code::code,
     entry::Object,
     static_desc,
-    table::{ObjectImpl, Table, object_name},
+    table::{FieldGuard, ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, description, gen_directive_calls, get_crate_path, member, texts,
-        type_name_of, visible_fn,
+        GeneratorResult, Named, description_if_any, gen_directive_calls, get_crate_path, member,
+        type_name_of,
     },
 };
 
@@ -27,29 +27,32 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     let shareable = object_args.shareable;
     let inaccessible = object_args.inaccessible;
     let interface_object = object_args.interface_object;
-    let tags = texts(&object_args.tags);
     let type_name = object_args
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let directives = gen_directive_calls(
         &crate_name,
         &object_args.directives,
         TypeDirectiveLocation::Object,
-    );
+    )?;
 
-    let desc = description(&object_args.attrs)?;
+    let desc = description_if_any(&object_args.attrs)?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
         _ => {
-            return Err(Error::new_spanned(
-                ident,
-                "MergedObject can only be applied to an struct.",
-            )
-            .into());
+            return Err(
+                Error::new_spanned(ident, "MergedObject can only be applied to a struct.").into(),
+            );
         }
     };
 
@@ -63,7 +66,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     let mut table = Table::new(&crate_name, mode);
     for (number, field) in s.fields.iter().enumerate().rev() {
         let member = member(&field.ident, number);
-        table.part(quote!(&self.#member));
+        table.part(quote!(&self.#member), FieldGuard::default());
     }
     let name = object_name(&crate_name, object_args.name_type, &type_name);
     let impls = ObjectImpl {
@@ -80,7 +83,19 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     }
     .generate(&table);
 
-    let visible = visible_fn(&object_args.visible);
+    let object = Object {
+        cache_control: &object_args.cache_control,
+        extends,
+        shareable,
+        resolvable: true,
+        keys: None,
+        visible: &object_args.visible,
+        inaccessible,
+        interface_object,
+        subscription: false,
+        tags: &object_args.tags,
+        requires_scopes: &[],
+    };
     let table = (object_args.generics.params.is_empty()
         && !object_args.name_type
         && object_args.directives.is_empty())
@@ -92,19 +107,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
             static_desc::doc_literal(&object_args.attrs)
                 .ok()?
                 .as_deref(),
-            &Object {
-                cache_control: &object_args.cache_control,
-                extends,
-                shareable,
-                resolvable: true,
-                keys: None,
-                visible: &object_args.visible,
-                inaccessible,
-                interface_object,
-                subscription: false,
-                tags: &object_args.tags,
-                requires_scopes: &[],
-            },
+            &object,
             &fields,
             None,
         )
@@ -113,33 +116,25 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     let type_ref = static_desc::object_ref(&crate_name);
     let cache_control = static_desc::cache_control(&crate_name, &object_args.cache_control)
         .unwrap_or_else(|| quote!(::std::default::Default::default()));
+    // The one of the members is in the one that the object ends up with.
+    let object_builder = Object {
+        cache_control: &args::CacheControl::default(),
+        ..object
+    }
+    .build(&crate_name, desc, &directives);
     let type_info = static_desc::type_info(&gql_typename, table, || {
-        code! {[type_ref, crate_name, gql_typename, desc, extends, shareable, inaccessible, interface_object, visible, cache_control; types, tags, directives]
+        code! {[type_ref, crate_name, gql_typename, object_builder, cache_control; types]
                 #type_ref
 
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                    registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Object, |registry| {
                         let (fields, cache_control) = registry.merged_object(#cache_control, &[
                             #(<#types as #crate_name::OutputType>::create_type_info),*
                         ]);
-                        #crate_name::registry::MetaType::Object {
-                            name: #gql_typename,
-                            description: #desc,
-                            fields,
-                            cache_control,
-                            extends: #extends,
-                            shareable: #shareable,
-                            resolvable: true,
-                            inaccessible: #inaccessible,
-                            interface_object: #interface_object,
-                            tags: ::std::vec![ #(#tags),* ],
-                            keys: ::std::option::Option::None,
-                            visible: #visible,
-                            is_subscription: false,
-                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                            directive_invocations: ::std::vec![ #(#directives),* ],
-                            requires_scopes: ::std::vec![],
-                        }
+                        #crate_name::__private::ObjectBuilder::new(#gql_typename, fields)
+                            #object_builder
+                            .cache_control(cache_control)
+                            .build()
                     })
                 }
         }

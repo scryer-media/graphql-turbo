@@ -6,8 +6,9 @@ use crate::{
     dynamic::SchemaError,
     hash::IndexSet,
     registry::Text,
-    registry::{MetaType, Registry},
+    registry::{Registry, UnionBuilder},
 };
+use std::mem::take;
 
 /// A GraphQL union type
 ///
@@ -132,7 +133,7 @@ impl Union {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         if let Some(ty) = &self.duplicate {
             return Err(SchemaError::DuplicateMember {
                 at: self.name.to_string(),
@@ -141,16 +142,13 @@ impl Union {
         }
         registry.types.insert(
             self.name.clone(),
-            MetaType::Union {
-                name: self.name.clone(),
-                description: self.description.clone(),
-                possible_types: self.possible_types.clone(),
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                tags: self.tags.clone(),
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
-            },
+            UnionBuilder::new(self.name.clone(), self.possible_types.clone())
+                .description(self.description.take())
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .tags(take(&mut self.tags))
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .build(),
         );
         Ok(())
     }

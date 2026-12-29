@@ -4,7 +4,7 @@ title: 字段守卫 (Guard)
 
 守卫决定是否执行 Resolver。守卫返回错误时，Resolver 不会运行，GraphQL 会按[空值传播规则](error_handling.md)处理。仅从[内省](visibility.md)中隐藏字段，客户端仍可查询它。
 
-`guard` 可以用于 `Object`、`SimpleObject`、`ComplexObject` 和 `Subscription` 的字段，也可以用于整个类型，这时它适用于每个字段。
+`guard` 可以用于 `Object`、`SimpleObject`、`ComplexObject` 和 `Subscription` 的字段，也可以用于整个类型，这时它适用于每个字段，并且[与字段自己的守卫一起生效](#类型的守卫和字段的守卫)。
 
 ```rust
 # extern crate graphql_turbo;
@@ -56,6 +56,73 @@ struct Query {
     value2: i32,
 }
 ```
+
+## 类型的守卫和字段的守卫
+
+如果类型有守卫，字段会先执行类型的守卫，再执行自己的守卫，两者都必须通过。错误来自第一个拒绝的守卫，之后的守卫不再执行。字段上的 `skip_object_guard` 会跳过类型的守卫：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct User;
+# struct Owner;
+fn signed_in(ctx: &Context<'_>) -> Result<()> {
+    match ctx.data_opt::<User>() {
+        Some(_) => Ok(()),
+        None => Err("Sign in first.".into()),
+    }
+}
+
+fn owner(ctx: &Context<'_>) -> Result<()> {
+    match ctx.data_opt::<Owner>() {
+        Some(_) => Ok(()),
+        None => Err("Owners only.".into()),
+    }
+}
+
+struct Account;
+
+#[Object(guard = "signed_in")]
+impl Account {
+    /// 已登录的用户
+    async fn plan(&self) -> Option<&str> {
+        Some("basic")
+    }
+
+    /// 已登录的所有者
+    #[graphql(guard = "owner")]
+    async fn balance(&self) -> Option<i32> {
+        Some(5)
+    }
+
+    /// 所有人
+    #[graphql(skip_object_guard)]
+    async fn name(&self) -> Option<&str> {
+        Some("Ada")
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::new(Account, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute(Request::new("{ balance }").data(Owner)).await;
+assert_eq!(response.errors[0].message, "Sign in first.");
+
+let response = schema.execute(Request::new("{ balance }").data(User)).await;
+assert_eq!(response.errors[0].message, "Owners only.");
+
+let response = schema.execute("{ name }").await;
+assert_eq!(response.data, value!({ "name": "Ada" }));
+# }
+```
+
+- 带有 `skip_object_guard` 且没有自己守卫的字段，对所有能得到该对象的人开放。
+- `#[ComplexObject]` 的字段依次执行结构体的守卫、`#[ComplexObject(guard = "...")]` 的守卫和自己的守卫。`skip_object_guard` 会跳过前两者。
+- 通过接口或联合请求的字段，使用实际对象的守卫。
+- 在 `MergedObject` 或 `MergedSubscription` 中，某个类型的守卫只适用于该类型的字段。
+- 带有 `#[graphql(flatten)]` 的字段与其他字段一样受守卫保护，它返回的对象的字段还有自己类型的守卫。
+- 带有 `#[graphql(entity)]` 的 Resolver 也会执行类型的守卫，除非它有 `skip_object_guard`。
+- 类型的守卫表达式可以使用 `self`，但不能使用字段的参数，因为参数在执行守卫之后才读取。编译器会指出应把这样的守卫放在哪个字段上。这项检查依据名称，因此与某个字段的参数完全同名的 `const` 或 `static` 也会被拒绝。请把它写成路径，例如 `self::LIMIT`。
 
 ## 使用参数
 

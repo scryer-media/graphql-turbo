@@ -6,12 +6,14 @@ documentation = "https://docs.rs/graphql-turbo/"
 edition = "2024"
 exclude = [
   "/.cargo/",
+  "/.config/",
   "/.github/",
   "/.gitleaks.toml",
   "/.rustfmt.toml",
   "/AGENTS.md",
   "/ARCHITECTURE.md",
   "/benches/",
+  "/clippy.toml",
   "/docs/",
   "/integrations/README.md",
   "/renovate.json",
@@ -24,10 +26,10 @@ license = "MIT OR Apache-2.0"
 name = "graphql-turbo"
 readme = "README.md"
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "1.0.0"
+version = "2.0.0"
 
 [features]
-apollo_tracing = ["dep:chrono"]
+apollo_tracing = []
 chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono"]
 # The scalar for `chrono::DateTime<Local>`, which is there with `resolvers` anyway.
@@ -51,6 +53,9 @@ uuid = ["dep:uuid"]
 tracing = ["dep:tracing"]
 dynamic-schema = ["resolvers"]
 graphiql = []
+# Add to the stack for a request that is nested deep, so that the limits of that can be
+# larger. It builds `stacker`, which has some assembly and needs a C compiler.
+grow-stack = ["graphql-turbo-parser/grow-stack"]
 # What the hash tables hash with instead of foldhash. If both are enabled, it is
 # SipHash of the standard library.
 hash-rapidhash = ["graphql-turbo-value/hash-rapidhash"]
@@ -76,11 +81,18 @@ resolvers = [
   "graphql-turbo-derive/resolvers",
 ]
 raw_value = ["serde_json", "graphql-turbo-value/raw_value"]
+# `@defer` and `@stream`, after a draft of the specification.
+incremental-delivery = ["resolvers", "graphql-turbo-parser/incremental-delivery"]
 # JSON is read and written with one of these two, and with sonic-rs if both are
 # enabled. The first one also brings the conversions from and to its types.
 serde_json = ["dep:serde_json", "graphql-turbo-value/serde_json"]
 regex = ["dep:regex", "dep:regex-syntax"]
 sonic-rs = ["graphql-turbo-value/sonic-rs"]
+
+[[bench]]
+name = "incremental_delivery"
+harness = false
+required-features = ["incremental-delivery"]
 
 [[bench]]
 harness = false
@@ -93,7 +105,7 @@ name = "instructions"
 [[bench]]
 harness = false
 name = "request_stages"
-required-features = ["chrono", "dataloader", "tokio"]
+required-features = ["jiff"]
 
 [dependencies]
 graphql-turbo-derive.workspace = true
@@ -119,8 +131,8 @@ chrono = { version = "0.4.37", optional = true, default-features = false, featur
   "std",
 ] }
 chrono-tz = { version = "0.10.0", default-features = false, features = ["std"], optional = true }
-# Without the time zones of the system: an offset is all that a scalar has.
-jiff = { version = "0.2.18", default-features = false, features = ["std"], optional = true }
+# Without a database of time zones: a program that needs their names turns one on.
+jiff = { version = "1.0", default-features = false, features = ["std"], optional = true }
 log = { version = "0.4.21", optional = true }
 num-traits = { version = "0.2.18", optional = true }
 
@@ -139,7 +151,7 @@ regex = { version = "1.10.4", default-features = false, features = [
 regex-syntax = { version = "0.8.5", default-features = false, features = ["std", "unicode"], optional = true }
 rust_decimal = { version = "1.35.0", optional = true, default-features = false }
 secrecy = { version = "0.10.3", optional = true }
-time = { version = "0.3.36", default-features = false, features = [
+time = { version = "0.3.55", default-features = false, features = [
   "std",
   "parsing",
   "formatting",
@@ -167,9 +179,9 @@ slab = "0.4.9"
 bytes = { workspace = true, features = ["serde"] }
 uuid = { version = "1.8.0", features = ["serde", "v4"] }
 expect-test = "1.5.1"
-jiff = "0.2.18"
+jiff = "1.0"
 thiserror.workspace = true
-time = { version = "0.3.36", features = ["macros"] }
+time = { version = "0.3.55", features = ["macros"] }
 # The tests compare floats with those that it reads.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
@@ -199,11 +211,11 @@ members = [
 ]
 
 [workspace.dependencies]
-graphql-turbo = { path = ".", version = "1.0.0", default-features = false }
-graphql-turbo-codegen = { path = "codegen", version = "1.0.0" }
-graphql-turbo-derive = { path = "derive", version = "1.0.0", default-features = false }
-graphql-turbo-parser = { path = "parser", version = "1.0.0" }
-graphql-turbo-value = { path = "value", version = "1.0.0", default-features = false }
+graphql-turbo = { path = ".", version = "2.0.0", default-features = false }
+graphql-turbo-codegen = { path = "codegen", version = "2.0.0" }
+graphql-turbo-derive = { path = "derive", version = "2.0.0", default-features = false }
+graphql-turbo-parser = { path = "parser", version = "2.0.0" }
+graphql-turbo-value = { path = "value", version = "2.0.0", default-features = false }
 
 
 serde = { version = "1.0.197", default-features = false, features = ["std", "derive"] }

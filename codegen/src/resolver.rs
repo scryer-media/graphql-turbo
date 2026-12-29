@@ -24,11 +24,12 @@ use crate::{
     item::Docs,
     output_type::OutputType,
     static_desc::{self, Column},
-    table::{Arg, Method, Table},
+    table::{Arg, FieldGuard, Method, Table},
     utils::{
-        GeneratorResult, InputArg, Names, Text, allow_async, default_text, extract_input_args,
-        gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs, get_rustdoc,
-        parse_graphql_attrs, quiet, schema_type,
+        GeneratorResult, InputArg, Named, Names, Text, allow_async, converted_number, default_text,
+        extract_input_args, gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs,
+        get_rustdoc, is_context, parse_graphql_attrs, quiet, refuse_arguments, schema_type,
+        ungrouped,
     },
     wait,
 };
@@ -53,7 +54,7 @@ impl<'a> Arguments<'a> {
             entries: tabled.then(Vec::new),
             params: Vec::new(),
         };
-        let mut names = Names::of("an argument");
+        let mut names = Names::of(Named::Argument);
         for (ident, ty, arg) in args {
             if arg.key {
                 let message = "Only an argument of an `entity` resolver can be a `key`.";
@@ -88,9 +89,7 @@ impl<'a> Arguments<'a> {
                 ty,
                 name,
                 default,
-                process_with: &arg.process_with,
-                validator: &arg.validator,
-                secret: arg.secret,
+                marks: arg,
             });
         }
         Ok(all)
@@ -114,7 +113,7 @@ pub fn register_args(
                 crate_name,
                 &arg.directives,
                 TypeDirectiveLocation::ArgumentDefinition,
-            ),
+            )?,
         ))
     };
     args.iter().map(register).collect()
@@ -134,6 +133,7 @@ impl<'a> InputValue<'a> {
             name,
             default: generate_default(&arg.default, &arg.default_with, ty)?,
             default_text: default_text(&arg.default, ty),
+            number: converted_number(&arg.default, ty),
             deprecation: &arg.deprecation,
             visible: &arg.visible,
             inaccessible: arg.inaccessible,
@@ -165,10 +165,10 @@ pub struct Resolvers<'a> {
     pub self_type: Option<&'a Type>,
     pub rename_fields: Option<RenameRule>,
     pub rename_args: Option<RenameRule>,
-    /// The guard of fields that have none.
-    pub guard: Option<&'a Expr>,
     /// Whether it is a `ComplexObject`, whose fields go to a list.
     pub complex: bool,
+    /// The guard that is for all fields.
+    pub guard: Option<&'a Expr>,
     pub names: Names,
     pub table: Table,
     /// What was read, for an object that needs code to register itself.
@@ -232,7 +232,7 @@ impl Resolvers<'_> {
                     crate_name,
                     &field.directives,
                     TypeDirectiveLocation::FieldDefinition,
-                ),
+                )?,
                 to_list: self.complex,
             },
         );
@@ -263,7 +263,7 @@ impl Resolvers<'_> {
                 args: Vec::new(),
                 cfg: get_cfg_attrs(&method.attrs),
             },
-            field.guard.as_ref().or(self.guard),
+            field.guards(),
         );
         self.fields.push(Read::Flattened(Box::new(ty.value_type())));
         Ok(())
@@ -284,6 +284,8 @@ impl Resolvers<'_> {
         // One of two with the same name may be left out by its `cfg`.
         if cfg.is_empty() {
             self.names.add(&name, &method.sig.ident)?;
+        } else {
+            Named::Field.check(&name, &method.sig.ident)?;
         }
 
         // The first parameter of a batch resolver is the objects instead of
@@ -293,6 +295,7 @@ impl Resolvers<'_> {
             false => None,
         };
         let args = extract_input_args(crate_name, method)?;
+        refuse_arguments(self.guard, &method.sig.ident, &args)?;
         if let Some(objects) = objects {
             method.sig.inputs[0] = objects;
             allow_async(method);
@@ -382,15 +385,22 @@ impl Resolvers<'_> {
             args,
             cfg: cfg.to_vec(),
         };
-        let guard = field.guard.as_ref().or(self.guard);
+        let guards = field.guards();
         match field.batch {
-            true => self.table.batch(name.to_owned(), resolver, guard),
-            false => self.table.call(name.to_owned(), resolver, guard),
+            true => self.table.batch(name.to_owned(), resolver, guards),
+            false => self.table.call(name.to_owned(), resolver, guards),
         }
     }
 }
 
 impl ObjectField {
+    fn guards(&self) -> FieldGuard<'_> {
+        FieldGuard {
+            guard: self.guard.as_ref(),
+            skip_object_guard: self.skip_object_guard,
+        }
+    }
+
     fn entry<'a>(&'a self, name: &'a str) -> Field<'a> {
         Field {
             name,
@@ -416,7 +426,7 @@ pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream, to_list: boo
         false => quote!(registry.join_fields(&mut fields, more);),
     };
     code! {[crate_name, ty, add]
-        #crate_name::assertions::object::<#ty>();
+        #crate_name::__private::assertions::object::<#ty>();
         {
             let more = registry.flattened_fields::<#ty>();
             #add
@@ -451,7 +461,8 @@ fn derive(
     method.sig.output = parse_quote!(-> #crate_name::Result<#into>);
 
     let inputs = &mut method.sig.inputs;
-    let has_context = matches!(inputs.get(1), Some(FnArg::Typed(pat)) if is_context(&pat.ty));
+    let has_context = matches!(inputs.get(1), Some(FnArg::Typed(pat))
+        if matches!(ungrouped(&pat.ty), Type::Reference(ty) if is_context(ty)));
     if !has_context && !inputs.is_empty() {
         inputs.insert(1, parse_quote!(__ctx: &#crate_name::Context<'_>));
     }
@@ -473,9 +484,10 @@ fn derive(
         .receiver()
         .map_or_else(Default::default, |it| it.self_token);
     // The base method returns a plain value or a `Result`, as written.
+    let wait = base.sig.asyncness.map(|_| quote!(.await));
     let base = &base.sig.ident;
-    let value = code! {[crate_name, base, receiver; params]
-        #crate_name::__returned!(Self::#base(&#receiver, #(#params),*).await)?
+    let value = code! {[crate_name, base, receiver, wait; params]
+        #crate_name::__returned!(Self::#base(&#receiver, #(#params),*)#wait)?
     };
     let value = match &derived.with {
         Some(with) => quote!(#with(#value)),
@@ -483,18 +495,6 @@ fn derive(
     };
     method.block = parse_quote!({ ::std::result::Result::Ok(#value) });
     Ok(method)
-}
-
-/// Whether a type is a reference to a `Context`.
-fn is_context(ty: &Type) -> bool {
-    match ty {
-        Type::Group(group) => is_context(&group.elem),
-        Type::Reference(reference) => matches!(
-            &*reference.elem,
-            Type::Path(path) if path.path.segments.last().is_some_and(|it| it.ident == "Context")
-        ),
-        _ => false,
-    }
 }
 
 /// Refuses an attribute that only the other of the two macros has.

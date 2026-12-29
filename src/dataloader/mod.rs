@@ -707,9 +707,13 @@ impl Drop for Loading {
 /// The task that fetches a batch after a while. If it is dropped before that,
 /// as when the runtime refuses it, it ends the batch: nobody else would fetch
 /// it, and calls that come later would keep joining it.
+///
+/// It only ever takes its own batch. That may have been full before its time and be
+/// loaded already, and then the keys that wait now are those of a newer batch, which
+/// has a task of its own.
 struct Scheduled {
     slot: Arc<Slot>,
-    /// The answer of the batch. None once the task has run.
+    /// The answer of the batch. None once it was taken.
     answer: Option<Arc<Answer>>,
     disable_cache: bool,
 }
@@ -717,6 +721,10 @@ struct Scheduled {
 impl Scheduled {
     /// Loads after `delay`, so the keys asked for in the meantime join the
     /// batch.
+    ///
+    /// It may be dropped at any point, which ends the batch for all who wait for it with
+    /// [`LoadError::NotLoaded`]: during the delay by the drop of `self`, and after that
+    /// by the drop of [`Loading`].
     async fn run(mut self, timer: Arc<dyn Timer>, delay: Duration) {
         timer.delay(delay).await;
         let loading = self.start();
@@ -725,9 +733,15 @@ impl Scheduled {
         }
     }
 
+    /// Takes the batch, unless that has happened.
     fn start(&mut self) -> Option<Loading> {
-        self.answer = None;
-        self.slot.start(lock(&self.slot.state))
+        let answer = self.answer.take()?;
+        let state = lock(&self.slot.state);
+        let next = state.answer.as_ref();
+        if !next.is_some_and(|next| Arc::ptr_eq(next, &answer)) {
+            return None;
+        }
+        self.slot.start(state)
     }
 }
 
@@ -750,17 +764,8 @@ impl after_poll::Act for AfterPoll {
 
 impl Drop for Scheduled {
     fn drop(&mut self) {
-        let Some(answer) = self.answer.take() else {
-            return;
-        };
-        // The keys are dropped after the lock is released.
-        let state = lock(&self.slot.state);
-        match &state.answer {
-            // Dropping what loads the batch ends it.
-            Some(next) if Arc::ptr_eq(next, &answer) => drop(self.slot.start(state)),
-            // It was full before its time and is loaded already.
-            _ => {}
-        }
+        // Dropping what loads the batch ends it. The lock is released before that.
+        drop(self.start());
     }
 }
 
@@ -1416,6 +1421,7 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Submitted<K, T>
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // The keys are asked for outside of a request.
 mod tests {
     use super::*;
     use crate::runtime::{TokioSpawner, TokioTimer};

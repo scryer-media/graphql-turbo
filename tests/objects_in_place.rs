@@ -476,7 +476,7 @@ impl Output for Untrue {
 }
 
 impl OutputType for Untrue {
-    const TYPE_REF: registry::TypeRef = <Leaf as OutputType>::TYPE_REF;
+    const TYPE_REF: __private::TypeRef = <Leaf as OutputType>::TYPE_REF;
 
     fn type_name() -> std::borrow::Cow<'static, str> {
         <Leaf as OutputType>::type_name()
@@ -740,7 +740,7 @@ fn hand_written_types_are_not_trusted() {
     <Both as OutputType>::create_type_info(&mut registry);
     let sure = |ty: &str, field: &str| {
         let ty = &registry.types[ty];
-        ty.field_by_name(field).unwrap().sure
+        ty.field_by_name(field).unwrap().is_sure()
     };
     for field in [
         "leaf",
@@ -1019,7 +1019,7 @@ mod in_code {
         <Query as OutputType>::create_type_info(&mut registry);
         let sure = |ty: &str, field: &str| {
             let ty = &registry.types[ty];
-            ty.field_by_name(field).unwrap().sure
+            ty.field_by_name(field).unwrap().is_sure()
         };
         assert!(sure("Query", "all"));
         for field in [

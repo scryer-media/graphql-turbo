@@ -31,7 +31,7 @@ impl Subscription {
 
 ## 错误
 
-[源流](https://spec.graphql.org/September2025/#sec-Source-Stream)产生 `Err` 时，服务端发送一次错误响应并结束订阅。若在解析某个事件的字段时出错，只有这次响应包含错误，后续事件仍可到达。
+解析函数本身返回 `Err` 时没有流，该错误就是唯一的响应。[源流](https://spec.graphql.org/September2025/#sec-Source-Stream)产生 `Err` 时，服务端发送一次错误响应并结束订阅。若在解析某个事件的字段时出错，只有这次响应包含错误，后续事件仍可到达。
 
 对于不应结束订阅的失败，请返回以值的形式包含它的类型，例如联合：
 

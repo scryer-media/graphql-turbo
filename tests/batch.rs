@@ -444,11 +444,16 @@ async fn errors_are_where_they_belong() {
 }
 
 #[tokio::test]
-async fn a_shared_object_reports_an_error_once() {
+async fn a_shared_object_reports_an_error_at_each_place() {
     let query = "{ saves(first: 60) { place { id secret } } }";
     let (errors, data) = errors("batch", query).await;
     // Places 7, 18 and 29, each in two saves.
-    assert_eq!(errors.len(), 3);
+    let mut expected: Vec<_> = [7, 18, 29, 37, 48, 59]
+        .map(|at| format!(r#"[Field("saves"), Index({at}), Field("place"), Field("secret")]"#))
+        .into();
+    expected.sort();
+    let paths: Vec<_> = errors.into_iter().map(|(path, _)| path).collect();
+    assert_eq!(paths, expected);
     assert_eq!(data.matches(r#""secret":null"#).count(), 6);
 }
 

@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{cmp::Reverse, ops::Range, slice};
+use std::{
+    cmp::Reverse,
+    ops::{Deref, DerefMut, Range},
+    slice,
+};
 
 use crate::hash::{HashMap, HashSet};
 use crate::{
     Positioned,
+    budget::{Stepped, Steps},
+    merged_fields::{conflict, same_arguments, same_directives},
     parser::types::{ExecutableDocument, Field, Selection, SelectionSet},
     registry::{MetaField, MetaType, MetaTypeName, Registry},
     validation::{
@@ -16,7 +22,11 @@ use crate::{
 
 /// Checks that the fields with one name in a response can be one field.
 ///
-/// This is `FieldsInSetCanBeMerged` of the
+/// They also need the same custom directives in the same order, which the specification
+/// has no rule for: a field is resolved once, inside of its directives, so none of them
+/// could be left out or added.
+///
+/// The rest is `FieldsInSetCanBeMerged` of the
 /// [specification](https://spec.graphql.org/September2025/#sec-Field-Selection-Merging),
 /// for all fields with one name at a time instead of for each pair of them.
 ///
@@ -42,7 +52,7 @@ pub struct OverlappingFieldsCanBeMerged<'a> {
     /// The selection sets of the parts.
     selection_sets: Vec<&'a SelectionSet>,
     /// The fields of the parts, by name.
-    fields: Vec<FieldUse<'a>>,
+    fields: Collected<'a>,
     /// The fragments that the parts spread.
     spreads: Vec<usize>,
     /// For each fragment the last part that was found to spread it, counted from 1.
@@ -60,13 +70,48 @@ pub struct OverlappingFieldsCanBeMerged<'a> {
     errors: Vec<RuleError>,
     /// The pairs of fields in `errors`.
     reported: HashSet<(usize, usize)>,
+    /// Whether two fields have the same of something, by their addresses. This has
+    /// those that it took a while to find out for.
+    same: HashMap<(Compared, usize, usize), bool>,
     /// Room that is used again.
     stack: Vec<(slice::Iter<'a, Positioned<Selection>>, Option<&'a MetaType>)>,
     group: Vec<FieldUse<'a>>,
     ranges: Vec<Fields>,
     /// How many more steps may be taken.
-    steps: usize,
-    is_exhausted: bool,
+    steps: Steps,
+}
+
+/// The fields that were collected. Each one that is put here takes a step.
+#[derive(Default)]
+struct Collected<'a>(Vec<FieldUse<'a>>);
+
+impl<'a> Collected<'a> {
+    fn push(&mut self, field: FieldUse<'a>, _stepped: Stepped) {
+        self.0.push(field);
+    }
+
+    /// Puts those of a range here once more.
+    fn repeat(&mut self, fields: Range<usize>, _stepped: Stepped) {
+        self.0.extend_from_within(fields);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+}
+
+impl<'a> Deref for Collected<'a> {
+    type Target = [FieldUse<'a>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Collected<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 /// What the fields with one name in a response have to agree on.
@@ -74,9 +119,16 @@ pub struct OverlappingFieldsCanBeMerged<'a> {
 enum Check {
     /// The shape of what they return, `SameResponseShape`. All fields have to.
     Shape = 1,
-    /// The field and its arguments. Those that one object can have have to.
+    /// The field, its arguments and its directives. Those that one object can have have to.
     Field = 2,
     Both = 3,
+}
+
+/// What of two fields is compared.
+#[derive(Copy, Clone, Eq, PartialEq, Hash)]
+enum Compared {
+    Arguments,
+    Directives,
 }
 
 /// The selections of a field, or of equal fields, or of a fragment.
@@ -135,7 +187,7 @@ impl<'a> FieldUse<'a> {
         if self.field.node.name.node.as_str() == "__typename" {
             return Some("String!");
         }
-        self.meta(ctx).map(|field| &*field.ty)
+        self.meta(ctx).map(MetaField::ty)
     }
 
     fn meta(&self, ctx: &VisitorContext<'a>) -> Option<&'a MetaField> {
@@ -147,14 +199,22 @@ impl<'a> FieldUse<'a> {
         self.meta(ctx)?.concrete_type(ctx.registry)
     }
 
-    /// Whether the two only differ in what they select.
-    fn is_same(&self, other: &Self) -> bool {
-        let (a, b) = (&self.field.node, &other.field.node);
+    /// Whether the two only differ in their arguments, their directives and what they
+    /// select.
+    fn is_same_field(&self, other: &Self) -> bool {
         self.name == other.name
             && self.parent_addr() == other.parent_addr()
-            && a.name.node == b.name.node
-            && same_arguments(a, b)
+            && self.field.node.name.node == other.field.node.name.node
     }
+}
+
+/// Whether a field has a `@stream`. It is not one with any other then, not even with one
+/// that is the same: a list is streamed once. A field with many directives is refused
+/// before it gets here, as each has to be there once.
+#[cfg(feature = "incremental-delivery")]
+fn is_streamed(field: &Field) -> bool {
+    let mut directives = field.directives.iter();
+    directives.any(|directive| directive.node.name.node == "stream")
 }
 
 /// Compares like the name, as far as it goes.
@@ -210,10 +270,10 @@ impl<'a> Visitor<'a> for OverlappingFieldsCanBeMerged<'a> {
         if !self.may_meet {
             return;
         }
-        self.steps = ctx.max_comparisons;
+        self.steps = std::mem::take(&mut ctx.comparisons);
         self.parts.reserve(self.selection_set_count);
         self.selection_sets.reserve(self.selection_set_count);
-        self.fields.reserve(self.selection_count);
+        self.fields.0.reserve(self.selection_count);
         let fragments = ctx.usage.fragments();
         self.found = vec![0; fragments.len()];
         self.reached = vec![0; fragments.len()];
@@ -249,8 +309,8 @@ impl<'a> Visitor<'a> for OverlappingFieldsCanBeMerged<'a> {
             self.check(ctx, index);
         }
 
-        if self.is_exhausted {
-            ctx.too_many_comparisons = true;
+        ctx.comparisons = std::mem::take(&mut self.steps);
+        if ctx.comparisons.is_exhausted() {
             return;
         }
         let mut errors = std::mem::take(&mut self.errors);
@@ -286,7 +346,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         while let Some((check, start)) = self.pending.pop() {
             parts.clear();
             parts.extend(self.pending_parts.drain(start..));
-            if self.is_exhausted || self.errors.len() > ctx.max_errors {
+            if self.steps.is_exhausted() || self.errors.len() > ctx.limits.errors {
                 self.pending.clear();
                 self.pending_parts.clear();
                 return;
@@ -299,6 +359,9 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                 for part in parts.iter().copied() {
                     self.push_part(check, part);
                     let own = self.own(ctx, part);
+                    if !self.spend(1 + own.spreads.len()) {
+                        break;
+                    }
                     if !own.fields.is_empty() {
                         members.push(Member {
                             part,
@@ -338,6 +401,9 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         let mut left = vec![part];
         while let Some(part) = left.pop() {
             let own = self.own(ctx, part);
+            if !self.spend(1 + own.spreads.len()) {
+                return;
+            }
             fields.extend_from_slice(&self.fields[own.fields]);
             for at in own.spreads {
                 let part = self.spreads[at];
@@ -383,19 +449,20 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                     stack.pop();
                     continue;
                 };
-                if !self.spend(1) {
+                let Some(stepped) = self.steps.take(1) else {
                     break;
-                }
+                };
                 match &item.node {
                     Selection::Field(field) => {
                         let name = field.node.response_key().node.as_str();
-                        self.fields.push(FieldUse {
+                        let field = FieldUse {
                             name,
                             start: start_of(name),
                             field,
                             parent: on_type,
                             part: None,
-                        });
+                        };
+                        self.fields.push(field, stepped);
                     }
                     Selection::InlineFragment(fragment) => {
                         let on_type = match &fragment.node.type_condition {
@@ -432,8 +499,8 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         for at in start..self.fields.len() {
             let mut field = self.fields[at];
             let selection_set = &field.field.node.selection_set.node;
-            let last = self.fields[start..end].last();
-            if let Some(last) = last.filter(|last| last.is_same(&field)) {
+            let last = self.fields[start..end].last().copied();
+            if let Some(last) = last.filter(|last| self.is_same(last, &field)) {
                 if let Some(part) = last.part
                     && !selection_set.items.is_empty()
                 {
@@ -465,9 +532,22 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             self.reached[part] = self.searches;
             let mut found = vec![part];
             let mut next = 0;
+            // The rest of a chain of fragments, if that was collected before. It is
+            // not used where there are other ways, which may lead to the same fields.
+            let mut rest = None;
             while let Some(part) = found.get(next).copied() {
                 next += 1;
-                for at in self.own(ctx, part).spreads {
+                let spreads = self.own(ctx, part).spreads;
+                if !self.spend(1 + spreads.len()) {
+                    break;
+                }
+                if next == found.len() && spreads.len() == 1 {
+                    rest = self.parts[self.spreads[spreads.start]].all.clone();
+                    if rest.is_some() {
+                        break;
+                    }
+                }
+                for at in spreads {
                     let part = self.spreads[at];
                     if std::mem::replace(&mut self.reached[part], self.searches) != self.searches {
                         found.push(part);
@@ -477,18 +557,26 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             let start = self.fields.len();
             for part in found {
                 let fields = self.own(ctx, part).fields;
-                if !self.spend(fields.len()) {
+                let Some(stepped) = self.steps.take(fields.len()) else {
                     break;
-                }
-                self.fields.extend_from_within(fields);
+                };
+                self.fields.repeat(fields, stepped);
+            }
+            if let Some(rest) = rest
+                && let Some(stepped) = self.steps.take(rest.len())
+            {
+                self.fields.repeat(rest, stepped);
             }
             sort_equal(&mut self.fields[start..]);
             let mut end = start;
             for at in start..self.fields.len() {
                 let field = self.fields[at];
-                let last = self.fields[start..end].last();
+                let last = self.fields[start..end].last().copied();
                 if last.is_none_or(|last| {
-                    last.part.is_some() || field.part.is_some() || !last.is_same(&field)
+                    !std::ptr::eq(last.field, field.field)
+                        && (last.part.is_some()
+                            || field.part.is_some()
+                            || !self.is_same(&last, &field))
                 }) {
                     self.fields[end] = field;
                     end += 1;
@@ -521,6 +609,9 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             } else {
                 self.own(ctx, member.part).fields
             };
+            if self.steps.is_exhausted() {
+                break;
+            }
             ranges.push((Reverse(fields.len()), *member, fields.start));
         }
         self.compare(ctx, check, fields, &mut ranges);
@@ -534,7 +625,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         fields: &mut Vec<FieldUse<'a>>,
         members: &mut Vec<Fields>,
     ) {
-        if self.is_exhausted {
+        if self.steps.is_exhausted() {
             return;
         }
         // Sets that share the large ones begin with the same.
@@ -616,7 +707,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             group.dedup_by(|a, b| std::ptr::eq(a.field, b.field));
         }
         self.check_fields(ctx, check, group);
-        !self.is_exhausted && self.errors.len() <= ctx.max_errors
+        !self.steps.is_exhausted() && self.errors.len() <= ctx.limits.errors
     }
 
     fn check_fields(&mut self, ctx: &VisitorContext<'a>, check: Check, group: &[FieldUse<'a>]) {
@@ -701,11 +792,50 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
 
     /// Uses up some of the steps. Returns `false` if there are too few left.
     fn spend(&mut self, steps: usize) -> bool {
-        match self.steps.checked_sub(steps) {
-            Some(left) => self.steps = left,
-            None => self.is_exhausted = true,
+        self.steps.take(steps).is_some()
+    }
+
+    /// Whether two fields only differ in what they select.
+    fn is_same(&mut self, a: &FieldUse<'a>, b: &FieldUse<'a>) -> bool {
+        let (a_field, b_field) = (&a.field.node, &b.field.node);
+        a.is_same_field(b)
+            && self.has_same(Compared::Arguments, a_field, b_field)
+            && self.has_same(Compared::Directives, a_field, b_field)
+    }
+
+    /// Whether two fields have the same arguments, in any order, or the same custom
+    /// directives, in one order. This takes a step for each value that is compared, and
+    /// says no once there are too few left.
+    fn has_same(&mut self, what: Compared, a: &'a Field, b: &'a Field) -> bool {
+        /// What takes more steps is not compared again.
+        const LONG: usize = 16;
+
+        let is_empty = match what {
+            Compared::Arguments => a.arguments.is_empty() && b.arguments.is_empty(),
+            Compared::Directives => a.directives.is_empty() && b.directives.is_empty(),
+        };
+        if is_empty || std::ptr::eq(a, b) {
+            return true;
         }
-        !self.is_exhausted
+        #[cfg(feature = "incremental-delivery")]
+        if matches!(what, Compared::Directives) && (is_streamed(a) || is_streamed(b)) {
+            return false;
+        }
+        let addr = |field: &Field| std::ptr::from_ref(field).addr();
+        let key = (what, addr(a), addr(b));
+        if let Some(same) = self.same.get(&key) {
+            return *same;
+        }
+        let before = self.steps.left();
+        let spend = &mut |steps| self.spend(steps);
+        let same = match what {
+            Compared::Arguments => same_arguments(&a.arguments, &b.arguments, spend),
+            Compared::Directives => same_directives(a, b, spend),
+        };
+        if before - self.steps.left() > LONG {
+            self.same.insert(key, same);
+        }
+        same
     }
 
     fn check_same_field(&mut self, fields: &[FieldUse<'a>]) {
@@ -719,10 +849,29 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                         crate::echo(&field.node.name.node)
                     )
                 });
-            } else if !same_arguments(&first.node, &field.node) {
-                self.report(name, first, field, || {
-                    "they have differing arguments".to_string()
-                });
+                continue;
+            }
+            for (what, reason) in [
+                (Compared::Arguments, "they have differing arguments"),
+                (Compared::Directives, "they have differing directives"),
+            ] {
+                if self.has_same(what, &first.node, &field.node) {
+                    continue;
+                }
+                if self.steps.is_exhausted() {
+                    return;
+                }
+                #[cfg(feature = "incremental-delivery")]
+                let reason = match what {
+                    Compared::Directives
+                        if is_streamed(&first.node) || is_streamed(&field.node) =>
+                    {
+                        "one of them is streamed"
+                    }
+                    _ => reason,
+                };
+                self.report(name, first, field, || reason.to_string());
+                break;
             }
         }
     }
@@ -754,12 +903,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         if self.reported.insert((addr(first), addr(field))) {
             self.errors.push(RuleError::new(
                 vec![first.pos, field.pos],
-                format!(
-                    "Fields \"{}\" conflict because {}. Use different aliases on the fields to \
-                     fetch both if this was intentional.",
-                    crate::echo(&name),
-                    reason()
-                ),
+                conflict(name, &reason()),
             ));
         }
     }
@@ -777,22 +921,6 @@ fn same_shape(registry: &Registry, a: &str, b: &str) -> bool {
         }
         _ => false,
     }
-}
-
-fn same_arguments(a: &Field, b: &Field) -> bool {
-    let (a, b) = (&a.arguments, &b.arguments);
-    if a.len() != b.len() {
-        return false;
-    }
-    if a.iter().zip(b).all(|(a, b)| a == b) {
-        return true;
-    }
-    let b = b
-        .iter()
-        .map(|(name, value)| (&name.node, &value.node))
-        .collect::<HashMap<_, _>>();
-    a.iter()
-        .all(|(name, value)| b.get(&name.node) == Some(&&value.node))
 }
 
 #[cfg(test)]
@@ -871,18 +999,152 @@ mod tests {
         async fn value(&self, number: Option<i32>) -> i32 {
             number.unwrap_or_default()
         }
+
+        async fn sum(&self, of: Vec<i32>) -> i32 {
+            of.iter().sum()
+        }
     }
 
     /// How many steps the document takes, and how many conflicts it has.
     fn steps(query: &str) -> (usize, usize) {
+        steps_within(query, crate::validation::Limits::DEFAULT.comparisons).unwrap()
+    }
+
+    /// The same, or `None` if the document takes more than `most` steps.
+    fn steps_within(query: &str, most: usize) -> Option<(usize, usize)> {
         let schema =
             crate::Schema::new(Query, crate::EmptyMutation, crate::EmptySubscription).unwrap();
         let document = crate::parser::parse_query(query).unwrap();
         let mut ctx = VisitorContext::new(&schema.0.env.registry, &document, None, None);
+        ctx.comparisons = Steps::new(most);
         let mut rule = OverlappingFieldsCanBeMerged::default();
         crate::validation::visitor::visit(&mut rule, &mut ctx, &document);
-        assert!(!ctx.too_many_comparisons);
-        (ctx.max_comparisons - rule.steps, ctx.errors.len())
+        (!ctx.comparisons.is_exhausted()).then(|| (most - ctx.comparisons.left(), ctx.errors.len()))
+    }
+
+    /// Each operation leads to another part of one chain of fragments.
+    #[test]
+    fn the_way_through_fragments_takes_steps() {
+        const LONG: usize = 200;
+        let chain = many(LONG, |i| {
+            format!("fragment F{i} on Query {{ ...F{} }} ", i + 1)
+        });
+        let end = format!(
+            "fragment F{LONG} on Query {{ value }} fragment C on Query {{ a {{ value }} }} "
+        );
+        let operation = |i| format!("query Q{i} {{ ...F{i} ...C }} ");
+        let first_long = format!("{}{chain}{end}", many(LONG, operation));
+        assert_eq!(steps_within(&first_long, 5_000), None);
+        // What was found out for the end of the chain is used for the rest.
+        let first_short = format!("{}{chain}{end}", many(LONG, |i| operation(LONG - 1 - i)));
+        let steps = steps_within(&first_short, 5_000);
+        assert!(matches!(steps, Some((_, 0))), "{steps:?}");
+    }
+
+    /// Two equal arguments, which meet again in each of many fragments.
+    #[test]
+    fn the_values_of_arguments_take_steps() {
+        const LONG: usize = 1_000;
+        const WRAPPERS: usize = 50;
+        let list = "1 ".repeat(LONG);
+        let wrappers = many(WRAPPERS, |i| {
+            format!("fragment H{i} on Query {{ t{i}: __typename ...F ...G }} ")
+        });
+        let spreads = many(WRAPPERS, |i| format!("...H{i} "));
+        let query = |last: &str| {
+            format!(
+                "query Warm {{ {spreads} }} query Cold {{ {spreads} }} {wrappers} \
+                 fragment F on Query {{ sum(of: [{list} 1]) }} \
+                 fragment G on Query {{ sum(of: [{list} {last}]) }}"
+            )
+        };
+        assert_eq!(steps_within(&query("1"), LONG), None);
+        // The two are compared once.
+        let steps = steps_within(&query("1"), 5 * LONG);
+        assert!(matches!(steps, Some((LONG.., 0))), "{steps:?}");
+        // The last item is looked at.
+        let steps = steps_within(&query("2"), 5 * LONG);
+        assert!(matches!(steps, Some((LONG.., 1))), "{steps:?}");
+    }
+
+    #[test]
+    fn equal_arguments_merge_in_any_order() {
+        for (a, b, conflicts) in [
+            (
+                "x: 1, y: [{ p: 1, q: \"s\" }]",
+                "y: [{ q: \"s\", p: 1 }], x: 1",
+                0,
+            ),
+            (
+                "x: 1, y: [{ p: 1, q: \"s\" }]",
+                "y: [{ q: \"t\", p: 1 }], x: 1",
+                1,
+            ),
+            ("x: 1, y: [1, 2]", "x: 1, y: [2, 1]", 1),
+            ("x: $v", "x: $v", 0),
+            ("x: $v", "x: $w", 1),
+            ("x: 1", "x: 1, y: 1", 1),
+            ("x: 1", "y: 1", 1),
+        ] {
+            let query = format!("{{ value({a}) value({b}) }}");
+            assert_eq!(steps(&query).1, conflicts, "{query}");
+        }
+    }
+
+    #[test]
+    fn custom_directives_have_to_be_the_same() {
+        for (a, b, conflicts) in [
+            ("", "@x", 1),
+            ("@x", "", 1),
+            ("@x", "@x", 0),
+            ("@x", "@y", 1),
+            ("@x @y", "@x @y", 0),
+            ("@x @y", "@y @x", 1),
+            ("@x", "@x @x", 1),
+            ("@x(a: 1, b: [2])", "@x(b: [2], a: 1)", 0),
+            ("@x(a: 1)", "@x(a: 2)", 1),
+            ("@x(a: 1)", "@x", 1),
+            // These say whether each of the two is there.
+            ("@include(if: $a)", "", 0),
+            ("@include(if: $a) @x", "@x @skip(if: $b)", 0),
+            ("@include(if: $a)", "@x @skip(if: $b)", 1),
+        ] {
+            for query in [
+                format!("{{ value {a} value {b} }}"),
+                format!("{{ value {a} ...F }} fragment F on Query {{ value {b} }}"),
+                format!("{{ a {a} {{ value }} a {b} {{ value }} }}"),
+                format!("{{ a {{ a {a} {{ value }} }} a {{ a {b} {{ value }} }} }}"),
+            ] {
+                assert_eq!(steps(&query).1, conflicts, "{query}");
+            }
+        }
+        // The arguments of the field are looked at first, and one error is enough.
+        assert_eq!(steps("{ value(number: 1) value @x }").1, 1);
+        // Fields of different objects do not meet.
+        expect_passes_rule!(
+            factory,
+            "{ pet { ... on Dog { name @x } ... on Cat { name } } }",
+        );
+    }
+
+    /// Equal directives with a long argument, which meet again in many fragments.
+    #[test]
+    fn the_arguments_of_directives_take_steps() {
+        const LONG: usize = 1_000;
+        let list = "1 ".repeat(LONG);
+        let wrappers = many(50, |i| {
+            format!("fragment H{i} on Query {{ t{i}: __typename ...F ...G }} ")
+        });
+        let spreads = many(50, |i| format!("...H{i} "));
+        let query = format!(
+            "query Warm {{ {spreads} }} query Cold {{ {spreads} }} {wrappers} \
+             fragment F on Query {{ value @x(of: [{list}]) }} \
+             fragment G on Query {{ value @x(of: [{list}]) }}"
+        );
+        assert_eq!(steps_within(&query, LONG), None);
+        // The two are compared once.
+        let steps = steps_within(&query, 5 * LONG);
+        assert!(matches!(steps, Some((LONG.., 0))), "{steps:?}");
     }
 
     fn many(count: usize, text: impl Fn(usize) -> String) -> String {
@@ -1057,7 +1319,7 @@ mod tests {
 
         fn ty(&self, (parent, field): (Option<&'a MetaType>, &'a Field)) -> &'a str {
             let field = parent.unwrap().field_by_name(&field.name.node);
-            &field.unwrap().ty
+            field.unwrap().ty()
         }
 
         fn merged(&self, fields: [(Option<&'a MetaType>, &'a Field); 2]) -> Fields<'a> {
@@ -1107,7 +1369,7 @@ mod tests {
                     self.same_response_shape(*a, *b)
                         && (!is_same_parent && is_object(a.0) && is_object(b.0)
                             || a.1.name.node == b.1.name.node
-                                && same_arguments(a.1, b.1)
+                                && same_arguments(&a.1.arguments, &b.1.arguments, &mut |_| true)
                                 && self.fields_in_set_can_be_merged(&self.merged([*a, *b])))
                 })
             })

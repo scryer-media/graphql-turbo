@@ -3,7 +3,7 @@
 
 use crate::{
     Error, ErrorCode, InputValueError, InputValueResult, JsonWriter, Value,
-    resolver_utils::{Returned, View},
+    resolver_utils::{Returned, Shown, View},
 };
 
 /// A GraphQL scalar.
@@ -50,6 +50,10 @@ pub trait ScalarType: Sized + Send {
     /// moved to be read.
     #[doc(hidden)]
     const LOOKS: bool = false;
+
+    /// What a value of it is, for those that the library reads without a view.
+    #[doc(hidden)]
+    const SHOWN: Shown<Self> = Shown::BY_VIEW;
 
     /// Parse a scalar value.
     fn parse(value: Value) -> InputValueResult<Self>;
@@ -268,7 +272,7 @@ macro_rules! scalar_internal {
                 name: ::std::option::Option<&::std::primitive::str>,
             ) -> $crate::Result<$crate::Value> {
                 $crate::to_value(self)
-                    .map_err(|err| $crate::resolver_utils::no_json(name.unwrap_or($name), err))
+                    .map_err(|err| $crate::__private::no_json(name.unwrap_or($name), err))
             }
 
             fn write_json(&self, out: &mut $crate::JsonWriter) {
@@ -289,26 +293,27 @@ macro_rules! scalar_internal {
                 ::std::borrow::Cow::Borrowed($name)
             }
 
-            fn qualified_type_name() -> $crate::registry::Text {
+            fn qualified_type_name() -> $crate::__private::Text {
                 ::std::borrow::Cow::Borrowed(::std::concat!($name, "!"))
             }
 
             fn create_type_info(
-                registry: &mut $crate::registry::Registry,
-            ) -> $crate::registry::Text {
-                registry.create_input_type::<$ty, _>($crate::registry::MetaTypeId::Scalar, |_| {
-                    $crate::registry::MetaType::Scalar {
+                registry: &mut $crate::__private::Registry,
+            ) -> $crate::__private::Text {
+                registry.create_input_type::<$ty, _>($crate::__private::MetaTypeId::Scalar, |_| {
+                    $crate::__private::ScalarParts {
                         name: ::std::borrow::Cow::Borrowed($name),
                         description: $desc,
-                        check: $crate::registry::scalar_check::<$ty>(),
+                        check: $crate::__private::scalar_check::<$ty>(),
                         visible: ::std::option::Option::None,
                         inaccessible: false,
-                        tags: ::std::default::Default::default(),
+                        tags: ::std::vec::Vec::new(),
                         specified_by_url: $specified_by_url,
                         directive_invocations: ::std::vec::Vec::new(),
                         requires_scopes: ::std::vec::Vec::new(),
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<$ty>()),
+                        rust_typename: ::std::any::type_name::<$ty>(),
                     }
+                    .build()
                 })
             }
 
@@ -319,12 +324,10 @@ macro_rules! scalar_internal {
             }
 
             fn read_value(
-                value: &mut $crate::resolver_utils::Supplied<'_>,
-            ) -> ::std::result::Result<
-                Self,
-                ::std::boxed::Box<$crate::resolver_utils::InputErrorParts>,
-            > {
-                $crate::resolver_utils::read_scalar(value)
+                value: &mut $crate::__private::Supplied<'_>,
+            ) -> ::std::result::Result<Self, ::std::boxed::Box<$crate::__private::InputErrorParts>>
+            {
+                $crate::__private::read_scalar(value)
             }
 
             fn to_value(&self) -> $crate::Result<$crate::Value> {
@@ -345,43 +348,43 @@ macro_rules! scalar_internal {
 macro_rules! scalar_internal_output {
     ($ty:ty, $name:expr, $desc:expr, $specified_by_url:expr) => {
         impl $crate::OutputType for $ty {
-            const SHOWS: $crate::resolver_utils::Shows<Self> =
-                $crate::resolver_utils::Shows::coded();
+            const SHOWS: $crate::__private::Shows<Self> = $crate::__private::Shows::coded();
 
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 ::std::borrow::Cow::Borrowed($name)
             }
 
-            fn qualified_type_name() -> $crate::registry::Text {
+            fn qualified_type_name() -> $crate::__private::Text {
                 ::std::borrow::Cow::Borrowed(::std::concat!($name, "!"))
             }
 
             fn create_type_info(
-                registry: &mut $crate::registry::Registry,
-            ) -> $crate::registry::Text {
-                registry.create_output_type::<$ty, _>($crate::registry::MetaTypeId::Scalar, |_| {
-                    $crate::registry::MetaType::Scalar {
+                registry: &mut $crate::__private::Registry,
+            ) -> $crate::__private::Text {
+                registry.create_output_type::<$ty, _>($crate::__private::MetaTypeId::Scalar, |_| {
+                    $crate::__private::ScalarParts {
                         name: ::std::borrow::Cow::Borrowed($name),
                         description: $desc,
-                        check: $crate::registry::scalar_check::<$ty>(),
+                        check: $crate::__private::scalar_check::<$ty>(),
                         visible: ::std::option::Option::None,
                         inaccessible: false,
-                        tags: ::std::default::Default::default(),
+                        tags: ::std::vec::Vec::new(),
                         specified_by_url: $specified_by_url,
                         directive_invocations: ::std::vec::Vec::new(),
                         requires_scopes: ::std::vec::Vec::new(),
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<$ty>()),
+                        rust_typename: ::std::any::type_name::<$ty>(),
                     }
+                    .build()
                 })
             }
         }
 
         impl $crate::Output for $ty {
-            fn view(&self) -> $crate::resolver_utils::View<'_> {
+            fn view(&self) -> $crate::__private::View<'_> {
                 $crate::ScalarType::scalar_view(self)
             }
 
-            fn into_returned<'__a>(self) -> $crate::resolver_utils::Returned<'__a>
+            fn into_returned<'__a>(self) -> $crate::__private::Returned<'__a>
             where
                 Self: '__a,
             {

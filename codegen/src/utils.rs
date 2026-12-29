@@ -3,12 +3,12 @@
 
 use std::{borrow::Cow, collections::HashSet, fmt};
 
-use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
-    Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Pat,
-    PatIdent, PathArguments, Type, TypeGroup, TypeParamBound, TypeReference, ext::IdentExt,
-    parse_quote,
+    Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Meta,
+    Pat, PatIdent, PathArguments, Token, Type, TypeGroup, TypeParamBound, TypeReference,
+    ext::IdentExt, parse_quote,
 };
 
 use crate::{
@@ -162,8 +162,13 @@ pub fn texts(values: &[String]) -> Vec<TokenStream> {
 
 /// The description of an item: its docs.
 pub fn description(docs: &Docs) -> GeneratorResult<TokenStream> {
-    let docs = get_rustdoc(docs)?;
-    Ok(some_text(docs.as_ref().map(|docs| docs as &dyn ToTokens)))
+    let none = || quote!(::std::option::Option::None);
+    Ok(description_if_any(docs)?.unwrap_or_else(none))
+}
+
+/// The same for where nothing is written if there are no docs.
+pub fn description_if_any(docs: &Docs) -> GeneratorResult<Option<TokenStream>> {
+    Ok(get_rustdoc(docs)?.map(|docs| some_text(Some(&docs))))
 }
 
 /// Silences what Clippy has against the signatures of resolvers, which the library
@@ -184,13 +189,83 @@ pub fn allow_async(method: &mut ImplItemFn) {
         .push(parse_quote!(#[allow(clippy::unused_async)]));
 }
 
-/// The expression for the name of a type: `name`, unless the type says it.
-pub fn type_name_of(crate_name: &syn::Path, name_type: bool, name: &str) -> TokenStream {
+/// The expression for the name of the type at `at`: `name`, unless the type says it.
+pub fn type_name_of(
+    crate_name: &syn::Path,
+    named: Named,
+    name_type: bool,
+    name: &str,
+    at: &impl ToTokens,
+) -> GeneratorResult<TokenStream> {
     if name_type {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    } else {
-        quote!(::std::borrow::Cow::Borrowed(#name))
+        return Ok(quote!(<Self as #crate_name::TypeName>::type_name()));
     }
+    named.check(name, at)?;
+    Ok(quote!(::std::borrow::Cow::Borrowed(#name)))
+}
+
+/// What a name in the schema is of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    Type,
+    /// A type of the library, which those of introspection are.
+    InternalType,
+    Directive,
+    Field,
+    Argument,
+    EnumItem,
+}
+
+impl Named {
+    pub fn ty(internal: bool) -> Self {
+        if internal {
+            Self::InternalType
+        } else {
+            Self::Type
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            Self::Type | Self::InternalType => "a type",
+            Self::Directive => "a directive",
+            Self::Field => "a field",
+            Self::Argument => "an argument",
+            Self::EnumItem => "an item",
+        }
+    }
+
+    /// Refuses a name that no schema can have. The library does not look at those of
+    /// fields, arguments and items again.
+    pub fn check(self, name: &str, at: &impl ToTokens) -> GeneratorResult<()> {
+        let what = self.what();
+        let is_start = |byte: u8| byte == b'_' || byte.is_ascii_alphabetic();
+        let mut bytes = name.bytes();
+        let is_name = bytes.next().is_some_and(is_start)
+            && bytes.all(|byte| is_start(byte) || byte.is_ascii_digit());
+        let message = if !is_name {
+            format!(
+                "`{name}` cannot be the name of {what}: a name has the letters `a` to `z` and `A` to `Z`, `_`, and digits after the first of these"
+            )
+        } else if self != Self::InternalType && name.starts_with("__") {
+            format!(
+                "`{name}` cannot be the name of {what}: names with `__` in front are for introspection"
+            )
+        } else if self == Self::EnumItem && matches!(name, "true" | "false" | "null") {
+            format!("`{name}` cannot be the name of {what}: it is a value of its own")
+        } else {
+            return Ok(());
+        };
+        Err(Error::new_spanned(at, message).into())
+    }
+}
+
+/// A type without the group that it is in if it comes from another macro.
+pub fn ungrouped(mut ty: &Type) -> &Type {
+    while let Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+    ty
 }
 
 /// The name of a type that is no more than one, such as `i32`.
@@ -350,16 +425,12 @@ fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> 
                     Ok(Literal::f64_unsuffixed(number as f64).into_token_stream())
                 }
                 // What the type is made from tells. It is `i32` if there is a choice.
-                _ => Ok(quote_spanned!(at(value.span())=> {
-                    ::std::convert::TryInto::try_into(#literal).unwrap_or_default()
-                })),
+                _ => Ok(converted(value.span(), &literal)),
             }
         }
         Lit::Float(value) => {
             let number = value.base10_parse::<f64>()?;
-            Ok(quote_spanned!(at(value.span())=> {
-                ::std::convert::TryInto::try_into(#number).unwrap_or_default()
-            }))
+            Ok(converted(value.span(), &number))
         }
         Lit::Bool(value) => {
             let answer = value.value;
@@ -369,6 +440,41 @@ fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> 
             lit,
             "The default value type only be string, integer, float and boolean, other types should use default_with",
         ).into()),
+    }
+}
+
+/// A number as a type that only the compiler knows. The schema has none for which this
+/// fails: see [`converted_number`].
+fn converted(span: Span, number: &impl ToTokens) -> TokenStream {
+    quote_spanned!(at(span)=> {
+        ::std::convert::TryInto::try_into(#number).unwrap_or_default()
+    })
+}
+
+/// The number of a default that [`generate_default`] converts, for the schema to do the
+/// same and to refuse one that the type cannot have.
+pub fn converted_number(default: &Option<args::DefaultValue>, ty: &Type) -> Option<TokenStream> {
+    let Some(args::DefaultValue::Value(lit)) = default else {
+        return None;
+    };
+    let known = simple_name(ty);
+    match lit {
+        Lit::Int(value) => match known.as_deref() {
+            Some(
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+                | "f32" | "f64",
+            ) => None,
+            _ => {
+                let mut literal = Literal::i128_unsuffixed(value.base10_parse().ok()?);
+                literal.set_span(value.span());
+                Some(literal.into_token_stream())
+            }
+        },
+        Lit::Float(value) if known.as_deref() != Some("f64") => {
+            let number = value.base10_parse::<f64>().ok()?;
+            Some(quote_spanned!(at(value.span())=> #number))
+        }
+        _ => None,
     }
 }
 
@@ -459,25 +565,25 @@ pub fn default_text(default: &Option<args::DefaultValue>, ty: &Type) -> Option<S
 /// The names that the parts of a type have. The last of two with the same name
 /// would take the place of the first, without a word.
 pub struct Names {
-    what: &'static str,
+    of: Named,
     seen: HashSet<String>,
 }
 
 impl Names {
-    /// `what` is what a part of the type is called.
-    pub fn of(what: &'static str) -> Self {
+    pub fn of(of: Named) -> Self {
         Self {
-            what,
+            of,
             seen: HashSet::new(),
         }
     }
 
     /// Adds the name of what is at `at`.
     pub fn add(&mut self, name: &str, at: &impl ToTokens) -> GeneratorResult<()> {
+        self.of.check(name, at)?;
         if self.seen.insert(name.to_string()) {
             return Ok(());
         }
-        let what = self.what;
+        let what = self.of.what();
         Err(Error::new_spanned(
             at,
             format!(
@@ -501,53 +607,76 @@ pub fn get_cfg_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
         .collect()
 }
 
+fn is_graphql(attr: &Attribute) -> bool {
+    attr.path().is_ident("graphql")
+}
+
+/// Reads all `#[graphql(...)]` of an item as one.
 pub fn parse_graphql_attrs<T: FromMeta + Default>(
     attrs: &[Attribute],
 ) -> GeneratorResult<Option<T>> {
+    let mut attrs = attrs.iter().filter(|attr| is_graphql(attr));
+    let Some(first) = attrs.next() else {
+        return Ok(None);
+    };
+    let mut meta = first.meta.clone();
     for attr in attrs {
-        if attr.path().is_ident("graphql") {
-            return Ok(Some(T::from_meta(&attr.meta)?));
+        let more = &attr.meta.require_list()?.tokens;
+        if let Meta::List(list) = &mut meta
+            && !more.is_empty()
+        {
+            let items = &list.tokens;
+            let is_ended = items.is_empty()
+                || matches!(
+                    items.clone().into_iter().last(),
+                    Some(TokenTree::Punct(end)) if end.as_char() == ','
+                );
+            let comma = (!is_ended).then(<Token![,]>::default);
+            list.tokens = quote!(#items #comma #more);
         }
     }
-    Ok(None)
+    Ok(Some(T::from_meta(&meta)?))
 }
 
 pub fn remove_graphql_attrs(attrs: &mut Vec<Attribute>) {
-    if let Some((idx, _)) = attrs
-        .iter()
-        .enumerate()
-        .find(|(_, a)| a.path().is_ident("graphql"))
-    {
-        attrs.remove(idx);
-    }
+    attrs.retain(|attr| !is_graphql(attr));
 }
 
 pub fn get_type_path_and_name(ty: &Type) -> GeneratorResult<(&Type, String)> {
-    match ty {
-        Type::Path(path) => Ok((
-            ty,
-            path.path
-                .segments
-                .last()
-                .map(|s| s.ident.to_string())
-                .unwrap(),
-        )),
-        Type::Group(TypeGroup { elem, .. }) => get_type_path_and_name(elem),
-        Type::TraitObject(trait_object) => Ok((
-            ty,
-            trait_object
-                .bounds
-                .iter()
-                .find_map(|bound| match bound {
-                    TypeParamBound::Trait(t) => {
-                        Some(t.path.segments.last().map(|s| s.ident.to_string()).unwrap())
-                    }
-                    _ => None,
-                })
-                .unwrap(),
-        )),
-        _ => Err(Error::new_spanned(ty, "Invalid type").into()),
+    let path = match ty {
+        Type::Path(path) => Some(&path.path),
+        Type::Group(TypeGroup { elem, .. }) => return get_type_path_and_name(elem),
+        Type::TraitObject(object) => object.bounds.iter().find_map(|bound| match bound {
+            TypeParamBound::Trait(bound) => Some(&bound.path),
+            _ => None,
+        }),
+        _ => None,
+    };
+    match path.and_then(|path| path.segments.last()) {
+        Some(last) => Ok((ty, last.ident.to_string())),
+        None => Err(Error::new_spanned(ty, "Invalid type").into()),
     }
+}
+
+/// The type without the parameters it is written with, as `Name` for `Name<T>`.
+pub fn without_parameters(ty: &Type) -> Type {
+    let mut ty = ty.clone();
+    let path = match &mut ty {
+        Type::Path(path) => Some(&mut path.path),
+        Type::TraitObject(object) => object
+            .bounds
+            .iter_mut()
+            .rev()
+            .find_map(|bound| match bound {
+                TypeParamBound::Trait(bound) => Some(&mut bound.path),
+                _ => None,
+            }),
+        _ => None,
+    };
+    if let Some(last) = path.and_then(|path| path.segments.last_mut()) {
+        last.arguments = PathArguments::None;
+    }
+    ty
 }
 
 pub fn visible_fn(visible: &Option<Visible>) -> TokenStream {
@@ -574,6 +703,57 @@ pub fn mentions(tokens: TokenStream, name: &Ident) -> bool {
         TokenTree::Ident(ident) => ident == *name,
         TokenTree::Group(group) => mentions(group.stream(), name),
         _ => false,
+    })
+}
+
+/// Refuses the guard of a whole type if it uses an argument of a field: it is asked before
+/// these are read. What may well be something else by the same name is left to the compiler,
+/// as is all of a guard that has names of its own.
+pub fn refuse_arguments(
+    guard: Option<&Expr>,
+    method: &Ident,
+    args: &[InputArg],
+) -> Result<(), Error> {
+    // A name alone is a function.
+    let Some(guard) = guard.filter(|guard| !matches!(guard, Expr::Path(_))) else {
+        return Ok(());
+    };
+    let tokens = guard.to_token_stream();
+    for (ident, ..) in args {
+        if let Some(used) = used_as_value(tokens.clone(), &ident.ident) {
+            let message = format!(
+                "The guard of a whole type cannot use the argument `{used}`, as it is asked \
+                 before the arguments are read. Put this guard on the field `{method}`: \
+                 `#[graphql(guard = \"...\")]`."
+            );
+            return Err(Error::new_spanned(used, message));
+        }
+    }
+    Ok(())
+}
+
+/// Where tokens use a variable. A name is none after a `.` or a `::`, or before a `:`, a `!`
+/// or what a function is given, and there is no telling next to a closure or a `let`.
+fn used_as_value(tokens: TokenStream, name: &Ident) -> Option<Ident> {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let is = |token: Option<&TokenTree>, all: &[char]| matches!(token, Some(TokenTree::Punct(it)) if all.contains(&it.as_char()));
+    let binds = tokens.iter().any(|token| {
+        is(Some(token), &['|']) || matches!(token, TokenTree::Ident(ident) if ident == "let")
+    });
+    if binds {
+        return None;
+    }
+    tokens.iter().enumerate().find_map(|(at, token)| match token {
+        TokenTree::Ident(ident) if ident == name => {
+            let before = |count| at.checked_sub(count).and_then(|at| tokens.get(at));
+            let after = tokens.get(at + 1);
+            let is_called = matches!(after, Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+            let in_path = is(before(1), &[':']) && is(before(2), &[':']);
+            let is_other = is(before(1), &['.']) || in_path || is(after, &[':', '!']) || is_called;
+            (!is_other).then(|| ident.clone())
+        }
+        TokenTree::Group(group) => used_as_value(group.stream(), name),
+        _ => None,
     })
 }
 
@@ -625,25 +805,22 @@ pub fn gen_complexity(
 pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> TokenStream {
     match deprecation {
         Deprecation::NoDeprecated => {
-            quote! { #crate_name::registry::Deprecation::NoDeprecated }
+            quote! { #crate_name::__private::Deprecation::NoDeprecated }
         }
         Deprecation::Deprecated {
             reason: Some(reason),
         } => {
-            code! {[crate_name, reason] #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#reason)) } }
+            code! {[crate_name, reason] #crate_name::__private::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#reason)) } }
         }
         Deprecation::Deprecated { reason: None } => {
-            code! {[crate_name] #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::None } }
+            code! {[crate_name] #crate_name::__private::Deprecation::Deprecated { reason: ::std::option::Option::None } }
         }
     }
 }
 
-fn is_context(reference: &TypeReference) -> bool {
-    let mut ty = &*reference.elem;
-    while let Type::Group(group) = ty {
-        ty = &group.elem;
-    }
-    match ty {
+/// Whether a reference is one to a `Context`.
+pub fn is_context(reference: &TypeReference) -> bool {
+    match ungrouped(&reference.elem) {
         Type::Path(path) => path
             .path
             .segments
@@ -684,10 +861,7 @@ pub fn extract_input_args(
                 .into());
             }
 
-            let ty = match &*pat.ty {
-                Type::Group(group) => &*group.elem,
-                ty => ty,
-            };
+            let ty = ungrouped(&pat.ty);
             Text::check(ty)?;
             match (&*pat.pat, ty) {
                 (_, Type::Reference(reference)) if is_context(reference) => {
@@ -724,7 +898,7 @@ pub fn extract_input_args(
     }
 
     if create_ctx {
-        let arg = syn::parse2::<FnArg>(quote! { _: &#crate_name::Context<'_> }).unwrap();
+        let arg: FnArg = parse_quote!(_: &#crate_name::Context<'_>);
         method.sig.inputs.insert(1, arg);
     }
 
@@ -764,21 +938,24 @@ pub fn gen_directive_calls(
     crate_name: &syn::Path,
     directive_calls: &[Expr],
     location: TypeDirectiveLocation,
-) -> Vec<TokenStream> {
+) -> GeneratorResult<Vec<TokenStream>> {
     directive_calls
         .iter()
         .map(|directive| {
-            let directive_path = extract_directive_call_path(directive).expect(
-                "Directive invocation expression format must be [<directive_path>::]<directive_name>::apply(<args>)",
-            );
+            let directive_path = extract_directive_call_path(directive).ok_or_else(|| {
+                Error::new_spanned(
+                    directive,
+                    "A directive is applied as `[path::]directive_name::apply(arguments)`.",
+                )
+            })?;
             let identifier = location.location_trait_identifier();
-            code!([directive_path, crate_name, identifier, directive] {
-                <#directive_path as #crate_name::registry::location_traits::#identifier>::check();
+            Ok(code!([directive_path, crate_name, identifier, directive] {
+                <#directive_path as #crate_name::__private::location_traits::#identifier>::check();
                 <#directive_path as #crate_name::TypeDirective>::register(&#directive_path, registry);
                 registry.directive_call(#directive)
-            })
+            }))
         })
-        .collect::<Vec<_>>()
+        .collect()
 }
 
 pub fn extract_directive_call_path(directive: &Expr) -> Option<syn::Path> {

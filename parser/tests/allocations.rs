@@ -11,7 +11,9 @@ use std::{
     cell::Cell,
 };
 
-use graphql_turbo_parser::{parse_query, parse_schema};
+use graphql_turbo_parser::{
+    ItemBudget, MAX_NESTED_SELECTIONS, parse_query, parse_query_within, parse_schema,
+};
 
 struct Counting;
 
@@ -19,6 +21,7 @@ thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     static BYTES: Cell<usize> = const { Cell::new(0) };
     static LIVE: Cell<usize> = const { Cell::new(0) };
+    static PEAK: Cell<usize> = const { Cell::new(0) };
 }
 
 // SAFETY: every call goes on to the allocator of the system as it is.
@@ -27,12 +30,21 @@ unsafe impl GlobalAlloc for Counting {
         ALLOCATIONS.set(ALLOCATIONS.get() + 1);
         BYTES.set(BYTES.get() + layout.size());
         LIVE.set(LIVE.get().wrapping_add(layout.size()));
+        PEAK.set(PEAK.get().max(LIVE.get()));
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
         LIVE.set(LIVE.get().wrapping_sub(layout.size()));
         unsafe { System.dealloc(memory, layout) }
+    }
+
+    unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+        BYTES.set(BYTES.get() + size);
+        LIVE.set(LIVE.get().wrapping_sub(layout.size()).wrapping_add(size));
+        PEAK.set(PEAK.get().max(LIVE.get()));
+        unsafe { System.realloc(memory, layout, size) }
     }
 }
 
@@ -84,4 +96,67 @@ fn a_schema_allocates_once_for_each_list_text_and_new_name() {
     );
     assert!(allocations <= 22 * PARTS + 100, "{allocations}");
     assert!(kept <= 2_800 * PARTS, "{kept}");
+}
+
+/// Nothing is allocated for what comes after the last item that there may be. The text
+/// is a hundred times as long.
+#[test]
+fn a_document_with_too_many_items_takes_no_memory_for_them() {
+    let list =
+        |open: &str, item: &str, close: &str| format!("{open}{}{close}", item.repeat(100_000));
+    for query in [
+        list("{", "a ", "}"),
+        list("{", "...{a} ", "}"),
+        list("{a(", "b:1 ", ")}"),
+        list("{a(b:[", "1 ", "])}"),
+        list("{a(b:{", "c:1 ", "})}"),
+        list("{a ", "@b ", "}"),
+        list("query(", "$v:A ", "){a}"),
+        list("query($v:A=[", "1 ", "]){a}"),
+        list("query($v:A ", "@b ", "){a}"),
+    ] {
+        let mut budget = ItemBudget::new(1000);
+        let (_, bytes, _) =
+            count(|| parse_query_within(&query, &mut budget, MAX_NESTED_SELECTIONS).unwrap_err());
+        // The list grows to 1,024 items of at most 256 bytes, in steps.
+        assert!(bytes <= 2 * 1024 * 256, "{}: {bytes}", &query[..12]);
+    }
+}
+
+/// The list of the selections has room for few more than there are while it is read, and
+/// is not there twice when it is complete.
+#[test]
+fn a_long_list_takes_little_more_than_its_items_at_any_time() {
+    let many = |count: usize, item: &dyn Fn(usize) -> String| {
+        format!("{{ {}}}", (0..count).map(item).collect::<String>())
+    };
+    let alias = |at: usize| format!("a{at}: value ");
+    let same = |_: usize| "value ".to_owned();
+    // Those that follow are shorter, or longer, than what was read before.
+    let shorter = |at: usize| match at < 3_000 {
+        true => format!("a{at}: value(of: 1234567890) "),
+        false => "value ".to_owned(),
+    };
+    let longer = |at: usize| match at < 30_000 {
+        true => "value ".to_owned(),
+        false => format!("a{at}: value(of: $a) "),
+    };
+    for (count, item, most) in [
+        (5_000, &alias as &dyn Fn(usize) -> String, 250),
+        (70_000, &alias, 250),
+        (70_000, &same, 250),
+        // Twice as many at the most, and the arguments.
+        (40_000, &shorter, 500),
+        (40_000, &longer, 500),
+    ] {
+        let query = many(count, item);
+        let live = LIVE.get();
+        PEAK.set(live);
+        let mut items = ItemBudget::new(250_000);
+        let document = parse_query_within(&query, &mut items, MAX_NESTED_SELECTIONS).unwrap();
+        let (peak, kept) = (PEAK.get() - live, LIVE.get() - live);
+        println!("{count}: {} at most, {} kept", peak / count, kept / count);
+        assert!(peak <= most * count, "{count}: {}", peak / count);
+        drop(document);
+    }
 }

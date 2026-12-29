@@ -6,56 +6,30 @@ use std::fmt::{self, Display, Formatter};
 #[cfg(feature = "resolvers")]
 use http::StatusCode;
 
-use crate::Value;
 #[cfg(feature = "resolvers")]
 use crate::http::ResponseFormat;
+use crate::{Value, limit_table::limit_table};
 
-macro_rules! error_codes {
-    ($($(#[$doc:meta])* $variant:ident = $wire:literal,)*) => {
-        /// What went wrong, for a client to decide on.
-        ///
-        /// Every error that this library makes has one of these. It is sent as the
-        /// `code` in the `extensions` of the error. The names stay the same, unlike the
-        /// messages, which are only for people to read.
-        ///
-        /// The error of a resolver has the code that the resolver gives it, or none.
-        ///
-        /// # Examples
-        ///
-        /// ```rust
-        /// use graphql_turbo::*;
-        ///
-        /// struct Query;
-        ///
-        /// #[Object]
-        /// impl Query {
-        ///     async fn page(&self, number: i32) -> Result<i32> {
-        ///         if number < 1 {
-        ///             return Err(Error::coded(ErrorCode::BadUserInput, "There is no such page."));
-        ///         }
-        ///         Ok(number)
-        ///     }
-        /// }
-        ///
-        /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-        /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-        /// let response = schema.execute("{ page(number: 0) }").await;
-        /// assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
-        /// let response = schema.execute("{ pages }").await;
-        /// assert_eq!(response.errors[0].code, Some(ErrorCode::ValidationFailed));
-        /// # });
-        /// ```
+/// A closed list of names that clients get, each with the variant that stands for it.
+macro_rules! wire_names {
+    (
+        $(#[$list_doc:meta])*
+        $list:ident;
+        $($(#[$doc:meta])* $variant:ident = $wire:literal,)*
+    ) => {
+        $(#[$list_doc])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[non_exhaustive]
-        pub enum ErrorCode {
+        pub enum $list {
             $($(#[$doc])* $variant,)*
         }
 
-        impl ErrorCode {
+        #[allow(dead_code, reason = "a list of this crate alone may not need all of it")]
+        impl $list {
             /// All of them.
             pub const ALL: &[Self] = &[$(Self::$variant),*];
 
-            /// The code as it is sent.
+            /// The name as it is sent.
             #[must_use]
             pub const fn as_str(self) -> &'static str {
                 match self {
@@ -63,11 +37,11 @@ macro_rules! error_codes {
                 }
             }
 
-            /// The code that is sent as `code`, or `None` if this library has no
-            /// such code.
+            /// The one that is sent as `name`, or `None` if this library has no such
+            /// name.
             #[must_use]
-            pub fn from_wire(code: &str) -> Option<Self> {
-                match code {
+            pub fn from_wire(name: &str) -> Option<Self> {
+                match name {
                     $($wire => Some(Self::$variant),)*
                     _ => None,
                 }
@@ -76,7 +50,44 @@ macro_rules! error_codes {
     };
 }
 
-error_codes! {
+#[cfg(feature = "resolvers")]
+pub(crate) use wire_names;
+
+wire_names! {
+    /// What went wrong, for a client to decide on.
+    ///
+    /// Every error that this library makes has one of these. It is sent as the
+    /// `code` in the `extensions` of the error. The names stay the same, unlike the
+    /// messages, which are only for people to read.
+    ///
+    /// The error of a resolver has the code that the resolver gives it, or none.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use graphql_turbo::*;
+    ///
+    /// struct Query;
+    ///
+    /// #[Object]
+    /// impl Query {
+    ///     async fn page(&self, number: i32) -> Result<i32> {
+    ///         if number < 1 {
+    ///             return Err(Error::coded(ErrorCode::BadUserInput, "There is no such page."));
+    ///         }
+    ///         Ok(number)
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let response = schema.execute("{ page(number: 0) }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+    /// let response = schema.execute("{ pages }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::ValidationFailed));
+    /// # });
+    /// ```
+    ErrorCode;
     /// The query is not a GraphQL document.
     ParseFailed = "GRAPHQL_PARSE_FAILED",
     /// The query does not fit the schema.
@@ -88,6 +99,12 @@ error_codes! {
     /// The selections of fields with one name are merged in more combinations than
     /// `limit_field_comparisons` allows. The extensions have the `limit`.
     TooManyFieldComparisons = "TOO_MANY_FIELD_COMPARISONS",
+    /// More objects calculate the complexity of fields that are selected on interfaces than
+    /// `limit_field_comparisons` allows. The extensions have the `limit`.
+    TooManyComplexityCalculations = "TOO_MANY_COMPLEXITY_CALCULATIONS",
+    /// The operations of a document go through the fragments that they share too often. What
+    /// is allowed grows with the document.
+    TooManyFragmentVisits = "TOO_MANY_FRAGMENT_VISITS",
     /// An argument or a variable has a value that its type or a validator of your
     /// own does not allow. The validators of the library have codes of their own.
     BadUserInput = "BAD_USER_INPUT",
@@ -122,8 +139,13 @@ error_codes! {
     OperationResolutionFailure = "OPERATION_RESOLUTION_FAILURE",
     /// The schema or the transport has no operations of this type.
     OperationNotSupported = "OPERATION_NOT_SUPPORTED",
-    /// What came over HTTP is not a GraphQL request.
+    /// What came over HTTP can be read, but is not a GraphQL request.
     BadRequest = "BAD_REQUEST",
+    /// The body of a request, or the variables or the extensions in its URL, are not
+    /// JSON. The extensions have the `line` and the `column`, if they are known.
+    InvalidJson = "INVALID_JSON",
+    /// The body of a request did not arrive as a whole.
+    BodyNotReceived = "BODY_NOT_RECEIVED",
     /// The server is at fault, not the request.
     InternalServerError = "INTERNAL_SERVER_ERROR",
     /// The fields are nested deeper than `limit_depth` allows. The extensions
@@ -132,12 +154,19 @@ error_codes! {
     /// The query costs more than `limit_complexity` allows. The extensions have
     /// the `limit` and the `actual` complexity.
     QueryTooComplex = "QUERY_TOO_COMPLEX",
-    /// The selection sets are nested deeper than `limit_recursive_depth`
-    /// allows. The extensions have the `limit`.
+    /// The fields are nested deeper than `limit_recursive_depth` allows, and then the
+    /// extensions have the `limit`. Or a value or a type in the document is nested deeper
+    /// than the parser reads, which no setting changes.
     RecursionLimitExceeded = "RECURSION_LIMIT_EXCEEDED",
+    /// The selection sets of fields and of fragments are nested deeper than
+    /// `limit_nested_selections` allows. The extensions have the `limit`.
+    TooManyNestedSelections = "TOO_MANY_NESTED_SELECTIONS",
     /// An operation has more selections, with its fragments written out, than
     /// `limit_selections` allows. The extensions have the `limit`.
     TooManySelections = "TOO_MANY_SELECTIONS",
+    /// A document has more items than `limit_document_items` allows. The extensions have the
+    /// `limit`.
+    TooManyDocumentItems = "TOO_MANY_DOCUMENT_ITEMS",
     /// The lists of an introspection query are nested deeper than
     /// `limit_introspection_depth` allows. The extensions have the `limit`.
     IntrospectionTooDeep = "INTROSPECTION_TOO_DEEP",
@@ -147,14 +176,26 @@ error_codes! {
     /// A response is longer than `limit_response_bytes` allows. The extensions have
     /// the `limit`.
     ResponseTooLarge = "RESPONSE_TOO_LARGE",
-    /// The arguments of a request take more values than `limit_input_values`
-    /// allows, or its JSON has more than `max_json_values` does. The extensions have
-    /// the `limit`.
+    /// Resolvers look at more selections, with a [`Lookahead`](crate::Lookahead) or a
+    /// [`SelectionField`](crate::SelectionField), than there is room for in what
+    /// `limit_response_bytes` allows. The extensions have the `limit`.
+    TooManyLookaheadSelections = "TOO_MANY_LOOKAHEAD_SELECTIONS",
+    /// The arguments of a request take more values at once than `limit_input_values`
+    /// allows. The extensions have the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
+    /// The JSON of a request has more values than `max_json_values` allows. The
+    /// extensions have the `limit`.
+    TooManyJsonValues = "TOO_MANY_JSON_VALUES",
     /// A client opens more operations over one connection than `max_operations` of
-    /// a WebSocket allows, or larger ones than `max_operations_size` does. The
-    /// extensions have the `limit`, and for the size the `unit`, `BYTES`.
+    /// a WebSocket allows. The extensions have the `limit`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
+    /// The requests of the operations over one connection hold more bytes than
+    /// `max_operations_size` of a WebSocket allows. The extensions have the `limit`.
+    OperationsTooLarge = "OPERATIONS_TOO_LARGE",
+    /// A client opens an operation over a WebSocket of a server that stops, or one whose
+    /// responses it takes in parts. A subscription that it takes in parts ends with this
+    /// too. It can open one on another connection.
+    ServerShuttingDown = "SERVER_SHUTTING_DOWN",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.
     AliasLimitExceeded = "ALIAS_LIMIT_EXCEEDED",
@@ -228,6 +269,104 @@ error_codes! {
     SchemaOnly = "SCHEMA_ONLY",
 }
 
+/// What the limits of a schema have to do with the errors about them.
+macro_rules! limit_kinds {
+    (
+        refused $({
+            $(#[$doc:meta])*
+            $kind:ident = $wire:literal => $code:ident $(, $more:ident)*;
+            $($number_and_setter:tt)*
+        })*
+        of_a_value $($rest:tt)*
+    ) => {
+        wire_names! {
+            /// What a schema limits, and a request can use up or go beyond.
+            ///
+            /// Each has a setter of the [`SchemaBuilder`](crate::SchemaBuilder). The limits of a
+            /// single value, such as `limit_decoded_bytes`, are not among them, and neither are those
+            /// of a transport. [`ErrorCode::limit_kind`] says which of them an error is about.
+            ///
+            /// ```
+            /// use graphql_turbo::{ErrorCode, LimitKind};
+            ///
+            /// assert_eq!(ErrorCode::QueryTooDeep.limit_kind(), Some(LimitKind::Depth));
+            /// assert_eq!(ErrorCode::BadUserInput.limit_kind(), None);
+            /// ```
+            LimitKind;
+            $($(#[$doc])* $kind = $wire,)*
+        }
+
+        impl LimitKind {
+            /// The code of a request that is past the limit. Two of them have a second code
+            /// for a part of what they count, which is not told apart here.
+            pub(crate) const fn error_code(self) -> ErrorCode {
+                match self {
+                    $(Self::$kind => ErrorCode::$code,)*
+                }
+            }
+        }
+
+        impl ErrorCode {
+            /// The limit of the schema that this error is about, or `None` for any other
+            /// error, also for one about a limit of a transport or of a validator.
+            #[must_use]
+            pub const fn limit_kind(self) -> Option<LimitKind> {
+                match self {
+                    $(Self::$code $(| Self::$more)* => Some(LimitKind::$kind),)*
+                    Self::ParseFailed
+                    | Self::ValidationFailed
+                    | Self::TooManyFragmentVisits
+                    | Self::BadUserInput
+                    | Self::ValueTooLarge
+                    | Self::ValueTooSmall
+                    | Self::ValueNotMultiple
+                    | Self::ValueTooLong
+                    | Self::ValueTooShort
+                    | Self::TooManyItems
+                    | Self::TooFewItems
+                    | Self::ValuePatternMismatch
+                    | Self::OperationResolutionFailure
+                    | Self::OperationNotSupported
+                    | Self::BadRequest
+                    | Self::InvalidJson
+                    | Self::BodyNotReceived
+                    | Self::TooManyJsonValues
+                    | Self::InternalServerError
+                    | Self::ServerShuttingDown
+                    | Self::TooManyOperations
+                    | Self::OperationsTooLarge
+                    | Self::BatchTooLarge
+                    | Self::BatchNotSupported
+                    | Self::IntrospectionDisabled
+                    | Self::MethodNotAllowed
+                    | Self::UnsupportedMediaType
+                    | Self::UnsupportedContentEncoding
+                    | Self::InvalidBodyEncoding
+                    | Self::NotAcceptable
+                    | Self::PreflightRequired
+                    | Self::PayloadTooLarge
+                    | Self::UploadMalformed
+                    | Self::UploadMissingFile
+                    | Self::UploadUnmappedFile
+                    | Self::UploadDuplicatePart
+                    | Self::UploadLimitExceeded
+                    | Self::UploadEncodingNotSupported
+                    | Self::UploadStorageFailed
+                    | Self::DataNotLoaded
+                    | Self::PersistedQueryNotFound
+                    | Self::PersistedQueryNotSupported
+                    | Self::PersistedQueryHashMismatch
+                    | Self::PersistedQueryNotInList
+                    | Self::PersistedQueryInvalid
+                    | Self::SchemaOnly => None,
+                }
+            }
+        }
+    };
+}
+
+limit_table!(limit_kinds);
+
 /// The status of the HTTP response to a GraphQL request that was read, but is
 /// refused before it is executed. `code` is that of the first error. An extension
 /// may refuse a request without one.
@@ -238,8 +377,16 @@ error_codes! {
 pub(crate) const fn status_for(code: Option<ErrorCode>, negotiated: ResponseFormat) -> StatusCode {
     match (negotiated, code) {
         (ResponseFormat::LegacyJson, _) => StatusCode::OK,
-        (_, Some(code)) => code.refusal_status(),
-        (_, None) => StatusCode::BAD_REQUEST,
+        (_, code) => status_of(code),
+    }
+}
+
+/// The status of what is refused with `code`, or without one.
+#[cfg(feature = "resolvers")]
+pub(crate) const fn status_of(code: Option<ErrorCode>) -> StatusCode {
+    match code {
+        Some(code) => code.refusal_status(),
+        None => StatusCode::BAD_REQUEST,
     }
 }
 
@@ -257,16 +404,25 @@ impl ErrorCode {
         )
     }
 
-    const fn refusal_status(self) -> StatusCode {
+    /// The status of a request that is refused with this code, by the transport or by
+    /// GraphQL. No other place has one.
+    ///
+    /// What is too large as it was sent has 413. What GraphQL makes of it, or the text
+    /// of the document, has 422 if it is past a limit.
+    pub(crate) const fn refusal_status(self) -> StatusCode {
         match self {
             Self::PersistedQueryNotFound | Self::PersistedQueryNotSupported => StatusCode::OK,
             Self::ParseFailed
+            | Self::InvalidJson
+            | Self::BodyNotReceived
             | Self::InvalidBodyEncoding
             | Self::PersistedQueryHashMismatch
             | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
             Self::ValidationFailed
             | Self::TooManyValidationErrors
             | Self::TooManyFieldComparisons
+            | Self::TooManyComplexityCalculations
+            | Self::TooManyFragmentVisits
             | Self::BadUserInput
             | Self::ValueTooLarge
             | Self::ValueTooSmall
@@ -282,12 +438,16 @@ impl ErrorCode {
             | Self::QueryTooDeep
             | Self::QueryTooComplex
             | Self::RecursionLimitExceeded
+            | Self::TooManyNestedSelections
             | Self::TooManySelections
+            | Self::TooManyDocumentItems
             | Self::IntrospectionTooDeep
             | Self::TooManyExecutionErrors
             | Self::ResponseTooLarge
+            | Self::TooManyLookaheadSelections
             | Self::TooManyInputValues
             | Self::TooManyOperations
+            | Self::OperationsTooLarge
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded
             | Self::TooManyNestedDirectives
@@ -299,18 +459,20 @@ impl ErrorCode {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
             Self::SchemaOnly => StatusCode::NOT_IMPLEMENTED,
+            Self::ServerShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::UnsupportedMediaType | Self::UnsupportedContentEncoding => {
                 StatusCode::UNSUPPORTED_MEDIA_TYPE
             }
             Self::NotAcceptable => StatusCode::NOT_ACCEPTABLE,
-            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::PayloadTooLarge | Self::TooManyJsonValues | Self::UploadLimitExceeded => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
             Self::PreflightRequired
             | Self::UploadMalformed
             | Self::UploadMissingFile
             | Self::UploadUnmappedFile
             | Self::UploadDuplicatePart
-            | Self::UploadLimitExceeded
             | Self::UploadEncodingNotSupported => StatusCode::BAD_REQUEST,
         }
     }
@@ -346,6 +508,10 @@ mod tests {
                 "{wire}"
             );
             assert_eq!(ErrorCode::from_wire(wire), Some(*code));
+        }
+        for kind in LimitKind::ALL {
+            assert_eq!(LimitKind::from_wire(kind.as_str()), Some(*kind));
+            assert_eq!(kind.error_code().limit_kind(), Some(*kind));
         }
         for unknown in ["", "NO_SUCH_CODE", "bad_request"] {
             assert_eq!(ErrorCode::from_wire(unknown), None);

@@ -4,12 +4,8 @@
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use crate::{
-    Date, DateError, InputValueError, InputValueResult, JsonWriter, LocalTime, LocalTimeError,
-    Scalar, ScalarType, Value,
-    types::{
-        ShortText,
-        native::{checked_short, native_scalar, parse_as, returned_short},
-    },
+    Date, DateError, LocalTime, LocalTimeError,
+    types::{self, LocalDateTimeError, native::converted_scalar},
 };
 
 impl TryFrom<NaiveDate> for Date {
@@ -60,107 +56,30 @@ impl TryFrom<LocalTime> for NaiveTime {
     }
 }
 
-native_scalar!(NaiveDate as Date);
+converted_scalar!(NaiveDate as Date);
+converted_scalar!(NaiveTime as LocalTime);
+converted_scalar!(NaiveDateTime as LocalDateTime);
 
-impl ScalarType for NaiveDate {
-    const LOOKS: bool = true;
+impl TryFrom<NaiveDateTime> for types::LocalDateTime {
+    type Error = LocalDateTimeError;
 
-    fn parse(value: Value) -> InputValueResult<Self> {
-        Self::parse_ref(&value)
+    fn try_from(value: NaiveDateTime) -> Result<Self, Self::Error> {
+        Self::of(value.date(), value.time())
     }
-
-    fn parse_ref(value: &Value) -> InputValueResult<Self> {
-        parse_as::<Date, _>(value)
-    }
-
-    fn write_json(&self, out: &mut JsonWriter) {
-        let mut text = ShortText::new();
-        text.date(*self);
-        match text.as_str() {
-            Some(text) => out.raw(text),
-            None => out.null(),
-        }
-    }
-
-    checked_short!(
-        NaiveDate(NaiveDate),
-        DateError,
-        |value| Date::try_from(value).map(|_| value),
-        |value| value.format("%Y-%m-%d").to_string()
-    );
 }
 
-native_scalar!(NaiveTime as LocalTime);
+impl TryFrom<types::LocalDateTime> for NaiveDateTime {
+    type Error = LocalDateTimeError;
 
-impl ScalarType for NaiveTime {
-    const LOOKS: bool = true;
-
-    fn parse(value: Value) -> InputValueResult<Self> {
-        Self::parse_ref(&value)
+    fn try_from(value: types::LocalDateTime) -> Result<Self, Self::Error> {
+        Ok(Self::new(value.date.try_into()?, value.time.try_into()?))
     }
-
-    fn parse_ref(value: &Value) -> InputValueResult<Self> {
-        parse_as::<LocalTime, _>(value)
-    }
-
-    fn write_json(&self, out: &mut JsonWriter) {
-        let mut text = ShortText::new();
-        text.time(*self);
-        match text.as_str() {
-            Some(text) => out.raw(text),
-            None => out.null(),
-        }
-    }
-
-    checked_short!(
-        NaiveTime(NaiveTime),
-        LocalTimeError,
-        |value| LocalTime::try_from(value).map(|_| value),
-        |value| value.format("%H:%M:%S%.f").to_string()
-    );
-}
-
-#[Scalar(internal)]
-/// ISO 8601 combined date and time without timezone.
-///
-/// # Examples
-///
-/// * `2015-07-01T08:59:60.123`,
-impl ScalarType for NaiveDateTime {
-    const LOOKS: bool = true;
-
-    fn parse(value: Value) -> InputValueResult<Self> {
-        Self::parse_ref(&value)
-    }
-
-    fn parse_ref(value: &Value) -> InputValueResult<Self> {
-        match value {
-            Value::String(s) => Ok(NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")?),
-            _ => Err(InputValueError::expected_type(value.clone())),
-        }
-    }
-
-    fn to_value(&self) -> Value {
-        Value::String(self.format("%Y-%m-%dT%H:%M:%S%.f").to_string())
-    }
-
-    fn write_json(&self, out: &mut JsonWriter) {
-        let mut text = ShortText::new();
-        text.date(self.date());
-        text.push(b'T');
-        text.time(self.time());
-        match text.as_str() {
-            Some(text) => out.raw(text),
-            None => out.display(self.format("%Y-%m-%dT%H:%M:%S%.f")),
-        }
-    }
-
-    returned_short!(NaiveDateTime, |value| value);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{JsonWriter, ScalarType, Value};
 
     fn write(value: &impl ScalarType) -> Value {
         let mut out = JsonWriter::default();
@@ -181,9 +100,6 @@ mod tests {
     fn dates_and_times_are_written_as_they_are_read() {
         for text in ["0000-01-01", "2024-02-29", "9999-12-31"] {
             check::<NaiveDate>(text);
-            check::<NaiveDateTime>(&format!("{text}T12:34:56.789"));
-        }
-        for text in ["+10000-01-01", "-0044-03-15"] {
             check::<NaiveDateTime>(&format!("{text}T12:34:56.789"));
         }
         for text in [
@@ -209,10 +125,14 @@ mod tests {
             (NaiveDate::from_ymd_opt(10000, 1, 1), "+10000-01-01"),
             (NaiveDate::from_ymd_opt(-44, 3, 15), "-0044-03-15"),
         ] {
-            check(&date.unwrap(), text);
+            let date = date.unwrap();
+            check(&date, text);
+            check(&date.and_time(NaiveTime::MIN), &format!("{text}T00:00:00"));
         }
         let leap = NaiveTime::from_hms_nano_opt(23, 59, 59, 1_500_000_000).unwrap();
         check(&leap, "23:59:60.500");
+        let leap_second = NaiveDate::MIN.with_year(2016).unwrap().and_time(leap);
+        check(&leap_second, "2016-01-01T23:59:60.500");
         assert_eq!(LocalTime::try_from(leap), Err(LocalTimeError::LeapSecond));
     }
 }

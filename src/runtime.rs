@@ -3,7 +3,7 @@
 
 //! Runtime abstraction traits
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 #[cfg(feature = "tokio")]
 mod tokio {
@@ -22,8 +22,11 @@ mod tokio {
     ///
     /// We use this abstraction across the crate for spawning tasks onto the
     /// runtime
+    ///
+    /// The default one has no runtime of its own. It takes the one that it is called in.
+    #[derive(Default)]
     pub struct TokioSpawner {
-        handle: Handle,
+        handle: Option<Handle>,
     }
 
     impl TokioSpawner {
@@ -38,13 +41,19 @@ mod tokio {
 
         /// Construct a spawner with a handle of a specific runtime
         pub fn with_handle(handle: Handle) -> Self {
-            Self { handle }
+            Self {
+                handle: Some(handle),
+            }
         }
     }
 
     impl Spawn for TokioSpawner {
         fn spawn_obj(&self, future: FutureObj<'static, ()>) -> Result<(), SpawnError> {
-            self.handle.spawn(future);
+            let handle = match &self.handle {
+                Some(handle) => handle,
+                None => &Handle::try_current().map_err(|_| SpawnError::shutdown())?,
+            };
+            handle.spawn(future);
             Ok(())
         }
     }
@@ -78,4 +87,41 @@ pub trait Timer: Send + Sync + 'static {
     fn delay(&self, duration: Duration) -> BoxFuture<'static, ()>;
 }
 
-const _: Option<&dyn Timer> = None;
+/// What the tasks and the times of a web server run on: a [`Spawn`] and a [`Timer`]. An
+/// integration has one, and gives it to each request and to each WebSocket.
+///
+/// A copy shares both.
+#[derive(Clone)]
+pub struct Runtime {
+    pub(crate) spawner: Arc<dyn Spawn + Send + Sync>,
+    pub(crate) timer: Arc<dyn Timer>,
+}
+
+impl Runtime {
+    /// Has this spawner and this timer.
+    pub fn new(spawner: impl Spawn + Send + Sync + 'static, timer: impl Timer) -> Self {
+        Self {
+            spawner: Arc::new(spawner),
+            timer: Arc::new(timer),
+        }
+    }
+
+    /// The one of Tokio. It spawns on the runtime that it is used in.
+    #[cfg(feature = "tokio")]
+    #[must_use]
+    pub fn tokio() -> Self {
+        static TOKIO: std::sync::LazyLock<Runtime> = std::sync::LazyLock::new(|| {
+            Runtime::new(TokioSpawner::default(), TokioTimer::default())
+        });
+        TOKIO.clone()
+    }
+
+    /// Runs this in a task of its own.
+    ///
+    /// # Errors
+    ///
+    /// If the runtime takes no more tasks, or is not there.
+    pub fn spawn(&self, task: BoxFuture<'static, ()>) -> Result<(), SpawnError> {
+        self.spawner.spawn_obj(task.into())
+    }
+}

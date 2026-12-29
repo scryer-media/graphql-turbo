@@ -2,8 +2,6 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use crate::hash::HashSet;
-#[cfg(feature = "resolvers")]
-use crate::registry::is_visible;
 use crate::{Context, Enum, Object, model::__InputValue, registry};
 
 /// A Directive can be adjacent to many parts of the GraphQL language, a
@@ -73,50 +71,30 @@ pub enum __DirectiveLocation {
     DIRECTIVE_DEFINITION,
 }
 
-// Traits for compile time checking if location at which directive is called is
-// supported by directives definition Would be nice to auto generate traits from
-// variants of __DirectiveLocation
+/// A type directive has the trait of each location that it may be at. The macros call
+/// `check` of the one where it is used, so that it is an error anywhere else.
 #[doc(hidden)]
 #[allow(non_camel_case_types)]
 pub mod location_traits {
-    pub trait Directive_At_FIELD_DEFINITION {
-        fn check() {}
+    macro_rules! location_traits {
+        ($($name:ident)*) => {
+            $(pub trait $name {
+                fn check() {}
+            })*
+        };
     }
 
-    pub trait Directive_At_OBJECT {
-        fn check() {}
-    }
-
-    pub trait Directive_At_INPUT_FIELD_DEFINITION {
-        fn check() {}
-    }
-
-    pub trait Directive_At_ARGUMENT_DEFINITION {
-        fn check() {}
-    }
-
-    pub trait Directive_At_INPUT_OBJECT {
-        fn check() {}
-    }
-
-    pub trait Directive_At_UNION {
-        fn check() {}
-    }
-
-    pub trait Directive_At_INTERFACE {
-        fn check() {}
-    }
-
-    pub trait Directive_At_ENUM {
-        fn check() {}
-    }
-
-    pub trait Directive_At_ENUM_VALUE {
-        fn check() {}
-    }
-
-    pub trait Directive_At_SCALAR {
-        fn check() {}
+    location_traits! {
+        Directive_At_FIELD_DEFINITION
+        Directive_At_OBJECT
+        Directive_At_INPUT_FIELD_DEFINITION
+        Directive_At_ARGUMENT_DEFINITION
+        Directive_At_INPUT_OBJECT
+        Directive_At_UNION
+        Directive_At_INTERFACE
+        Directive_At_ENUM
+        Directive_At_ENUM_VALUE
+        Directive_At_SCALAR
     }
 }
 
@@ -160,17 +138,14 @@ impl<'a> __Directive<'a> {
         ctx: &Context<'_>,
         #[graphql(default = false)] include_deprecated: bool,
     ) -> Vec<__InputValue<'a>> {
-        self.directive
-            .args
-            .values()
-            .filter(|input_value| include_deprecated || !input_value.deprecation.is_deprecated())
-            .filter(|input_value| is_visible(ctx, &input_value.visible))
-            .map(|input_value| __InputValue {
-                registry: self.registry,
-                visible_types: self.visible_types,
-                input_value,
-            })
-            .collect()
+        let args = &self.directive.args;
+        __InputValue::visible(
+            self.registry,
+            self.visible_types,
+            args,
+            ctx,
+            include_deprecated,
+        )
     }
 
     #[inline]

@@ -61,8 +61,7 @@ pub(crate) struct LastIntrospection {
 }
 
 /// The `__schema` of a query, once it was asked for.
-#[doc(hidden)]
-pub struct KnownSchema {
+pub(crate) struct KnownSchema {
     query: Box<str>,
     value: OnceLock<Value>,
 }
@@ -201,38 +200,23 @@ fn is_constant(field: &Field, document: &ExecutableDocument) -> bool {
 
 /// Whether anything in a schema is only there for some requests.
 fn has_visibility_rules(registry: &Registry) -> bool {
-    let of_argument = |argument: &MetaInputValue| argument.visible.is_some();
+    let of_argument = |argument: &MetaInputValue| argument.visible().is_some();
     let of_type = |ty: &MetaType| {
-        let (visible, fields) = match ty {
-            MetaType::Object {
-                visible, fields, ..
+        ty.visible().is_some()
+            || match ty {
+                MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
+                    fields.values().any(|field| {
+                        field.visible().is_some() || field.args().values().any(of_argument)
+                    })
+                }
+                MetaType::InputObject { input_fields, .. } => {
+                    input_fields.values().any(of_argument)
+                }
+                MetaType::Enum { enum_values, .. } => {
+                    enum_values.values().any(|value| value.visible().is_some())
+                }
+                MetaType::Scalar { .. } | MetaType::Union { .. } => false,
             }
-            | MetaType::Interface {
-                visible, fields, ..
-            } => (visible, Some(fields)),
-            MetaType::InputObject {
-                visible,
-                input_fields,
-                ..
-            } => {
-                return visible.is_some() || input_fields.values().any(of_argument);
-            }
-            MetaType::Enum {
-                visible,
-                enum_values,
-                ..
-            } => {
-                return visible.is_some()
-                    || enum_values.values().any(|value| value.visible.is_some());
-            }
-            MetaType::Scalar { visible, .. } | MetaType::Union { visible, .. } => (visible, None),
-        };
-        visible.is_some()
-            || fields.is_some_and(|fields| {
-                fields
-                    .values()
-                    .any(|field| field.visible.is_some() || field.args.values().any(of_argument))
-            })
     };
     registry.types.values().any(of_type)
         || registry.directives.values().any(|directive| {

@@ -195,6 +195,7 @@ attributes! {
         inaccessible: bool,
         override_from: Option<String>,
         guard: Option<Expr>,
+        skip_object_guard: bool,
         visible: Option<Visible>,
         process_with: Option<Expr>,
         // for InputObject
@@ -384,6 +385,7 @@ attributes! {
         inaccessible: bool,
         override_from: Option<String>,
         guard: Option<Expr>,
+        skip_object_guard: bool,
         visible: Option<Visible>,
         complexity: Option<Expr>,
         flatten: bool,
@@ -809,6 +811,7 @@ attributes! {
         name: Option<String>,
         deprecation: Deprecation,
         guard: Option<Expr>,
+        skip_object_guard: bool,
         visible: Option<Visible>,
         complexity: Option<Expr>,
     }
@@ -886,6 +889,14 @@ macro_rules! choice {
 
         impl $name {
             const NAMES: &[&[&str]] = &[&[$($key),*]];
+
+            /// The name that it is read from.
+            #[allow(dead_code)]
+            fn key(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $key,)*
+                }
+            }
         }
 
         impl FromMeta for $name {
@@ -1101,18 +1112,7 @@ choice! {
 impl fmt::Display for TypeDirectiveLocation {
     /// The name of the location in a schema.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            TypeDirectiveLocation::ArgumentDefinition => "ARGUMENT_DEFINITION",
-            TypeDirectiveLocation::Enum => "ENUM",
-            TypeDirectiveLocation::EnumValue => "ENUM_VALUE",
-            TypeDirectiveLocation::FieldDefinition => "FIELD_DEFINITION",
-            TypeDirectiveLocation::InputFieldDefinition => "INPUT_FIELD_DEFINITION",
-            TypeDirectiveLocation::Object => "OBJECT",
-            TypeDirectiveLocation::InputObject => "INPUT_OBJECT",
-            TypeDirectiveLocation::Interface => "INTERFACE",
-            TypeDirectiveLocation::Scalar => "SCALAR",
-            TypeDirectiveLocation::Union => "UNION",
-        })
+        f.write_str(&RenameRule::ScreamingSnake.rename(self.key()))
     }
 }
 

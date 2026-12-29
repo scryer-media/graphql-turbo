@@ -11,8 +11,8 @@ title: 快速开始
 ```toml
 [dependencies]
 axum = "0.8"
-graphql-turbo = { version = "1.0.0", features = ["graphiql"] }
-graphql-turbo-axum = "1.0.0"
+graphql-turbo = { version = "2.0.0", features = ["graphiql"] }
+graphql-turbo-axum = "2.0.0"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
 
@@ -73,7 +73,7 @@ assert_eq!(response.to_json(), br#"{"data":{"add":3}}"#);
 # extern crate graphql_turbo_axum;
 # extern crate axum;
 # extern crate tokio;
-use axum::{Router, response::Html, routing::get};
+use axum::{Router, response::Html, routing::get, serve::ListenerExt};
 use graphql_turbo::{http::GraphiQLSource, *};
 use graphql_turbo_axum::GraphQL;
 
@@ -95,7 +95,9 @@ async fn graphiql() -> Html<String> {
 async fn main() -> std::io::Result<()> {
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?.tap_io(|connection| {
+        let _ = connection.set_nodelay(true);
+    });
     axum::serve(listener, app).await
 }
 ```

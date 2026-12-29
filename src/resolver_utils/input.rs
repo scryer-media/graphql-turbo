@@ -10,11 +10,9 @@
 use std::borrow::Cow;
 
 use super::Supplied;
-use crate::{
-    InputType, InputValueError, Name, PathSegment, Value, error::InputErrorParts, hash::IndexMap,
-};
+use crate::{InputType, InputValueError, Name, Value, error::InputErrorParts, hash::IndexMap};
 #[cfg(not(feature = "resolvers"))]
-pub use tuples::{InputFieldValues, table_value};
+pub use tuples::table_value;
 
 /// An input object that is being read. It keeps the first error, after which
 /// no more fields are read.
@@ -54,7 +52,7 @@ fn input_fields<'a, 'v>(
 impl InputFields<'_, '_> {
     /// Whether this is the only field of the object.
     pub fn only(&self, name: &str) -> bool {
-        self.value.is_only(name)
+        self.value.only() == Some(name)
     }
 
     /// Leaves what a validator says of a field.
@@ -65,7 +63,8 @@ impl InputFields<'_, '_> {
     fn take_error(&mut self) -> Box<InputErrorParts> {
         match self.error.take() {
             Some(error) => error,
-            None => self.value.unexpected((self.type_name)()),
+            // Only one that is to have one field ends without an error.
+            None => self.value.not_one_field(&(self.type_name)()),
         }
     }
 
@@ -89,9 +88,9 @@ pub fn input_field<T: InputType>(fields: &mut InputFields<'_, '_>, name: &str) -
     }
     match T::read_value(&mut fields.value.field(name)) {
         Ok(value) => Some(value),
-        Err(mut error) => {
-            error.push_step(PathSegment::Field(name.to_owned()));
-            fields.set_error(error, T::type_name);
+        Err(error) => {
+            let object = (fields.type_name)();
+            fields.error = Some(error.in_object(Some(name), T::type_name(), object));
             None
         }
     }

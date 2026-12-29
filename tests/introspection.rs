@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-#![cfg(all(feature = "resolvers", feature = "chrono"))]
+#![cfg(all(feature = "resolvers", feature = "jiff"))]
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::diverging_sub_expression)]
 
-use chrono::{NaiveDate, NaiveDateTime};
 use futures_util::stream::{self, Stream};
 use graphql_turbo::*;
 
@@ -1488,8 +1487,8 @@ pub async fn test_introspection_default() {
     pub struct DefaultInput {
         #[graphql(default)]
         pub str: String,
-        #[graphql(default_with = "NaiveDate::from_ymd(2016, 7, 8).and_hms(9, 10, 11)")]
-        pub date: NaiveDateTime,
+        #[graphql(default_with = "jiff::civil::date(2016, 7, 8).at(9, 10, 11, 0)")]
+        pub date: jiff::civil::DateTime,
         // a required json with no default
         pub json: Json<Value>,
         // basic default (JSON null)
@@ -1554,7 +1553,7 @@ pub async fn test_introspection_default() {
                   "kind": "NON_NULL",
                   "ofType": {
                       "kind": "SCALAR",
-                      "name": "NaiveDateTime"
+                      "name": "LocalDateTime"
                   },
                 },
               },
@@ -1749,8 +1748,59 @@ pub async fn test_introspection_directives() {
       ]
     }});
     let res = schema.execute(query).await.into_result().unwrap().data;
+    #[cfg(feature = "incremental-delivery")]
+    let res_json = with_parts(res_json);
 
     assert_eq!(res, res_json);
+}
+
+/// The directives with `@defer` and `@stream`, which come in the order of their names.
+#[cfg(feature = "incremental-delivery")]
+fn with_parts(directives: Value) -> Value {
+    let argument = |name: &str, kind: &str, of: Value, default: Value| {
+        let named = if kind == "SCALAR" {
+            of.clone()
+        } else {
+            Value::Null
+        };
+        let of_type = if kind == "SCALAR" {
+            Value::Null
+        } else {
+            value!({ "kind": "SCALAR", "name": of })
+        };
+        value!({
+            "name": name,
+            "type": { "kind": kind, "name": named, "ofType": of_type },
+            "defaultValue": default,
+        })
+    };
+    let both = [
+        argument("if", "NON_NULL", value!("Boolean"), value!("true")),
+        argument("label", "SCALAR", value!("String"), Value::Null),
+    ];
+    let count = argument("initialCount", "NON_NULL", value!("Int"), value!("0"));
+    let defer = value!({
+        "name": "defer",
+        "locations": ["FRAGMENT_SPREAD", "INLINE_FRAGMENT"],
+        "args": (Value::List(both.to_vec())),
+    });
+    let stream = value!({
+        "name": "stream",
+        "locations": ["FIELD"],
+        "args": (Value::List([&both[..], &[count]].concat())),
+    });
+    let Value::Object(mut data) = directives else {
+        panic!("{directives}");
+    };
+    let Some(Value::Object(schema)) = data.get_mut("__schema") else {
+        panic!("no schema");
+    };
+    let Some(Value::List(all)) = schema.get_mut("directives") else {
+        panic!("no directives");
+    };
+    all.insert(0, defer);
+    all.push(stream);
+    Value::Object(data)
 }
 
 /// The scalars that every schema has are those that the schema uses.
@@ -1780,8 +1830,14 @@ async fn test_introspection_builtin_scalars() {
         .map(|ty| ty["name"].as_str().unwrap())
         .filter(|name| !name.starts_with("__"))
         .collect();
-    // The directives and introspection itself use two of them.
-    assert_eq!(names, ["Boolean", "Float", "Query", "String"]);
+    // The directives and introspection itself use two of them, and `@stream` a third.
+    let streams = cfg!(feature = "incremental-delivery");
+    let mut expected = vec!["Boolean", "Float", "Query", "String"];
+    if streams {
+        expected.insert(2, "Int");
+    }
+    assert_eq!(names, expected);
     assert_eq!(data["float"]["name"], "Float");
-    assert!(data["int"].is_null());
+    let int = data["int"].get("name").and_then(|name| name.as_str());
+    assert_eq!(int, streams.then_some("Int"));
 }

@@ -2,11 +2,11 @@
 title: 从 async-graphql 迁移
 ---
 
-本章适用于使用 axum 或 actix-web 的应用，从 async-graphql 7.x 或 8.0.0 候选版本迁移到 graphql-turbo 1.0.0。graphql-turbo 的版本号从 1.0.0 重新开始，不延续 async-graphql 的版本号。大多数解析函数的签名可以保留。迁移时既要检查 Rust 构建，也要验证客户端看到的行为。
+本章适用于使用 axum 或 actix-web 的应用，从 async-graphql 7.x 或 8.0.0 候选版本迁移到 graphql-turbo 2.0.0。graphql-turbo 的版本号从 1.0.0 重新开始，不延续 async-graphql 的版本号。大多数解析函数的签名可以保留。迁移时既要检查 Rust 构建，也要验证客户端看到的行为。
 
 1. 更新[依赖](#开始之前)，选择 [Cargo 特性](#cargo-特性)。
 2. 根据编译器提示查阅[编译错误表](#编译错误)，通过链接查看模式构建、标量、错误、校验器和解析函数的变化。
-3. 即使构建成功，也要测试[不会报错的变化](#不会报错的变化)。重点检查整数范围、文档校验和 HTTP 状态码处理。
+3. 即使构建成功，也要测试[不会报错的变化](#不会报错的变化)。重点检查整数范围、文档校验、[限制](#查询的限制)和 HTTP 状态码处理。
 4. 检查[集成](#集成)、[解析器](#解析器)和[已移除的内容](#已移除的内容)，最后核对[检查清单](#检查清单)。
 
 ## 开始之前
@@ -23,14 +23,14 @@ title: 从 async-graphql 迁移
 | `async-graphql-value` | `graphql-turbo-value` |
 | `async-graphql-derive` | `graphql-turbo-derive` |
 
-需要 Rust 1.97 或更高版本。
+需要 Rust 1.97 或更高版本。`graphql-turbo-axum` 需要 `axum` 0.8 系列的 0.8.9 或更高版本，特性 `jiff` 对应 `jiff` 1，特性 `time` 需要 `time` 0.3.55 或更高版本。
 
 不必修改导入语句。Cargo 可以让新的包沿用旧的名字，宏也能找到它：
 
 ```toml
 [dependencies]
-async-graphql = { package = "graphql-turbo", version = "1.0.0", features = ["dynamic-schema", "graphiql", "tempfile"] }
-async-graphql-axum = { package = "graphql-turbo-axum", version = "1.0.0", features = ["ws"] }
+async-graphql = { package = "graphql-turbo", version = "2.0.0", features = ["dynamic-schema", "graphiql", "tempfile"] }
+async-graphql-axum = { package = "graphql-turbo-axum", version = "2.0.0", features = ["ws"] }
 axum = "0.8"
 ```
 
@@ -67,13 +67,15 @@ axum = "0.8"
 | `sonic-rs` | 用 sonic-rs 读写 JSON，即使同时启用了 `serde_json` |
 | `hash-rapidhash` | 库内部的哈希表使用 rapidhash 代替 foldhash |
 | `hash-siphash` | 使用标准库的哈希算法，即使同时启用了 `hash-rapidhash` |
+| `incremental-delivery` | 用于查询和变更的 `@defer` 和 `@stream`，以[分部分的响应](http_requests.md#分部分的响应)发送 |
+| `grow-stack` | [嵌套更深](limits.md#更深的请求)的请求，超出不启用它时限制所允许的层数 |
 
 启用 `resolvers` 时，`serde_json` 和 `sonic-rs` 必须启用其中一个，所以写 `default-features = false` 时两者都要写明：
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "1.0.0", default-features = false, features = ["resolvers", "sonic-rs", "tempfile"] }
-graphql-turbo-axum = { version = "1.0.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "2.0.0", default-features = false, features = ["resolvers", "sonic-rs", "tempfile"] }
+graphql-turbo-axum = { version = "2.0.0", default-features = false, features = ["sonic-rs", "ws"] }
 ```
 
 `graphql-turbo-extras` 和两个集成也有这两个 JSON 特性。
@@ -90,8 +92,8 @@ async-graphql-axum = "7"
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "1.0.0", features = ["dynamic-schema", "graphiql", "tempfile", "big-numbers", "persisted-queries"] }
-graphql-turbo-axum = { version = "1.0.0", features = ["ws"] }
+graphql-turbo = { version = "2.0.0", features = ["dynamic-schema", "graphiql", "tempfile", "big-numbers", "persisted-queries"] }
+graphql-turbo-axum = { version = "2.0.0", features = ["ws"] }
 ```
 
 ### 其他 crate 的特性
@@ -103,7 +105,7 @@ graphql-turbo-axum = { version = "1.0.0", features = ["ws"] }
 | `default-features = false` 的 `graphql-turbo-value` 的 `Value::Binary` | `graphql-turbo-value` 的 `bytes`。没有它时，`Binary` 中的值是该 crate 自己的类型，而不是 `bytes::Bytes`。`graphql_turbo_value::Bytes` 是两者共同的名称 |
 | 对解析后文档的类型使用 `serde` | `graphql-turbo-parser` 的 `serde`。`Pos` 始终支持 |
 | `bytes::Bytes` 的 `serde` 支持 | `bytes` 的 `serde` |
-| 通过 `async_graphql::futures_util` 使用 `Sink`，或宏 `join!` 和 `select!` | `futures-util` 的 `sink`，或 `async-await-macro` |
+| `futures-util` 的 `Sink` 和 `SinkExt`，或宏 `join!` 和 `select!`，包括通过 `async_graphql::futures_util` 使用的 | `futures-util` 的 `sink`，或 `async-await-macro` |
 | `#[tracing::instrument]` | `tracing` 的 `attributes`，它是 `tracing` 的默认特性之一 |
 | `date!`、`datetime!` 等 `time` 的宏 | `time` 的 `macros` |
 | `Uuid::new_v4` | `uuid` 的 `v4` |
@@ -111,7 +113,7 @@ graphql-turbo-axum = { version = "1.0.0", features = ["ws"] }
 
 ```toml
 [dependencies]
-graphql-turbo-parser = { version = "1.0.0", features = ["serde"] }
+graphql-turbo-parser = { version = "2.0.0", features = ["serde"] }
 bytes = { version = "1", features = ["serde"] }
 futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 ```
@@ -149,14 +151,22 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | ``missing field `code` in initializer`` | [带错误码的错误](#带错误码的错误) |
 | ``attempted to take value of method `extensions` on type `ServerError` ``，或 `locations`、`path`、`source`，`Error` 也一样 | [带错误码的错误](#带错误码的错误) |
 | `.layer(..)` 处的 ``type annotations needed`` | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
-| `GraphQL`、`GraphQLSubscription` 或 `GraphQLWebSocket` 处的 ``struct takes 0 generic arguments but 1 generic argument was supplied`` | [请求的选项](#请求的选项) |
+| `GraphQL` 或 `GraphQLSubscription` 处的 ``struct takes 0 generic arguments but 1 generic argument was supplied`` | [请求的选项](#请求的选项) |
+| ``unresolved imports `graphql_turbo_axum::GraphQLProtocol`, `graphql_turbo_axum::GraphQLWebSocket` ``，或 `http::WebSocket` 和 `http::ClientMessage` | [提供 WebSocket 的唯一方式](#提供-websocket-的唯一方式) |
+| ``The guard of a whole type cannot use the argument `..` `` | [守卫](#守卫) |
 | ``no method named `with_data` found for struct `GraphQLSubscription` `` | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
+| `` `a-b` cannot be the name of .. `` | [模式会被检查](#模式会被检查) |
+| `http::parse_query_string` 处的 ``this function takes 2 arguments but 1 argument was supplied`` | [无法读取的请求](#无法读取的请求) |
+| `MultipartOptions` 的字段是私有的 | [请求的选项](#请求的选项) |
+| `registry::MetaField` 或 `MetaType` 的字段是私有的、是方法或不存在 | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
 | 解析函数中的 ``implementation of `FnOnce` is not general enough`` | [由借用数据的 future 组成的流](query_and_mutation.md#由借用数据的-future-组成的流)。async-graphql 有同样的限制 |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [文档缓存](#文档缓存) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [映射](#映射) |
 | ``expected `Value`, found a different `Value` ``、``expected `Number`, found a different `Number` `` | [JSON 类型](#json-类型) |
 
-同名的两个字段、参数或枚举项现在是错误，对不是对象的内容使用 `flatten` 也是。以前这两者都能编译，但会从模式中漏掉一部分。
+同名的两个字段、参数或枚举项现在是错误，带有 `#[Directive]` 或 `#[TypeDirective]` 的函数的两个同名参数也一样；对不是对象的内容使用 `flatten` 也是错误。以前这两者都能编译，但会从模式中漏掉一部分。
+
+大于 4 GB 的 `SimpleObject` 结构体无法编译。请把使它这么大的内容放进 `Box` 或 `Vec`。
 
 如果没有任何宏能同时看到这两个字段，`finish` 会返回 `SchemaError::Duplicate`，指出类型和字段，例如 `Film.title`。这适用于 `SimpleObject` 与其 `ComplexObject` 中的字段、`flatten` 加入的字段、`MergedObject` 或 `MergedSubscription` 各成员的字段，以及加到 `Connection` 或 `Edge` 上的字段。如果要使用 `ComplexObject` 中的那个，请在结构体的字段上加 `#[graphql(skip)]`。
 
@@ -237,13 +247,18 @@ match &err {
 以下是 `finish` 的错误：
 
 - 模式中有两个同名的 Rust 类型（`DuplicateType`），例如两个模块各有一个 `User`，或泛型类型没有为每种用法命名。以前会 panic，在动态模式中则以最后一个为准。
+- 与另一个指令同名的指令，例如库自带的 `@deprecated`（`Duplicate`）。以前它会替换另一个指令。请改用其他名称。
+- 查询字段 `__schema` 或 `__type`，或与内省类型同名的类型，例如 `__Type`（`ReservedName`）。以前它们会被内省替换。请改用其他名称。
 - 你自己的标量与模式中的另一个标量同名，例如在库的 `Long`、`DateTime`、`Duration`、`UUID`、`Bytes` 或 `JSON` 之外又有一个。以前两者都使用先出现的那个。请使用库的标量，或用 `#[Scalar(name = "..")]` 给你的标量换一个名称，客户端会看到这个名称。如果你的标量在客户端看来与库的完全一样，可以把允许重复的名称传给 `Schema::build_with_ignore_name_conflicts`，描述和检查由模式中先出现的类型提供。
-- 默认值不属于其类型，或超出 `Int` 的范围。`Json<Value>` 上的 `#[graphql(default)]` 就是一例：它是 `null`，而 `JSON!` 不允许。请使用 `Option<Json<Value>>`。
+- 默认值不属于其类型，或超出 `Int` 的范围（`InvalidDefault`）。以前，Rust 类型无法表示的数字，例如 `u8` 的 300，会被悄悄换成该类型的 `Default`，例如 0。`Json<Value>` 上的 `#[graphql(default)]` 就是一例：它是 `null`，而 `JSON!` 不允许。请使用 `Option<Json<Value>>`。
 - 已弃用的必填参数或输入字段。
 - 已弃用的字段，而其接口的字段没有弃用。
 - 没有任何内容的对象、输入对象、枚举或联合。
 - 缺少接口的某个字段，或该字段的类型不同、缺少参数的对象。
-- 以 `__` 开头的名称。
+- 无效的名称，或以 `__` 开头的名称。如果宏能看到该名称，编译器会直接在那里报错；对于来自 `name_type` 的名称和动态模式，由 `finish` 报告。
+- 应用指令时，被 `#[TypeDirective]` 的 `validator` 拒绝的参数（`InvalidDirectiveArgument`）。以前这个校验器被忽略。
+- `limit_recursive_depth` 大于 32，或 `limit_nested_selections` 大于 128（`LimitTooLarge`）。以前前者接受任何数字，后者是新增的。更大的数字需要特性 [`grow-stack`](limits.md#更深的请求)。
+- 动态模式中字段超过 65,535 个的类型（`TooManyFields`）。
 
 请在测试中构建模式，以免到服务器启动时才发现：
 
@@ -334,7 +349,7 @@ let schema = Schema::build("Query", None, None)
 # Ok::<_, SchemaError>(())
 ```
 
-启用 `enable_federation` 时，联邦 SDL 导入的指令不需要定义。你自己的指令不能命名为 `deprecated`、`specifiedBy` 或 `oneOf`（`SchemaError::BuiltinDirective`）：请使用 `deprecation`、`specified_by_url` 和 `oneof`。
+启用 `enable_federation` 或有实体时，联邦 SDL 导入的指令不需要定义。你自己的指令不能命名为 `deprecated`、`specifiedBy` 或 `oneOf`（`SchemaError::BuiltinDirective`）：请使用 `deprecation`、`specified_by_url` 和 `oneof`。
 
 ### 动态模式的值
 
@@ -374,6 +389,40 @@ let query = Object::new("Query")
 # assert_eq!(response.data, value!({ "status": { "load": 0.5 } }));
 # }
 ```
+
+响应的 `data` 是 JSON 文本，即 `Value::Rendered`，订阅的每个事件也一样。以前它是一棵树。在匹配 `Value::Object` 之前请调用 `into_tree()`：
+
+以前：
+
+```rust,ignore
+let Value::Object(data) = response.data else { panic!() };
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+use graphql_turbo::{Value, dynamic::*};
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let version = Field::new("version", TypeRef::named_nn(TypeRef::STRING), |_| {
+    FieldFuture::from_value(Some(Value::from("1.0")))
+});
+let schema = Schema::build("Query", None, None)
+    .register(Object::new("Query").field(version))
+    .finish()
+    .unwrap();
+let response = schema.execute("{ version }").await;
+let Ok(Value::Object(data)) = response.data.into_tree() else { panic!() };
+assert_eq!(data["version"], Value::from("1.0"));
+# }
+```
+
+使用 `SchemaBuilder::disable_introspection` 时，`__schema` 和 `__type` 是[这些字段的错误](#错误码)，其他字段照常返回。以前整个请求会被拒绝。这时 `Schema::registry` 也包含内省的类型，所以遍历其中的类型时，请略过以 `__` 开头的名称。
+
+使用 `ValidationMode::Fast` 时，对象没有的字段是 `null`。以前响应中没有这个字段。
 
 每个对象的字段都会同时执行，与静态模式一样。以前只有查询根对象的字段如此。依赖彼此副作用的字段必须合并为一个字段。
 
@@ -438,7 +487,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 - 块字符串无法表示的描述会写成带转义的字符串。
 - `Json` 的默认值写成它本身的值，`{a: 1}`。以前是包含 JSON 的字符串，`"{\"a\":1}"`。
 
-在内省中，没有给出原因时 `deprecationReason` 是 `No longer supported`，`possibleTypes` 只有对象，`Int`、`Float` 和 `ID` 只在模式使用它们时出现。
+在内省中，没有给出原因时 `deprecationReason` 是 `No longer supported`，`possibleTypes` 只有对象，接口的对象按名称排序，`Int`、`Float` 和 `ID` 只在模式使用它们时出现。如果字段、参数或输入字段的类型被 `visible` 隐藏，它们也不会出现；以前它们会给出被隐藏类型的名称。使用 `introspection_only` 时，不会执行你的应用中的任何内容；以前动态模式仍会调用它的实体解析函数。
 
 在联邦图中，`_entities` 对每个表示分别回应：找不到或失败的为 `null`，其他的照常返回。以前会全部丢失。
 
@@ -587,10 +636,10 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 - 用空格代替`T`：`2024-02-29 12:30:00Z`。
 - 闰秒：`2016-12-31T23:59:60Z`。
-- 方括号中的时区：`2024-02-29T12:30:00+01:00[Europe/Vienna]`。`jiff::Zoned`仍然接受。
+- 方括号中的时区：`2024-02-29T12:30:00+01:00[Europe/Vienna]`。`jiff::ZonedDateTime`仍然接受。
 - 小数点后超过九位，以及不是四位数的年份。
 
-输出没有变化，但标量无法表示的日期会在其字段上报错：公元 0 年之前或 9999 年之后的年份，以及闰秒。SDL 中该标量的`@specifiedBy`和描述与以前不同。
+无论类型来自哪个 crate，一个时间点在响应中只有一种文本：小数部分三位一组，偏移量为零时写作`Z`（`chrono`以前写作`+00:00`），`time::OffsetDateTime`保留其偏移量（以前会转换为 UTC）。它们是同一时间点，读取 RFC 3339 的程序两者都接受。请检查客户端如何读取：Python 3.11 之前的`datetime.fromisoformat`不能读取`Z`，Java 12 之前的`Instant.parse`不能读取`+00:00`。标量无法表示的日期会在其字段上报错：公元 0 年之前或 9999 年之后的年份，以及闰秒。SDL 中该标量的`@specifiedBy`和描述与以前不同。
 
 单独的日期和时间也各有一个名称和一种格式。如果客户端在变量中写了它们的名称，则需要修改：
 
@@ -598,10 +647,13 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 | --- | --- | --- |
 | `chrono::NaiveDate` | `NaiveDate` | `Date` |
 | `chrono::NaiveTime` | `NaiveTime` | `LocalTime` |
+| `chrono::NaiveDateTime` | `NaiveDateTime` | `LocalDateTime` |
 | `jiff::civil::Time` | `Time` | `LocalTime` |
 | `jiff::Span` | `Duration` | `Span` |
 
-`Date`参数由四位数的年份、两位数的月份和两位数的日组成。`LocalTime`参数必须包含秒，小数点后最多九位，不接受闰秒。
+`Date`参数由四位数的年份、两位数的月份和两位数的日组成。`LocalTime`参数必须包含秒，小数点后最多九位，不接受闰秒。`LocalDateTime`参数是两者以`T`相连。`time::PrimitiveDateTime`以前就叫这个名称，现在它的参数不再要求小数部分；小数部分为零时，响应中也没有小数，以前是`.0`。
+
+`jiff`的类型是其 1 版的类型，其中`Zoned`改名为`ZonedDateTime`；`time`的类型需要 0.3.55 或更高版本。
 
 `bytes::Bytes`是 base64 文本，不再是数字列表，现在也可以作为参数发送。
 
@@ -662,6 +714,35 @@ assert!(at("2024-02-29T12:30:00Z").await.is_ok());
 assert!(at("2024-02-29 12:30:00Z").await.is_err());
 # }
 ```
+
+### 从 `chrono` 迁移
+
+`chrono` 和 `chrono-tz` 已不再维护。它们的特性会保留，新的类型只会为 `time` 和 `jiff` 添加。迁移时启用 `time` 或 `jiff`，并修改 Rust 中的类型。模式中的名称和响应中的文本不变；由于这些类型是同一个标量，在逐个字段修改期间，一个模式可以同时使用两者。对应的类型以及各 crate 无法表示的值见[其他 crate 的日期和时间](scalars.md#其他-crate-的日期和时间)。
+
+```rust
+# extern crate graphql_turbo;
+# extern crate jiff;
+# extern crate tokio;
+# use graphql_turbo::*;
+# struct Query;
+#[Object]
+impl Query {
+    // It was `at: chrono::DateTime<Utc>` and `day: chrono::NaiveDate`.
+    async fn day(&self, at: jiff::Timestamp) -> jiff::civil::Date {
+        at.to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
+    }
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute(r#"{ day(at: "2024-02-29T23:30:00-05:00") }"#).await;
+assert_eq!(response.into_result().unwrap().data, value!({ "day": "2024-03-01" }));
+# }
+```
+
+- `DateTime<FixedOffset>` 和 `DateTime<Local>` 保留偏移量。`time::OffsetDateTime` 也保留，而 `jiff::Timestamp` 以 UTC 写出。
+- `time` 和 `jiff` 的类型可以读取 `chrono::DateTime<Utc>` 的游标，客户端可以从已有的游标继续。
+- 使用 `jiff::tz::TimeZone` 时，请以默认特性依赖 `jiff`，其中包含时区的名称。
 
 ### 其他只有一种格式的标量
 
@@ -848,7 +929,7 @@ assert_eq!(sent.get("code"), Some(&Value::from("BAD_USER_INPUT")));
 
 `maximum` 等校验器的错误有[自己的错误码](input_value_validators.md#客户端得到什么)，例如 `VALUE_TOO_LARGE`，扩展中带有限制和实际值。无效的 `regex` 模式以前会拒绝所有值，现在是 `finish` 的错误。
 
-关闭内省时，查询模式的字段是错误码为 `INTROSPECTION_DISABLED` 的错误。以前它们是 `null`。
+关闭内省时，查询模式的字段是错误码为 `INTROSPECTION_DISABLED` 的错误。以前它们是 `null`，而动态模式会拒绝整个请求。
 
 以前：
 
@@ -1295,7 +1376,7 @@ async fn graphql(request: GraphQLRequest<MyRejection>) { /* .. */ }
 
 `http::RequestRefusal` 有字段 `error`，`to_response` 给出相应的 GraphQL 响应。
 
-你自己编写的集成要用请求方法和请求头调用 `http::check_request`，向 `http::receive_body` 和 `http::receive_batch_body` 传入 `http::RequestOptions` 而不是 `http::MultipartOptions`，并通过 `http::response_format` 得到内容类型。
+你自己编写的集成要用请求方法和请求头调用 `http::check_request`，向 `http::receive_body` 和 `http::receive_batch_body` 传入 `http::RequestOptions` 而不是 `http::MultipartOptions`，并通过 `http::response_format` 得到内容类型。`http::parse_query_string` 的第二个参数是 `RequestOptions`：`parse_query_string(query, &options)`。
 
 以前：
 
@@ -1545,14 +1626,16 @@ struct NewUser {
 }
 ```
 
-在实体解析函数的参数上，它们现在会起作用；`process_with` 在指令的参数上也是如此。以前它们在那里被忽略。
+在实体解析函数的参数上，它们现在会起作用；`process_with` 在指令的参数上，以及 `validator` 在 `#[TypeDirective]` 的参数上也是如此。以前它们在那里被忽略。
+
+`process_with` 只对请求中有的值调用。以前，对于参数，默认值也会经过它；对于省略的参数或输入字段，它会以 `None` 被调用。请把默认值直接写成解析函数应该得到的值。请求中的 `null` 是一个值，因此用于 `Option` 的函数仍会为它得到 `None`。
 
 下列属性以前同样不起作用，现在是编译错误，请删除它们：
 
 - `SimpleObject` 上的 `rename_args`，因为它没有参数。
 - 不同时是输入对象的类型上的 `input_name`。
 - 不同时是 `SimpleObject` 的 `InputObject` 上的 `getters`、`complex` 和 `shareable`，以及其字段上的 `skip_output` 和 `shareable`。
-- 不是 `entity` 的方法的参数上的 `key`。
+- 不是 `entity` 的方法的参数上的 `key`，以及指令的参数上的 `key`。
 - 缺少 `name` 或 `into` 的 `derived`。
 - `entity` 解析函数用不到的属性，因为它不在模式中：方法上的 `name`、`visible`、`deprecation`、`cache_control`、`complexity`、`tag` 等，以及其参数上的 `default`、`desc`、`visible` 等。`guard` 以及参数上的 `key`、`name`、`validator`、`process_with` 和 `secret` 仍然有效。
 
@@ -1616,7 +1699,7 @@ impl OutputType for Celsius {
 | --- | --- |
 | `OutputType::resolve` | `Output::view` |
 | `create_type_info` 返回 `String` | 返回 `registry::Text` |
-| `impl ContainerType` | 使用宏或[动态模式](https://docs.rs/graphql-turbo/1.0.0/graphql_turbo/dynamic/index.html)。它不能手工实现 |
+| `impl ContainerType` | 使用宏或[动态模式](https://docs.rs/graphql-turbo/2.0.0/graphql_turbo/dynamic/index.html)。它不能手工实现 |
 | `resolver_utils::resolve_container`、`resolve_container_serial`、`resolve_list`、`resolve_simple_field_value` | 已移除。返回 `View` |
 | `SubscriptionType::create_field_stream` | `subscribe` |
 | `InputType::to_value` 返回 `Value` | 返回 `Result<Value>`。`ScalarType::to_value` 不变 |
@@ -1746,7 +1829,7 @@ assert_eq!(names(&document.fragments), ["B", "A"]);
 | `Variables::from_json(json)` | 需要特性 `serde_json`。否则使用 `Variables::from_value(value)` |
 | `Value::from_json`、`Value::into_json`、类型为 `serde_json::Value` 的字段 | 需要特性 `serde_json`。否则字段使用 `Json<Value>` |
 | 包 `graphql-turbo-value` 的 `ConstValue::into_value(value)` | 返回 `Result` |
-| `if let Value::Object(map) = &response.data` | 响应的数据是 JSON 文本，即 `Value::Rendered`。使用 `if let Value::Object(map) = response.data.into_tree()?`。与 `value!` 的比较和以前一样 |
+| `if let Value::Object(map) = &response.data` | 响应的数据是 JSON 文本，即 `Value::Rendered`。使用 `if let Value::Object(map) = response.data.into_tree()?`。与 `value!` 的比较和以前一样。它等于其 JSON 所表示的值，因此不等于 `Value::Binary` |
 | 带有 `serde_json::Error` 的 `ParseRequestError::InvalidRequest` | 带有 `json::Error`，它有 `line` 和 `column`，不含请求的内容 |
 
 WebSocket 的回调：
@@ -2015,10 +2098,13 @@ impl CustomDirective for Upper {
 | [`@skip` 和 `@include` 的 null 是错误](#skip-和-include-的-null) | 为开关发送 null 的客户端 | 省略该变量，或发送 `false` |
 | [更多文档会被拒绝](#更多文档会被拒绝) | 使用无效文档的客户端 | 用新服务器检验保存的文档 |
 | [错误不影响对象的其余部分](#可空字段中的错误) | 期待 `data: null` 的客户端 | 同时读取 `errors` 和 `data` |
+| [不可空类型的 `null` 是错误](#可空字段中的错误) | 可能为 `null` 的 `Json` 或 `serde_json::Value` 字段 | 返回 `Option<Json<T>>` |
+| [`data` 是 JSON 文本](#json-类型) | 在响应中匹配 `Value::Object` 的代码和测试 | 先调用 `into_tree()` |
 | [被拒绝的请求没有 `data`](#被拒绝的请求没有-data) | 把 `data` 与 `null` 比较的客户端 | 同时读取 `errors` |
 | [被拒绝的请求状态码为 400 或 422](#http-状态码和内容类型) | 期待 200 的客户端和监控 | 对任何状态码都读取响应体，或设置 `legacy_status` |
 | [上传和 `GET` 需要请求头](#上传和-get-需要请求头) | 上传文件的客户端、指向 `GET` 查询的链接 | 发送 `x-graphql-turbo-preflight` |
 | [日期和其他标量只有一种格式](#日期只有一种格式) | 以其他格式发送日期、UUID、时长或字节的客户端 | 发送标量规定的格式 |
+| [响应中日期的文本不同](#日期只有一种格式) | 读取 `+00:00` 或固定位数小数的客户端 | 按 RFC 3339 读取 |
 | [超出范围的日期是错误](#超出范围的日期) | 用日期表示“永不”的数据 | 返回 `null` |
 | [错误按查询的顺序排列](#错误的顺序) | 比较错误的测试 | 无需处理 |
 | [限制有默认值](#限制) | 超过 256 MiB 的上传、超过 16 MiB 的请求 | 设置 `RequestOptions` |
@@ -2026,15 +2112,19 @@ impl CustomDirective for Upper {
 | [每个错误都有错误码](#错误码) | 匹配错误消息的客户端 | 匹配 `extensions.code` |
 | [持久化查询以错误码回应](#持久化查询) | 发送服务器不认识的哈希的客户端 | 使用 Apollo 协议的客户端无需处理 |
 | [WebSocket 以协议的关闭码关闭](#websocket) | 检查关闭码的客户端 | 在 3 秒内发送 `connection_init` |
-| [更多守卫会被执行](#守卫) | 联邦和扁平化的对象 | 检查这些守卫 |
+| [WebSocket 检查来源，并询问客户端是否还在](#websocket) | 其他主机上的网页、不回答 `ping` 的客户端 | 设置 `origin_policy` 和 `keepalive_interval` |
+| [HTTP 订阅的每个部分都有 `payload`](integrations_to_axum.md#订阅) | 自己读取 `multipart/mixed` 的客户端 | 从 `payload` 读取结果 |
+| [更多守卫会被执行](#守卫) | 类型和字段都有守卫的情况、联邦和扁平化的对象 | 检查这些守卫，或添加 `skip_object_guard` |
+| [默认值不经过 `process_with`](#用于输入的属性) | 依赖它的默认值 | 把默认值写成解析函数应该得到的值 |
 | [限制只计算要执行的操作](#查询的限制) | 含有多个操作的文档 | 无需处理 |
-| [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 256 MiB 的响应 | 设置 `SchemaBuilder` 的限制 |
+| [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 64 MiB 的响应、很长的输入列表 | 设置 `SchemaBuilder` 的限制 |
+| [接口上字段的复杂度是其对象的复杂度](#查询的限制) | 使用 `limit_complexity` 和接口的模式 | 必要时提高限制 |
 | [加载器不再等待一段时间](#dataloader-的延迟) | 在加载之前等待的解析函数，以及解析函数中的 `block_on` | 设置延迟 |
 | [`HashMapCache` 有上限](#dataloader-的缓存) | 保存超过 10,000 个条目的加载器 | 设置 `max_entries` |
-| [span 不含个人数据](#tracing-扩展) | 从 `Tracing` 或 `OpenTelemetry` 读取文档或消息的监控 | 重新开启，或使用错误码 |
+| [span](#tracing-扩展) 和[日志](#logger-和-apollotracing-扩展)不含个人数据 | 从 `Tracing`、`OpenTelemetry` 或 `Logger` 读取文档或消息的监控 | 重新开启，或使用错误码 |
 | [actix-web 的 `GraphQL` 会回答批量请求](#actix-web-的批量请求) | 依赖其拒绝批量请求的服务器 | `allow_batch(false)` |
 | [`Cache-Control` 更严格](#cache-control) | 缓存 | 为每个可以缓存的字段设置最大时间 |
-| [流中的错误是一个事件](#订阅) | 订阅 | 无需处理，或自己结束流 |
+| [流中的错误会结束订阅](#订阅) | 在 `Err` 之后继续的订阅 | 将失败作为值返回 |
 | [新的游标位数更多](#游标) | `DateTime` 游标 | 无需处理 |
 | [模式会被检查](#模式会被检查) | 服务器启动 | 在测试中构建模式 |
 | [导出的 SDL 不同](#sdl-和内省) | 模式文件及其检查 | 导出一次并提交 |
@@ -2206,12 +2296,13 @@ for body in ["[]", "{}", r#"{"query":null}"#] {
 | 输入对象中重复的字段 | 每个字段一次 |
 | 在 `@oneOf` 输入对象的字段中使用可空变量 | `$id: ID!`，或默认值 |
 | 响应名称相同，但字段、参数或类型不同的两个字段，即使类型条件不同 | 别名 |
+| 以同一个响应名称选择两次、但执行指令不同的字段，`@skip` 和 `@include` 除外 | 为其中一个使用别名 |
 | 根部有两个字段，或在根部使用 `@skip`、`@include` 的订阅 | 每个字段一个操作 |
 | `__typename` 上的参数、未知指令或选择集 | 去掉 |
 | 写在默认值之前的变量指令，或不适用于变量的指令 | `($a: Int = 1 @dir)` |
 | `query () { .. }` | `query { .. }` |
 
-`ValidationMode::Fast` 以同样的方式检查变量的值和订阅的根部，省略其他大部分规则。
+`ValidationMode::Fast` 以同样的方式检查变量的值和订阅的根部，省略其他大部分规则。这时，以不同的参数或指令出现两次的字段是该字段的错误；以前两处都使用第一个的结果。
 
 一个响应最多有 100 个校验错误，可用 `SchemaBuilder::limit_validation_errors` 更改。如果一个文档的字段为了响应名称的规则需要比较超过 1,000,000 次，它会被拒绝，可用 `SchemaBuilder::limit_field_comparisons` 更改。
 
@@ -2249,6 +2340,8 @@ type Query { user: User, version: String! }
 如果 `user` 的解析函数失败，响应包含 `{"user": null, "version": "1.0"}` 和该错误。如果缺少某个字段时对象就没有意义，请返回 `Result<User>` 而不是 `Result<Option<User>>`。
 
 无穷大或非数字的浮点数，以及无法序列化的标量，是其字段的错误，在 `Json`、映射或 `scalar!` 的类型内部也是如此。以前它们会写成 `null`，即使字段的类型是 `Float!`。
+
+不可空类型给出的 `null` 也是其字段的错误，例如 `Json(None)`，或用于 `JSON!` 的 `serde_json::Value::Null`。以前会写成 `null`。如果可能没有值，请返回 `Option<Json<T>>`。值内部的 `null` 保持不变。
 
 `Value` 不再能通过 `From` 从 `f64` 或 `f32` 转换，以前这类浮点数会变成 `null`。请使用 `Value::try_from(float)?`，或返回 `Option` 的 `Value::from_f64(float)`。传给 `FieldValue::value`、`InputValue::default_value`、`Error::with_extension` 或 `ErrorExtensionValues::set` 的浮点数也是如此。
 
@@ -2362,6 +2455,8 @@ assert_eq!(schema.execute("{ expires }").await.into_result().unwrap().data, valu
 - 无穷大或非数字的浮点数会被拒绝，无论它本身是游标还是在 `OpaqueCursor` 中。浮点游标的错误是 `connection::FloatCursorError`，而不再是 `ParseFloatError`。
 - `OpaqueCursor` 把 1e16 及以上的浮点数写成 `1e+21`，以前是 `1e21`。读取方式不变。
 
+客户端发送的 `OpaqueCursor`，如果其 JSON 含有超过 10,000 个值，会被拒绝。以前没有限制。它的错误是 `connection::OpaqueCursorError`，代替 `Box<dyn Error + Send + Sync>`。
+
 以前：
 
 ```rust,ignore
@@ -2393,6 +2488,7 @@ assert!(f64::NAN.encode_cursor().is_err());
 - 流中的 `Err` 元素会在带有该错误的响应之后结束订阅，这是规范的规定。以前其后的事件会继续发送。如果订阅应该在失败之后继续，请[把失败作为值返回](subscription.md#错误)，例如放在联合中。事件的某个字段出错不会结束订阅。
 - 解析函数失败或参数不被接受时，订阅会以一个响应拒绝。
 - 发送给 `Schema::execute` 的订阅会被拒绝。
+- 订阅字段上的执行指令会对每个事件执行，与查询字段上的指令一样。以前它们被忽略。
 
 以前：
 
@@ -2465,15 +2561,48 @@ subscription Tick { tick { __typename } }
 
 ### 守卫
 
+- 带有自己守卫的字段，现在还需要其对象的守卫通过。对象的守卫先执行。以前字段的守卫会取代对象的守卫。要保留以前的行为，请在字段上添加 `skip_object_guard`：
+
+  ```rust,ignore
+  #[Object(guard = "SignedIn")]
+  impl Query {
+      #[graphql(guard = "HasKey", skip_object_guard)]
+      async fn status(&self) -> &str { "ok" }
+  }
+  ```
+
+- 带有 `SimpleObject` 的结构体的守卫，也适用于其 `#[ComplexObject]` 的字段。
+- 整个类型的守卫不能使用字段的参数。请把这样的守卫放在拥有该参数的字段上。
 - 带有 `#[graphql(entity)]` 的解析函数的守卫，以及带有 `#[graphql(flatten)]` 的字段的守卫，都会执行。以前两者都被忽略，整个对象的守卫对它们也不起作用。
-- 守卫在读取它不使用的参数之前执行，因此无权查看某个字段的客户端得到的是拒绝，而不是这些参数的错误。
+- 守卫在读取它不使用的参数之前执行，因此无权查看某个字段的客户端得到的是拒绝，而不是这些参数的错误。`#[Subscription]` 的字段也是如此。
 - `GuardExt::and` 和 `GuardExt::or` 返回的类型有了名称：`guard::And` 和 `guard::Or`。它们只在模块 `guard` 中，不在 crate 的根中。
 
 ### 查询的限制
 
-`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_nested_selections`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
 
-有些限制现在带有默认值，见[限制](limits.md)。
+`limit_recursive_depth` 只计算字段。内联片段和展开的片段不计入其中，而是与字段一起受 `limit_nested_selections` 限制；它不设置时为 128。不启用特性 [`grow-stack`](limits.md#更深的请求) 时，两者都不能大于默认值，其中字段的默认值为 32。
+
+以下限制现在带有默认值。async-graphql 允许的请求可能会被拒绝，因此请设置你的客户端所需的数字：
+
+| 限制 | 以前 | 默认值 | 设置方法 |
+| --- | --- | --- | --- |
+| 相互嵌套的、带有选择集的字段 | 32，每个片段也算一层。可以设置任何数字 | 32，也是最大值 | `limit_recursive_depth` |
+| 字段和片段的嵌套选择集 | 64，在解析器中 | 128，也是最大值 | `limit_nested_selections` |
+| 一个操作的选择数，片段按展开后计算 | 无 | 50,000 | `limit_selections` |
+| 文档中的项：选择、参数、列表的元素等 | 无 | 50,000 | `limit_document_items`。也可以把很长的列表放在变量中发送，变量不计入 |
+| 解析函数同时持有的输入值 | 无 | 250,000 | `limit_input_values` |
+| 响应的长度 | 无 | 64 MiB | `limit_response_bytes` |
+| 一个响应中字段的错误 | 无 | 10,000 | `limit_execution_errors` |
+| 同一处的指令 | 无 | 32 | `limit_directives` |
+| 相互嵌套的字段上的自定义指令 | 无 | 64 | `limit_nested_directives` |
+| 内省中相互嵌套的列表 `fields`、`interfaces`、`possibleTypes` 和 `inputFields` | 无 | 2 | `limit_introspection_depth` |
+
+它们都是 `SchemaBuilder` 的方法，动态模式也一样。[限制](limits.md)中有错误码，以及究竟计算什么。对于你信任的请求或模式，[`LimitMode::SafeMax`](limits.md#安全上限) 会提高这些限制。
+
+- 一个请求最多有 2,048 个字段和列表元素同时等待，其余的在它们完成后才开始。以前会全部同时开始。请求不会因此被拒绝，但如果有更多字段向同一个 `DataLoader` 请求数据，它会分几批得到键。用 `limit_waiting` 设置这个数字。
+- 在接口上选择的字段，其复杂度是它在各个实现该接口的对象中最大的那个。以前是 1 加上其选择集的复杂度，因此以前低于 `limit_complexity` 的操作现在可能会超过它。
+- 如果一个片段被展开多次，其中的字段在 `Lookahead` 中只出现一次。以前每次展开都会出现一次。一个请求中，解析函数通过它查看的选择超过 1,048,576 个之后，其余的计入 `limit_response_bytes`。
 
 ### Cache-Control
 
@@ -2482,8 +2611,9 @@ subscription Tick { tick { __typename } }
 - 如果有一个字段没有，响应头是 `no-store`。以前会忽略这样的字段，因此不应缓存的响应可能被缓存。
 - `max_age = 0` 表示不保存响应。以前等同于没有设置。
 - 只有 `private` 而没有最大时间时，响应头是 `no-store`。
-- 解析函数设置的响应头会代替本库的同名响应头，`Vary` 除外，它包含两者。
+- 解析函数设置的响应头会代替本库的同名响应头，`Vary` 除外，它包含两者。在带有错误的响应中，`Cache-Control` 始终是本库的。
 - `SchemaBuilder::default_max_age` 用于没有设置的字段。
+- 在接口上选择的字段，按各个实现该接口的对象中最严格的设置缓存；接口或联合上的 `__typename` 也是如此。以前只计算接口自身的设置，因此含有私有内容的响应可能会以公开的方式发送。
 - 只计算要执行的操作。
 - 完全没有使用缓存控制的模式和以前一样没有响应头。被拒绝的请求是 `no-store`，字段出错的响应也是（以前没有响应头）。
 
@@ -2549,10 +2679,11 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
-use graphql_turbo::extensions::Tracing;
+use graphql_turbo::extensions::{TellOptions, Tracing};
 
+let options = TellOptions::new().with_document(true).with_error_messages(true);
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .extension(Tracing::config().with_document(true).with_error_messages(true))
+    .extension(Tracing::with_options(options))
     .finish()
     .unwrap();
 ```
@@ -2570,11 +2701,36 @@ OpenTelemetry::new(tracer)
 现在，同样的效果：
 
 ```rust,ignore
-OpenTelemetry::new(tracer)
-    .with_document(true)
-    .with_variables(true)
-    .with_error_messages(true)
+OpenTelemetry::new(tracer).with_options(
+    TellOptions::new()
+        .with_document(true)
+        .with_variables(true)
+        .with_error_messages(true),
+)
 ```
+
+### Logger 和 ApolloTracing 扩展
+
+`Logger` 同样不写入来自客户端或解析函数的值。`[Execute]` 包含每个操作的类型和名称，以前是文档及其变量；`[Error]` 包含 `code` 和 `path`，以前是消息。它还会写入解析和校验的错误，以及订阅的错误。日志的 target 是 `graphql-turbo`，以前是 `async-graphql`，因此请修改使用该名称的过滤器。
+
+以前，带有文档和错误的文本：
+
+```rust,ignore
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Logger)
+    .finish();
+```
+
+现在，要得到同样的内容：
+
+```rust,ignore
+let options = TellOptions::new().with_document(true).with_error_messages(true);
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Logger::with_options(options))
+    .finish()?;
+```
+
+在 `ApolloTracing` 的结果中，`startTime` 和 `endTime` 以 `Z` 而不是 `+00:00` 结尾，每个 `duration` 都是数字，不会是 `null` 或负数。
 
 ### 联邦
 
@@ -2656,7 +2812,7 @@ let app: Router = Router::new()
     .route_service("/simple", GraphQL::new(schema).options(options));
 ```
 
-在 actix-web 中，它们放在 `app_data` 中，不使用 `web::Data`。单独的 `MultipartOptions` 仍会读取：
+在 actix-web 中，它们放在 `app_data` 中，不使用 `web::Data`。不会读取单独的 `MultipartOptions`，请把它放进 `RequestOptions`：
 
 以前：
 
@@ -2678,9 +2834,11 @@ let options = RequestOptions::default()
 let app = App::new().app_data(options);
 ```
 
+`MultipartOptions` 的字段是私有的，每一项用同名的函数设置：`options.max_num_files = Some(10)` 改为 `options.max_num_files(10)`。
+
 actix-web 的 WebSocket 使用 `tokio` 的通道代替 `async-channel`，你的代码不受影响。
 
-**不带 schema 类型的处理器。** `GraphQL` 和 `GraphQLSubscription`，以及 axum 集成的 `GraphQLWebSocket`，不再有类型参数。代码中写出这些类型的地方请去掉参数：
+**不带 schema 类型的处理器。** `GraphQL` 和 `GraphQLSubscription` 不再有类型参数。代码中写出这些类型的地方请去掉参数：
 
 以前：
 
@@ -2707,11 +2865,91 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 }
 ```
 
-用于自己编写的集成的 `http::WebSocket` 只带流的类型：用 `WebSocket<S>` 代替 `WebSocket<S, E, OnInit, OnPing>`。`http::ClientMessage` 没有实现 `Deserialize`：用 `ClientMessage::from_bytes` 读取。axum 的 `GraphQLWebSocket` 的流和 sink 必须是 `Send + 'static`。
+**自己的集成中的 WebSocket。** 为服务器的套接字实现 `http::WsTransport`，并用 `http::WebSocketConnection` 提供服务。它包含以前每个集成都要自己编写的限制、计时器和关闭代码。`http::IncomingRequest` 对 HTTP 请求做同样的事。见[自己的服务器](http_requests.md#自己的服务器)。
+
+`WsMessage::Close` 包含 `WsCloseCode` 而不是数字，其 `code()` 是这个数字。`into_text` 和 `into_close` 返回 `Option`，代替 `unwrap_text` 和 `unwrap_close`。新的变体有 `Ping`、`Pong` 和 `Part`，其中 `Part` 是超过 16 KiB 的文本的一个帧。
+
+**WebSocket 协议的名称。** `http::WebSocketProtocols` 的变体按请求头 `Sec-WebSocket-Protocol` 中的名称命名：`GraphQLWS` 改为 `GraphqlTransportWs`，`SubscriptionsTransportWS` 改为 `GraphqlWs`。编译器会为 `GraphQLWS` 建议 `GraphqlWs`，但那是另一个协议。`from_str` 的错误是 `http::UnknownWebSocketProtocol`。
+
+**你自己的处理函数中的 `multipart/mixed`。** `http::create_multipart_mixed_stream` 已移除。`http::IncomingRequest` 返回的 `http::Exchange` 会判断客户端是否需要分段，并以分段响应。`http::is_accept_multipart_mixed(accept)` 改为 `http::accepts_multipart_mixed([accept])`。
+
+**`multipart/mixed` 的各个部分。** 按照协议，[HTTP 订阅](integrations_to_axum.md#订阅)的每个部分以 `payload` 包含其结果：`{"payload":{"data":..}}`。以前直接是结果，因此自己读取各个部分的客户端必须修改。如果客户端在 30 秒内没有接收任何内容，响应就会结束，以前服务端会一直等待。用于保持连接的部分 `{}` 只在 30 秒内没有发送任何内容时发送，而不是每 30 秒发送一次。`RequestOptions::multipart_response` 设置这两个时间。如果客户端在 `Accept` 头中更优先选择 JSON 而不是 `multipart/mixed`，它会得到 JSON。
+
+**你自己的 `Executor`。** 这个 trait 有一个新方法 `limit_mode`。包装模式的执行器应返回该模式的值。否则，无论模式如何设置，它的 WebSocket 连接都使用 `LimitMode::Strict` 的限制。
+
+### 提供 WebSocket 的唯一方式
+
+两个集成都由 `GraphQLSubscription` 提供连接，其他服务器使用 `http::WebSocketConnection`。以前为了传入自己的数据而自己升级连接的处理函数，现在用 `GraphQLSubscription::start_with_data` 启动连接。
+
+| 以前 | 现在 |
+| --- | --- |
+| `async-graphql-axum` 的 `GraphQLProtocol` | 没有替代。`GraphQLSubscription` 自己根据请求头选择协议 |
+| 处理函数中的 `GraphQLWebSocket::new(stream, schema, protocol).serve()` | `subscriptions.start(parts)`，其中 `subscriptions` 是路由器状态中的 `GraphQLSubscription`，`parts` 是提取器 `http::request::Parts` |
+| `GraphQLWebSocket::with_data` | `subscriptions.start_with_data(parts, data)`；如果不需要等待，使用 `GraphQLSubscription::request_data` |
+| `GraphQLWebSocket::on_connection_init`、`on_ping` 和 `keepalive_timeout` | `http::WebSocketOptions` 的 `on_connection_init`、`on_ping` 和 `keepalive_interval`，由 `GraphQLSubscription::options` 接收 |
+| 用于 sink 和流的 `GraphQLWebSocket::new_with_pair` | `http::MessageTransport`，由 `http::WebSocketConnection` 提供服务 |
+| 用于消息流的 `http::WebSocket::new` 和 `from_message_stream` | 在 `http::WsTransport` 上提供服务的 `http::WebSocketConnection`。`http::MessageTransport` 可以由流和发送消息的方法创建它 |
+| `http::ClientMessage` | 没有替代。`http::WebSocketConnection` 直接接收原始消息 |
+| 处理函数中的 `WebSocketUpgrade::max_message_size` 等设置 | `RequestOptions` 的 `max_json_size`，以及 `WebSocketOptions` 的 `max_frame_size` 和 `read_buffer_size` |
+
+以前：
+
+```rust,ignore
+async fn subscribe(
+    State(schema): State<AppSchema>,
+    headers: HeaderMap,
+    protocol: GraphQLProtocol,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let mut data = Data::default();
+    data.insert(session(&headers).await);
+    upgrade
+        .protocols(ALL_WEBSOCKET_PROTOCOLS)
+        .on_upgrade(move |stream| {
+            GraphQLWebSocket::new(stream, schema, protocol)
+                .with_data(data)
+                .serve()
+        })
+}
+
+let app = Router::new().route("/ws", get(subscribe)).with_state(schema);
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use graphql_turbo::*;
+use axum::{
+    Router, extract::State,
+    http::{HeaderMap, request::Parts},
+    response::Response, routing::get,
+};
+use graphql_turbo_axum::GraphQLSubscription;
+
+# struct Session;
+# async fn session(_: &HeaderMap) -> Session { Session }
+async fn subscribe(State(subscriptions): State<GraphQLSubscription>, parts: Parts) -> Response {
+    let mut data = Data::default();
+    data.insert(session(&parts.headers).await);
+    subscriptions.start_with_data(parts, data).await
+}
+
+# fn app(schema: impl Executor) -> Router {
+let app = Router::new()
+    .route("/ws", get(subscribe))
+    .with_state(GraphQLSubscription::new(schema));
+# app
+# }
+```
+
+与 actix-web 一起使用时，`GraphQLSubscription::start_with_data` 接收请求、载荷和数据。
 
 ### 一次真实迁移中遇到的问题
 
-**不用处理函数传递 HTTP 请求中的数据。** 只为传递请求头或扩展而编写的处理函数仍然有效。`GraphQL::request_data` 也能做到，而 `GraphQLSubscription` 有 `request_data`，以及 `GraphQLWebSocket` 的回调和超时设置。使用服务时需要编译的内容更少，因为 axum 会为处理函数的类型再次编译它。参见[关于 axum 的一章](integrations_to_axum.md#服务和处理函数)。
+**不用处理函数传递 HTTP 请求中的数据。** 只为传递请求头或扩展而编写的查询处理函数仍然有效。`GraphQL::request_data` 也能做到，对于连接则使用 `GraphQLSubscription::request_data`。使用服务时需要编译的内容更少，因为 axum 会为处理函数的类型再次编译它。参见[关于 axum 的一章](integrations_to_axum.md#服务和处理函数)。
 
 以前（现在仍然可用）：
 
@@ -2746,6 +2984,8 @@ let service = GraphQL::new(schema).request_data(|parts, data| {
 let app: Router = Router::new().route("/graphql", post_service(service));
 ```
 
+**WebSocket 的设置。** 两个集成的设置都在 `http::WebSocketOptions` 中，由 `GraphQLSubscription::options` 接受：`on_connection_init`、`on_ping`、`keepalive_interval`（以前是 `keepalive_timeout`）以及[所有其他设置](websockets.md#限制)。
+
 **actix-web 中订阅的回调。** `GraphQLSubscription` 用于任意多个连接，因此会多次调用 `on_connection_init` 和 `on_ping`：它们是 `Fn`，需要克隆交给 future 的内容。`with_data` 变成了 `start_with_data` 的参数。它也可以只创建一次，交给 `web::get().to(..)`，并用 `request_data` 从 HTTP 请求中取得数据。
 
 以前：
@@ -2764,14 +3004,15 @@ GraphQLSubscription::new(schema)
 # extern crate graphql_turbo;
 # extern crate actix_web;
 # use actix_web::{HttpRequest, HttpResponse, web};
-# use graphql_turbo::*;
+# use graphql_turbo::{*, http::WebSocketOptions};
 # use graphql_turbo_actix_web::GraphQLSubscription;
 # #[derive(Clone)]
 # struct Pool;
 # async fn connect(_: Pool, _: Value) -> Result<Data> { Ok(Data::default()) }
 # fn start(schema: impl Executor, pool: Pool, data: Data, request: HttpRequest, payload: web::Payload) -> actix_web::Result<HttpResponse> {
+let options = WebSocketOptions::default();
 GraphQLSubscription::new(schema)
-    .on_connection_init(move |payload| connect(pool.clone(), payload))
+    .options(options.on_connection_init(move |payload| connect(pool.clone(), payload)))
     .start_with_data(&request, payload, data)
 # }
 ```
@@ -2838,6 +3079,65 @@ use graphql_turbo::{
 fn connections(types: &IndexMap<Text, MetaType>) -> usize {
     let types = types.iter().filter(|(name, _)| ("A".."N").contains(&&***name));
     types.filter(|(name, _)| name.ends_with("Connection")).count()
+}
+```
+
+**注册表的字段。** `MetaField`、`MetaInputValue` 和 `MetaEnumValue` 以函数代替公开字段。文本是 `&str`，列表是切片。用 `new` 创建，用名称以 `set_` 开头的函数修改某一部分。字段的参数通过 `args_mut` 修改。
+
+以前：
+
+```rust,ignore
+field.deprecation.is_deprecated() && field.name.starts_with("old")
+field.description = Some("Its number".to_string());
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::registry::MetaField;
+
+fn is_old(field: &MetaField) -> bool {
+    field.deprecation().is_deprecated() && field.name().starts_with("old")
+}
+
+fn describe(field: &mut MetaField) {
+    field.set_description(Some("Its number".into()));
+}
+```
+
+**注册表中类型的内容。** `MetaType` 的变体只包含该种类特有的内容，例如 `fields`、`possible_types`、`enum_values` 和 `input_fields`。所有类型共有的内容用函数读取，用名称以 `set_` 开头的函数修改。类型用对应种类的构建器创建：`ScalarBuilder`、`ObjectBuilder`、`InterfaceBuilder`、`UnionBuilder`、`EnumBuilder` 或 `InputObjectBuilder`。
+
+以前：
+
+```rust,ignore
+let MetaType::Object { name, keys, directive_invocations, .. } = ty else {
+    return;
+};
+if name == "User" && keys.is_none() {
+    directive_invocations.push(shareable);
+}
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    hash::IndexMap,
+    registry::{MetaDirectiveInvocation, MetaField, MetaType, ObjectBuilder, Text},
+};
+
+fn share(ty: &mut MetaType, shareable: MetaDirectiveInvocation) {
+    if matches!(ty, MetaType::Object { .. }) && ty.name() == "User" && ty.keys().is_empty() {
+        ty.set_directive_invocations(vec![shareable]);
+    }
+}
+
+fn object(name: Text, fields: IndexMap<Text, MetaField>) -> MetaType {
+    ObjectBuilder::new(name, fields)
+        .tags(vec!["internal".into()])
+        .build()
 }
 ```
 
@@ -2924,7 +3224,7 @@ let app = App::new()
 | 422 | 文档、变量或操作名称不符合要求，超过了某个限制，或 JSON 不是 GraphQL 请求 |
 | 405 | 用 `GET` 发送变更或订阅，或使用 `GET` 和 `POST` 以外的方法 |
 | 406 | 客户端既不接受 `application/json`，也不接受 `application/graphql-response+json` |
-| 413 | JSON 或文件超过限制 |
+| 413 | JSON 或文件超过限制，或者值、文件、部分或头过多 |
 | 415 | 内容类型不是 JSON，或者是 `multipart/form-data` 但没有启用相应特性，或请求体经过编码 |
 
 - `POST` 需要内容类型 `application/json`。以前任何内容类型，甚至没有内容类型，都会当作 JSON 读取。
@@ -2963,7 +3263,7 @@ curl https://example.com/graphql \
 | 限制 | 默认值 | 设置方法 |
 | --- | --- | --- |
 | 请求的 JSON，以及上传的 `operations` 和 `map` | 16 MiB | `RequestOptions::max_json_size` |
-| 该 JSON 中的值的数量 | 1,000,000 | `RequestOptions::max_json_values` |
+| 该 JSON 中的值的数量 | 250,000 | `RequestOptions::max_json_values` |
 | 一个批次中的请求数 | 1,000 | `RequestOptions::max_batch_size`、`RequestOptions::allow_batch` |
 | 一个上传的文件 | 256 MiB | `MultipartOptions::max_file_size` |
 | 一个请求的文件数 | 64 | `MultipartOptions::max_num_files` |
@@ -2993,8 +3293,8 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 
 | 关闭码 | 情况 | 以前 |
 | --- | --- | --- |
-| 1009 | 一条消息中的值超过 `max_json_values` | |
-| 3008 | 客户端在 `keepalive_timeout` 的时间内没有发送任何内容 | 可能保持连接 |
+| 1009 | 一条消息的字节超过 `max_json_size`，或值超过 `max_json_values` | |
+| 3008 | 客户端在 `keepalive_interval`（默认 30 秒）的时间内没有发送任何内容 | 可能保持连接 |
 | 4400 | 不属于该协议、没有 `query`，或 id 超过 1,024 字节的消息 | 1002 |
 | 4401 | 连接被接受之前的 `subscribe` | 1011 |
 | 4403 | `on_connection_init` 返回错误 | 1002 |
@@ -3002,12 +3302,16 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 | 4409 | 正在使用的 id | 新的操作取代旧的 |
 | 4429 | 第二个 `connection_init` | |
 
-- 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `GraphQLSubscription` 的 `connection_init_timeout` 更改，在 axum 中也可以用 `GraphQLWebSocket` 的。
+- 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `WebSocketOptions::connection_init_timeout` 更改。
 - 被拒绝的操作以一条 `error` 消息结束，不再是一条 `next` 和一条 `complete`。
-- 一个连接最多同时有 10,000 个操作，用 `max_operations` 更改。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
-- 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，其错误的 `unit` 为 `BYTES`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
-- 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。在 axum 中原来是 64 MiB。
-- 使用较旧的协议 `graphql-ws` 时，`keepalive_timeout` 是两条 `ka` 消息之间的时间。以前它会关闭客户端没有发送任何内容的连接。
+- 如果客户端在 30 秒内没有接收消息的任何内容，连接会结束，其所有操作也随之结束。用 `WebSocketOptions::write_timeout` 更改，`None` 关闭这项检查。以前服务端会无限期地等待。
+- 一个连接最多同时有 200 个操作，用 `max_operations` 更改；使用 `LimitMode::SafeMax` 时为 10,000 个。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
+- 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，代码为 `OPERATIONS_TOO_LARGE`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
+- 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。在 axum 中原来是 64 MiB。用一个帧发送的消息最多 1 MiB，在 axum 中原来是 16 MiB。[`WebSocketOptions::max_frame_size`](websockets.md#消息的大小) 可以提高它。
+- 主机或端口与请求不同的网页以状态 403 被拒绝。如果[你的页面在别处](websockets.md#其他网站的页面)，请设置 `WebSocketOptions::origin_policy`。以前没有检查。
+- 服务端[每 30 秒](websockets.md#已经离开的客户端)询问一次客户端是否还在，没有回答时关闭连接。按照协议，`graphql-transport-ws` 的客户端必须用 `pong` 回答 `ping`。`keepalive_interval(None)` 关闭这项检查。以前 actix-web 每 5 秒发送一个 ping 帧，并等待回答 10 秒。使用较旧的协议 `graphql-ws` 时，服务端还会发送 `ka` 消息。
+- 超过 16 KiB 的消息分成几个帧发送。自己读取帧的客户端必须按照协议把它们拼接起来。
+- 同时写明两个协议的客户端会得到 `graphql-transport-ws`。以前使用 axum 时，它会得到自己先写明的那个。
 
 需要更长时间才发送 `connection_init` 的客户端，以前和现在：
 
@@ -3018,18 +3322,15 @@ GraphQLWebSocket::new(stream, schema, protocol).serve()
 ```rust
 # extern crate graphql_turbo;
 # extern crate graphql_turbo_axum;
-# extern crate axum;
 # use std::time::Duration;
-# use axum::extract::ws::WebSocket;
 # use graphql_turbo::Executor;
-use graphql_turbo_axum::{GraphQLProtocol, GraphQLWebSocket};
+use graphql_turbo::http::WebSocketOptions;
+use graphql_turbo_axum::GraphQLSubscription;
 
-async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtocol) {
-    GraphQLWebSocket::new(stream, schema, protocol)
-        .connection_init_timeout(Duration::from_secs(10))
-        .serve()
-        .await
-}
+# fn subscriptions(schema: impl Executor) -> GraphQLSubscription {
+let options = WebSocketOptions::default().connection_init_timeout(Duration::from_secs(10));
+GraphQLSubscription::new(schema).options(options)
+# }
 ```
 
 ## 解析器
@@ -3039,7 +3340,7 @@ async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtoc
 | 以前 | 现在 |
 | --- | --- |
 | `Error::Syntax { message, start, end }` | `Error::Syntax { kind, pos }`。文字由 `kind` 给出 |
-| `Error::RecursionLimitExceeded` | 带有 `pos` |
+| `Error::RecursionLimitExceeded` | 带有 `pos`，只用于值和类型。选择集使用 `Error::TooManyNestedSelections` |
 | `Pos { line: usize, column: usize }` | 两者都是 `u32` |
 | 指令、参数和选择使用 `Vec` | 使用 `Shared`，读取方式与切片一样。`Shared::to_mut` 给出可修改的 `Vec` |
 | 片段和操作使用 `HashMap` | 使用按文档顺序的 `IndexMap`，参见[映射](#映射) |
@@ -3137,6 +3438,8 @@ trait Store: Send + Sync {
 | `resolver_utils::EnumItem`、`enum_name_of` | [`EnumType::NAMES` 和 `VALUES`](#枚举的成员) |
 | `RAW_VALUE_TOKEN` | 特性 `raw_value`，它会启用 `serde_json` |
 | 用于校验器的 `num_traits::AsPrimitive` | [`validators::Number`](#你自己的数字类型) |
+| `ContainerType`、trait `ComplexObject`、`VisitorContext`、`QueryEnv`、`extensions::Extensions`、`registry::MetaTypeId` 和 `MetaTypeName` | 无。只有宏使用它们，[变更日志](https://github.com/scryer-media/graphql-turbo/blob/main/CHANGELOG.md)中有其余的名称 |
+| `Context` 的 `schema_env`、`query_env`、`with_field`、`with_selection_set`、`set_error_path` 等 | 无。它们是隐藏的，供宏生成的代码使用 |
 
 ### 已移除的集成
 
@@ -3156,7 +3459,7 @@ Server::new(TcpListener::bind("0.0.0.0:8000")).run(app).await
 # extern crate graphql_turbo_axum;
 # extern crate axum;
 # extern crate tokio;
-use axum::{Router, response::{Html, IntoResponse}, routing::get};
+use axum::{Router, response::{Html, IntoResponse}, routing::get, serve::ListenerExt};
 use graphql_turbo::{*, http::GraphiQLSource};
 use graphql_turbo_axum::GraphQL;
 
@@ -3171,7 +3474,9 @@ async fn graphiql() -> impl IntoResponse {
 # async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish()?;
 let app = Router::new().route("/graphql", get(graphiql).post_service(GraphQL::new(schema)));
-let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?;
+let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?.tap_io(|connection| {
+    let _ = connection.set_nodelay(true);
+});
 axum::serve(listener, app).await?;
 # Ok(())
 # }
@@ -3382,15 +3687,18 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 ## 保持不变的内容
 
 - `OpaqueCursor` 的游标：客户端保存的游标仍然可以读取。无论使用哪个 JSON 库，新游标的文本都相同。
-- 请求格式、批次、multipart 请求协议、multipart 订阅协议，以及两种 WebSocket 协议。
+- 请求格式、批次、multipart 请求协议，以及两种 WebSocket 协议。
 
 ## 值得了解的新功能
 
+- 用于查询和变更的 [`@defer` 和 `@stream`](http_requests.md#分部分的响应)，需要特性 `incremental-delivery`。
 - [持久化查询](persisted_queries.md)是模式的一部分。`PersistedQueries::Automatic` 让客户端登记查询，`PersistedQueries::Allowlist` 只执行用 `Schema::load_persisted_queries` 载入的清单中的查询。已知的查询不会再次解析或校验。
 - [错误的错误码](error_handling.md)：`Error::coded` 为错误设置错误码，`SchemaBuilder::map_errors` 在发送之前处理每个错误一次，可以隐藏内部错误的文字或记录日志。
 - `RequestOptions` 和 `MultipartOptions` 把请求的所有限制放在一处，用于 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md)。
+- `extensions::LimitReport` 在响应中写明请求[用了每项限制的多少](limits.md#请求的用量)，有助于为你的客户端找到合适的数字。
+- `http::Shutdown` 在服务器停止时有序地[结束 WebSocket 和 HTTP 订阅](websockets.md#服务器停止时)。
 - `Lookahead::on::<T>()` 和 `Lookahead::for_type` 询问对[接口或联合](context.md#接口和联合)中某一个类型选择了什么。不使用它们时，`look_ahead` 仍然对任意类型回答，因此据此加载数据的解析函数可能读取多于请求所需的内容。
-- [条件 GET 请求](http_requests.md#请求有变化的内容)：设置 `RequestOptions::conditional_get(true)` 后，响应带有 `ETag`，已经有该响应的客户端得到状态 304。
+- [条件 GET 请求](cache_control.md#条件请求)：设置 `RequestOptions::conditional_get(true)` 后，响应带有 `ETag`，已经有该响应的客户端得到状态 304。
 - `Extension::wants` 和 `Extension::has_resolve` 说明哪些字段会通知[扩展](extensions.md)。通知得少的扩展开销也小。
 - 特性 `sonic-rs`。无论选择哪个引擎，响应都由本库自己写出，所以差别在于读取：请求体、变量和 JSON 标量。对于读取大量此类内容的服务器可能有好处，对于小的查询差别很小。请用你自己的请求测量。如果 `axum` 启用了特性 `json`，仍会构建 `serde_json`；使用 `actix-web` 时总会构建。
 - 特性 `hash-rapidhash` 和 `hash-siphash`。默认是 foldhash，速度快，并且每个进程使用随机种子。如果你的规范要求使用标准库的哈希算法，请选择 `hash-siphash`。
@@ -3405,9 +3713,13 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 - [ ] 客户端的文档在新服务器上执行时没有出现错误码 `GRAPHQL_VALIDATION_FAILED` 或 `BAD_USER_INPUT`。
 - [ ] 客户端在状态码不是 200 时也读取响应体，或启用了 `legacy_status`。
 - [ ] 上传或使用 `GET` 的客户端会发送预检请求头，并且 CORS 允许它。
-- [ ] 上传、JSON 和批次的限制适合你的用途。
+- [ ] [查询和响应](#查询的限制)、上传、JSON 和批次的限制适合你的用途。
+- [ ] 其他主机上打开 WebSocket 的网页已包含在 `origin_policy` 中，客户端会回答 `ping`。
+- [ ] 自己读取 `multipart/mixed` 的客户端读取 `payload`。
 - [ ] 如果客户端压缩请求，处理函数前面有解压层。
 - [ ] 以前匹配消息的客户端改为匹配 `extensions.code`。
+- [ ] 读取 `Logger`、`Tracing` 或 `OpenTelemetry` 的日志和 span 的工具，在没有文档和消息时也能工作，或者已经重新开启它们。
+- [ ] 在有守卫的类型中，每个有守卫的字段可以同时要求两者，或者带有 `skip_object_guard`。
 - [ ] 实体和扁平化对象的守卫允许正确的请求通过。
 - [ ] 需要缓存的字段有最大时间。
 - [ ] 重新提交了导出的 SDL，读取它的工具仍能工作。

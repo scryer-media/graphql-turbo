@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use super::{RequestOptions, ResponseFormat, multipart_subscribe::MixedOrJson};
+use super::{RequestOptions, ResponseFormat};
 use crate::{ParseRequestError, Response};
 
 /// Decides from the header `Accept` which content type the response has.
@@ -19,7 +19,7 @@ use crate::{ParseRequestError, Response};
 /// # Errors
 ///
 /// [`ParseRequestError::NotAcceptable`] if the client accepts neither type. If it
-/// accepts the parts of a `multipart/mixed` response, or if
+/// accepts the parts of a `multipart/mixed` response that is known here, or if
 /// [`RequestOptions::accept_check`] is off, then what is not such a response is
 /// sent as `application/graphql-response+json`.
 pub fn response_format<'a>(
@@ -33,26 +33,21 @@ fn decide(
     accept: &mut dyn Iterator<Item = &str>,
     opts: &RequestOptions,
 ) -> Result<ResponseFormat, ParseRequestError> {
-    let mut graphql = Weight::default();
-    let mut json = Weight::default();
-    let mut any = false;
-    let mut mixed = MixedOrJson::default();
-    for value in accept {
-        mixed.read(value);
-        for range in split(value, b',') {
-            any = true;
-            if let Some((range, weight)) = parse_range(range) {
-                graphql.read(range, "application", "graphql-response+json", weight);
-                json.read(range, "application", "json", weight);
-            }
-        }
-    }
-    if !any {
+    let mut wanted = Wanted::default();
+    accept.for_each(|value| wanted.read(value));
+    let takes_multipart = wanted.takes_multipart();
+    let Wanted {
+        mut graphql,
+        mut json,
+        ranges,
+        ..
+    } = wanted;
+    if ranges == 0 {
         graphql.weight = 1;
         json.weight = 1;
     }
     if graphql.weight == 0 && json.weight == 0 {
-        return if mixed.is_mixed() || !opts.accept_check {
+        return if takes_multipart || !opts.accept_check {
             Ok(ResponseFormat::GraphqlResponse)
         } else {
             Err(ParseRequestError::NotAcceptable)
@@ -72,6 +67,117 @@ fn decide(
     )
 }
 
+/// The form in which a client wants the responses to one request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    /// One response as JSON.
+    Whole,
+    /// The parts of a `multipart/mixed` body in the protocol for subscriptions, where
+    /// each has a `payload`.
+    Events,
+    /// The parts of a `multipart/mixed` body in the format of a draft of the
+    /// specification for `@defer` and `@stream`.
+    #[cfg(feature = "incremental-delivery")]
+    Parts {
+        /// Whether the client accepts [`Form::Events`] as well, which is what a subscription
+        /// has then.
+        events: bool,
+    },
+}
+
+/// The form for the values of the header `Accept`, one for each time that it is there.
+pub(super) fn form<'a>(accept: impl IntoIterator<Item = &'a str>) -> Form {
+    let mut wanted = Wanted::default();
+    accept.into_iter().for_each(|value| wanted.read(value));
+    wanted.form()
+}
+
+/// How much a client wants each of the types that a response can have. It reads the
+/// values of the header `Accept`, one after the other.
+#[derive(Debug, Default)]
+pub(super) struct Wanted {
+    graphql: Weight,
+    json: Weight,
+    /// See [`Form::Events`].
+    events: Weight,
+    /// See [`Form::Parts`].
+    #[cfg(feature = "incremental-delivery")]
+    parts: Weight,
+    /// How many ranges there were.
+    ranges: usize,
+}
+
+impl Wanted {
+    pub(super) fn read(&mut self, accept: &str) {
+        for range in split(accept, b',') {
+            let place = self.ranges;
+            self.ranges += 1;
+            let Some(Range {
+                name,
+                weight,
+                protocols,
+            }) = parse_range(range)
+            else {
+                continue;
+            };
+            self.graphql
+                .read(name, "application", "graphql-response+json", weight, place);
+            self.json.read(name, "application", "json", weight, place);
+            // A client that takes anything does not say that it knows these.
+            if name.0 == "*" || name.1 == "*" {
+                continue;
+            }
+            if protocols.events {
+                self.events.read(name, "multipart", "mixed", weight, place);
+            }
+            #[cfg(feature = "incremental-delivery")]
+            if protocols.parts {
+                self.parts.read(name, "multipart", "mixed", weight, place);
+            }
+        }
+    }
+
+    /// Whether a `multipart/mixed` body is accepted, however much it is wanted.
+    fn takes_multipart(&self) -> bool {
+        #[cfg(feature = "incremental-delivery")]
+        if self.parts.weight > 0 {
+            return true;
+        }
+        self.events.weight > 0
+    }
+
+    /// The form that is wanted most. Of JSON and another one that are wanted as much, it is the
+    /// one that is named first. If those in parts are, the operation decides, as each is for
+    /// other operations.
+    fn form(&self) -> Form {
+        #[cfg(feature = "incremental-delivery")]
+        if self.is_before_json(&self.parts) && self.parts.weight >= self.events.weight {
+            let events = self.events.weight > 0;
+            return Form::Parts { events };
+        }
+        if self.wants_events() {
+            Form::Events
+        } else {
+            Form::Whole
+        }
+    }
+
+    /// Whether the parts of the protocol for subscriptions are wanted more than any type of
+    /// JSON, or as much and are named first.
+    pub(super) fn wants_events(&self) -> bool {
+        self.is_before_json(&self.events)
+    }
+
+    fn is_before_json(&self, mixed: &Weight) -> bool {
+        mixed.weight > 0
+            && [&self.graphql, &self.json].into_iter().all(|json| {
+                mixed.weight > json.weight
+                    || (mixed.weight == json.weight
+                        && (json.specificity < Specificity::Named || mixed.place < json.place))
+            })
+    }
+}
+
 /// How exactly a range names a type. A later one goes before an earlier one.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Specificity {
@@ -88,10 +194,12 @@ struct Weight {
     specificity: Specificity,
     /// In thousandths.
     weight: u16,
+    /// Which one of the ranges gave it.
+    place: usize,
 }
 
 impl Weight {
-    fn read(&mut self, range: (&str, &str), kind: &str, subtype: &str, weight: u16) {
+    fn read(&mut self, range: (&str, &str), kind: &str, subtype: &str, weight: u16, place: usize) {
         let specificity = match range {
             ("*", "*") => Specificity::AnyType,
             (range, "*") if range.eq_ignore_ascii_case(kind) => Specificity::AnySubtype,
@@ -102,23 +210,44 @@ impl Weight {
             }
             _ => return,
         };
-        if specificity > self.specificity {
+        // Of ranges that are as exact, the first one with the highest weight counts.
+        if (specificity, weight) > (self.specificity, self.weight) {
             *self = Self {
                 specificity,
                 weight,
+                place,
             };
-        } else if specificity == self.specificity {
-            self.weight = self.weight.max(weight);
         }
     }
 }
 
-/// Reads a range such as `application/*;q=0.5`. `None` if it is malformed or asks
-/// for another charset than UTF-8.
-fn parse_range(range: &str) -> Option<((&str, &str), u16)> {
+/// A range such as `application/*;q=0.5`.
+struct Range<'a> {
+    name: (&'a str, &'a str),
+    /// In thousandths.
+    weight: u16,
+    protocols: Protocols,
+}
+
+/// What the parameters of a range say of the parts of a `multipart/mixed` body.
+#[derive(Clone, Copy, Debug, Default)]
+struct Protocols {
+    /// See [`Form::Events`].
+    events: bool,
+    /// See [`Form::Parts`].
+    #[cfg(feature = "incremental-delivery")]
+    parts: bool,
+}
+
+/// `None` if the range is malformed or asks for another charset than UTF-8.
+fn parse_range(range: &str) -> Option<Range<'_>> {
     let mut parts = split(range, b';');
-    let (kind, subtype) = parts.next()?.split_once('/')?;
+    let name = parts.next()?.split_once('/')?;
     let mut weight = 1_000;
+    let mut has_boundary = false;
+    let mut has_version = false;
+    #[cfg(feature = "incremental-delivery")]
+    let mut is_incremental = false;
     for parameter in parts {
         let (name, value) = parameter.split_once('=')?;
         let value = value.trim_matches('"');
@@ -126,13 +255,29 @@ fn parse_range(range: &str) -> Option<((&str, &str), u16)> {
             weight = parse_weight(value)?;
         } else if name.eq_ignore_ascii_case("charset") && !value.eq_ignore_ascii_case("utf-8") {
             return None;
+        } else if name.eq_ignore_ascii_case("boundary") {
+            has_boundary = value == "graphql";
+        } else if name.eq_ignore_ascii_case("subscriptionSpec") {
+            has_version = value == "1.0";
+        }
+        #[cfg(feature = "incremental-delivery")]
+        if name.eq_ignore_ascii_case("incrementalSpec") {
+            is_incremental = value == "v0.2";
         }
     }
-    Some(((kind, subtype), weight))
+    Some(Range {
+        name,
+        weight,
+        protocols: Protocols {
+            events: has_boundary && has_version,
+            #[cfg(feature = "incremental-delivery")]
+            parts: is_incremental,
+        },
+    })
 }
 
 /// Reads a weight from 0 to 1 with up to three decimals, in thousandths.
-pub(super) fn parse_weight(value: &str) -> Option<u16> {
+fn parse_weight(value: &str) -> Option<u16> {
     let (whole, decimals) = value.split_once('.').unwrap_or((value, ""));
     if decimals.len() > 3 || !decimals.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -147,13 +292,13 @@ pub(super) fn parse_weight(value: &str) -> Option<u16> {
 }
 
 /// Whether the byte is in the text. It goes over all of it, many bytes at once.
-pub(super) fn has(text: &str, byte: u8) -> bool {
+fn has(text: &str, byte: u8) -> bool {
     text.bytes().fold(false, |has, it| has | (it == byte))
 }
 
 /// The trimmed parts between the separators that are not in quotes, without the
 /// empty ones.
-pub(super) fn split(text: &str, separator: u8) -> impl Iterator<Item = &str> {
+fn split(text: &str, separator: u8) -> impl Iterator<Item = &str> {
     let mut rest = Some(text);
     let quotes = has(text, b'"');
     std::iter::from_fn(move || {
@@ -199,6 +344,7 @@ fn end(text: &str, separator: u8, quotes: bool) -> Option<usize> {
 
 /// Why an HTTP request is refused, and the content type to say so in.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct RequestRefusal {
     /// What is wrong with the request.
     pub error: ParseRequestError,
@@ -332,6 +478,97 @@ mod tests {
             Some(ResponseFormat::GraphqlResponse)
         );
         assert_eq!(response_format(["application/json"], &off).ok(), JSON_ONLY);
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    #[test]
+    fn a_client_names_the_format_of_the_parts() {
+        const PARTS: &str = "multipart/mixed;incrementalSpec=v0.2";
+        const EVENTS: &str = "multipart/mixed;boundary=graphql;subscriptionSpec=1.0";
+        const NEW: &str = "application/graphql-response+json";
+        const ONLY_PARTS: Form = Form::Parts { events: false };
+        const BOTH: Form = Form::Parts { events: true };
+
+        for (accept, expected) in [
+            // What Apollo Client sends.
+            (format!("{PARTS},{NEW},application/json;q=0.9"), ONLY_PARTS),
+            (format!("{PARTS}, {NEW}, application/json"), ONLY_PARTS),
+            (PARTS.to_owned(), ONLY_PARTS),
+            // The parameters in any order, in quotes and with spaces.
+            (
+                r#"multipart/mixed; incrementalSpec="v0.2""#.into(),
+                ONLY_PARTS,
+            ),
+            (
+                "multipart/mixed;q=0.5;incrementalSpec=v0.2".into(),
+                ONLY_PARTS,
+            ),
+            (
+                "multipart/mixed ; boundary=\"-\" ; incrementalSpec=v0.2".into(),
+                ONLY_PARTS,
+            ),
+            // Names of types and parameters have no case. A version is a value.
+            ("Multipart/MIXED;INCREMENTALSPEC=v0.2".into(), ONLY_PARTS),
+            ("multipart/mixed;incrementalSpec=V0.2".into(), Form::Whole),
+            // Other formats.
+            ("multipart/mixed;incrementalSpec=v0.1".into(), Form::Whole),
+            ("multipart/mixed;incrementalSpec=v0.20".into(), Form::Whole),
+            ("multipart/mixed;incrementalSpec=\"\"".into(), Form::Whole),
+            ("multipart/mixed;incrementalSpec".into(), Form::Whole),
+            ("multipart/mixed;deferSpec=20220824".into(), Form::Whole),
+            ("multipart/mixed".into(), Form::Whole),
+            ("text/mixed;incrementalSpec=v0.2".into(), Form::Whole),
+            (
+                r#"text/html;a=",multipart/mixed;incrementalSpec=v0.2""#.into(),
+                Form::Whole,
+            ),
+            ("*/*;incrementalSpec=v0.2".into(), Form::Whole),
+            ("multipart/*;incrementalSpec=v0.2".into(), Form::Whole),
+            // The weights, and then the order.
+            (format!("{PARTS};q=0"), Form::Whole),
+            (format!("{PARTS};q=2"), Form::Whole),
+            (format!("{PARTS};q=0.8, {NEW};q=0.9"), Form::Whole),
+            (format!("{PARTS};q=0.9, {NEW};q=0.8"), ONLY_PARTS),
+            (format!("{NEW};q=0.8, {PARTS};q=0.9"), ONLY_PARTS),
+            (format!("{NEW}, {PARTS}"), Form::Whole),
+            (format!("*/*, {PARTS}"), ONLY_PARTS),
+            (format!("*/*, {PARTS};q=0.9"), Form::Whole),
+            // Of several ranges for the same type, the best one that is known.
+            (
+                format!("multipart/mixed;deferSpec=20220824, {PARTS}, {NEW}"),
+                ONLY_PARTS,
+            ),
+            (format!("{PARTS};q=0, {PARTS};q=0.5"), ONLY_PARTS),
+            // The protocol for subscriptions.
+            (EVENTS.to_owned(), Form::Events),
+            (format!("{EVENTS}, {PARTS}, {NEW}"), BOTH),
+            (format!("{PARTS}, {EVENTS}, {NEW}"), BOTH),
+            (format!("{PARTS}, {NEW}, {EVENTS};q=0.1"), BOTH),
+            (format!("{EVENTS};q=0.5, {PARTS};q=0.6"), BOTH),
+            (format!("{EVENTS};q=0.6, {PARTS};q=0.5"), Form::Events),
+            (format!("{EVENTS}, {NEW}, {PARTS}"), Form::Events),
+            (format!("{EVENTS};q=0, {PARTS}"), ONLY_PARTS),
+            (format!("{EVENTS};incrementalSpec=v0.2"), BOTH),
+        ] {
+            assert_eq!(form([&*accept]), expected, "{accept}");
+        }
+        assert_eq!(form([]), Form::Whole);
+        assert_eq!(form([PARTS, NEW]), ONLY_PARTS);
+        assert_eq!(form([NEW, PARTS]), Form::Whole);
+
+        // What is no part is sent as the newer type, as nothing else is named.
+        assert_eq!(format(&[PARTS]), GRAPHQL);
+        assert_eq!(format(&["multipart/mixed;deferSpec=20220824"]), None);
+    }
+
+    /// The build does not know the format, so a client that takes nothing else is refused.
+    #[cfg(not(feature = "incremental-delivery"))]
+    #[test]
+    fn the_format_of_the_parts_needs_the_feature() {
+        const PARTS: &str = "multipart/mixed;incrementalSpec=v0.2";
+        assert_eq!(form([PARTS]), Form::Whole);
+        assert_eq!(format(&[PARTS]), None);
+        assert_eq!(format(&[PARTS, "application/json"]), JSON_ONLY);
     }
 
     #[test]

@@ -18,6 +18,9 @@ use std::borrow::Cow;
 ///   If there is no default, the response is not to be stored.
 /// - Every other field with a scalar or an enum is cached as the object it is in.
 /// - The field `_entities` has the max age of the entities that are asked for.
+/// - A field that is selected on an interface has the strictest of what the objects say
+///   that implement it, for themselves and for the field. So has `__typename` on an
+///   interface or a union.
 /// - The response is private if anything in it is.
 ///
 /// There is no header if nothing in the schema says anything about caches.

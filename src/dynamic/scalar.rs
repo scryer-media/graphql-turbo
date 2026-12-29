@@ -3,6 +3,7 @@
 
 use std::{
     fmt::{self, Debug, Display},
+    mem::take,
     sync::Arc,
 };
 
@@ -10,7 +11,7 @@ use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     Date, DateTime, InputValueError, LocalTime, Value,
     dynamic::{SchemaError, TypeRef},
-    registry::{MetaType, Registry, ScalarCheckFn, Text, scalar_check},
+    registry::{Registry, ScalarBuilder, ScalarCheckFn, Text, scalar_check},
     types::{NativeScalar, json},
 };
 
@@ -31,6 +32,16 @@ pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] = &[
     #[cfg(feature = "big-numbers")]
     (TypeRef::BIG_DECIMAL, Scalar::native::<crate::BigDecimal>),
 ];
+
+/// The scalars that every schema has.
+#[derive(Clone, Copy)]
+pub(super) enum BuiltIn {
+    Int,
+    Float,
+    Boolean,
+    String,
+    Id,
+}
 
 /// A GraphQL scalar type
 ///
@@ -71,6 +82,8 @@ pub struct Scalar {
     pub(crate) description: Option<Text>,
     pub(crate) specified_by_url: Option<Text>,
     pub(crate) validator: Option<ScalarCheckFn>,
+    /// Which one it is of those that every schema has.
+    pub(super) built_in: Option<BuiltIn>,
     inaccessible: bool,
     tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
@@ -100,6 +113,7 @@ impl Scalar {
             description: None,
             specified_by_url: None,
             validator: None,
+            built_in: None,
             inaccessible: false,
             tags: Vec::new(),
             directives: Vec::new(),
@@ -129,6 +143,7 @@ impl Scalar {
     impl_set_inaccessible!();
     impl_set_tags!();
     impl_directive!();
+    impl_set_requires_scopes!();
 
     /// Set what says why a value is not one of the scalar.
     ///
@@ -175,21 +190,19 @@ impl Scalar {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         registry.types.insert(
             self.name.clone(),
-            MetaType::Scalar {
-                name: self.name.clone(),
-                description: self.description.clone(),
-                check: self.validator.clone(),
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                tags: self.tags.clone(),
-                specified_by_url: self.specified_by_url.clone(),
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
-                requires_scopes: self.requires_scopes.clone(),
-                rust_typename: None,
-            },
+            ScalarBuilder::new(self.name.clone())
+                .description(self.description.take())
+                .check(self.validator.clone())
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .tags(take(&mut self.tags))
+                .specified_by_url(self.specified_by_url.take())
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .requires_scopes(take(&mut self.requires_scopes))
+                .build(),
         );
         Ok(())
     }

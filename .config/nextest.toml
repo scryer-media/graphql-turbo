@@ -1,0 +1,6 @@
+# What `cargo xtask ci miri` runs with. A test that is sized for a real processor takes
+# hours in Miri. It is ended after three minutes and fails, so that the run names it and
+# does not end with the time of its runner. The longest one takes about one minute: a test
+# that comes near the end needs a smaller size in Miri, not more time.
+[profile.miri]
+slow-timeout = { period = "60s", terminate-after = 3 }

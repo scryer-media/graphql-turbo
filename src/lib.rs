@@ -63,17 +63,21 @@
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 //! | **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |
+//! | **`big-numbers`**              | The scalars `BigInt` and `BigDecimal`, exact numbers of any size.                                                                                                                             |
 //! | **`bytes`**                    | The `Bytes` of the [`bytes` crate](https://crates.io/crates/bytes) as the scalar `Bytes`, and in `Value::Binary`. `resolvers` activates it.                                                   |
-//! | **`chrono`**                   | Integrate with the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                         |
+//! | **`chrono`**                   | The types of the [`chrono` crate](https://crates.io/crates/chrono), which is no longer maintained. New types are added for `time` and `jiff` only.                                            |
+//! | **`chrono-duration`**          | The durations of the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                       |
 //! | **`chrono-local`**             | The scalar for `chrono::DateTime<Local>` in a build without `resolvers`, which has it anyway. It needs the clock of `chrono`.                                                                 |
-//! | **`chrono-tz`**                | Integrate with the [`chrono-tz` crate](https://crates.io/crates/chrono-tz).                                                                                                                   |
+//! | **`chrono-tz`**                | The time zones of the [`chrono-tz` crate](https://crates.io/crates/chrono-tz), which is no longer maintained.                                                                                 |
 //! | **`dataloader`**               | Support [DataLoader](dataloader/struct.DataLoader.html).                                                                                                                                      |
 //! | **`decimal`**                  | Integrate with the [`rust_decimal` crate](https://crates.io/crates/rust_decimal).                                                                                                             |
 //! | **`dynamic-schema`**           | Support dynamic schema. Activates `resolvers`.                                                                                                                                                |
 //! | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
+//! | **`grow-stack`**               | Add to the stack for a request that is nested deep, so that `limit_recursive_depth` can be up to 256. Needs a C compiler.                                                                     |
 //! | **`hash-rapidhash`**           | Hash with [`rapidhash`](https://crates.io/crates/rapidhash) in the hash tables, instead of with [`foldhash`](https://crates.io/crates/foldhash).                                              |
 //! | **`hash-siphash`**             | Hash with the hasher of the standard library in the hash tables, also when `hash-rapidhash` is activated.                                                                                     |
-//! | **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
+//! | **`incremental-delivery`**     | `@defer` and `@stream` for queries and mutations, after a draft of the specification. Activates `resolvers`.                                                                                  |
+//! | **`jiff`**                     | The dates, times, durations and time zones of the [`jiff` crate](https://crates.io/crates/jiff), version 1.                                                                                   |
 //! | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
 //! | **`multipart`**                | Accept [uploaded files](types/struct.Upload.html), and keep them in memory.                                                                                                                   |
 //! | **`persisted-queries`**        | Accept the hash of a query in place of its text, with [persisted queries](persisted_queries/index.html).                                                                                      |
@@ -84,11 +88,16 @@
 //! | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
 //! | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |
 //! | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |
-//! | **`time`**                     | Integrate with the [`time` crate](https://github.com/time-rs/time).                                                                                                                           |
+//! | **`time`**                     | The dates, times and durations of the [`time` crate](https://github.com/time-rs/time), version 0.3.                                                                                           |
+//! | **`tokio`**                    | Provide the spawner and the timer for [`tokio`](https://crates.io/crates/tokio). The integration crates activate it.                                                                          |
 //! | **`tracing`**                  | Enable the [Tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Tracing.html).                                                                            |
 //! | **`tempfile`**                 | Accept uploaded files, and save them in temporary files. Includes `multipart`.                                                                                                                |
 //! | **`uuid`**                     | Integrate with the [`uuid` crate](https://crates.io/crates/uuid).                                                                                                                             |
 //! | **`url`**                      | Integrate with the [`url` crate](https://crates.io/crates/url).                                                                                                                               |
+//!
+//! With `grow-stack`, a request panics if the system cannot give another stack segment.
+//! Where it commits memory strictly, or limits the address space of the process tightly,
+//! allow for 8 MiB per worker thread.
 //!
 //! ### Writing the schema to a file
 //!
@@ -125,7 +134,7 @@
 //! ]
 //!
 //! [dependencies]
-//! graphql-turbo = { version = "1.0.0", default-features = false }
+//! graphql-turbo = { version = "2.0.0", default-features = false }
 //! app = { path = "../app", optional = true }
 //! ```
 //!
@@ -225,8 +234,8 @@
 //! * [Apollo Tracing](https://github.com/apollographql/apollo-tracing)
 //! * [Apollo Federation](https://www.apollographql.com/docs/apollo-server/federation/introduction)
 
-// Without `resolvers` nothing calls much of what executes a request. What is worth
-// it is left out, and the rest stays as it is.
+// Without `resolvers` nothing calls what executes a request. Most of that is left out, and
+// what is in one file with the description of the schema stays as it is.
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
 #![deny(clippy::all)]
 // #![deny(clippy::pedantic)]
@@ -276,11 +285,18 @@ compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has t
 
 #[cfg(feature = "dataloader")]
 mod after_poll;
-#[cfg(feature = "dynamic-schema")]
+#[cfg(feature = "resolvers")]
 mod apart;
-#[doc(hidden)]
-pub mod assertions;
+#[allow(missing_docs)]
+mod assertions;
 mod base;
+#[cfg(all(test, feature = "resolvers"))]
+mod book;
+#[cfg(feature = "resolvers")]
+mod budget;
+#[cfg(not(feature = "resolvers"))]
+#[path = "schema_only/budget.rs"]
+mod budget;
 mod by_name;
 mod custom_directive;
 #[cfg(feature = "resolvers")]
@@ -297,12 +313,16 @@ mod hex;
 mod int_width;
 #[cfg(feature = "resolvers")]
 mod introspection;
+mod limit_table;
 #[cfg(feature = "resolvers")]
 mod look_ahead;
 #[cfg(not(feature = "resolvers"))]
 #[path = "schema_only/look_ahead.rs"]
 mod look_ahead;
 mod members;
+#[cfg(feature = "resolvers")]
+mod merged_fields;
+mod misfit;
 mod model;
 #[cfg(feature = "resolvers")]
 mod request;
@@ -312,11 +332,6 @@ mod response;
 mod response_stream;
 mod schema;
 mod schema_only;
-#[cfg(feature = "resolvers")]
-mod spent;
-#[cfg(not(feature = "resolvers"))]
-#[path = "schema_only/spent.rs"]
-mod spent;
 mod subscription;
 #[cfg(feature = "resolvers")]
 mod validation;
@@ -332,6 +347,9 @@ pub mod context;
 #[cfg(feature = "dataloader")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dataloader")))]
 pub mod dataloader;
+#[cfg(feature = "incremental-delivery")]
+#[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+pub mod delivery;
 #[cfg(feature = "dynamic-schema")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dynamic-schema")))]
 pub mod dynamic;
@@ -342,6 +360,8 @@ pub mod guard;
 pub mod http;
 #[cfg(feature = "resolvers")]
 pub mod persisted_queries;
+#[allow(missing_docs)]
+pub mod registry;
 #[cfg(feature = "resolvers")]
 pub mod resolver_utils;
 #[cfg(not(feature = "resolvers"))]
@@ -350,19 +370,37 @@ pub mod resolver_utils;
 #[cfg(any(feature = "resolvers", feature = "dataloader"))]
 pub mod runtime;
 pub mod types;
-#[doc(hidden)]
 pub mod validators;
 
+/// What the code that the macros write names of this crate. It is no part of the API and
+/// may change with every release.
 #[doc(hidden)]
-pub mod registry;
+#[allow(missing_docs)]
+pub mod __private {
+    pub use graphql_turbo_value::__private::{map, map_for, set};
+
+    pub use crate::{
+        base::{ComplexObject, HasComplex},
+        registry::macros::*,
+        resolver_utils::macros::*,
+        validators::limits::{Bound, Limit},
+    };
+
+    pub mod assertions {
+        pub use crate::assertions::*;
+    }
+
+    /// The validators for text that is lent.
+    pub mod borrowed {
+        pub use crate::validators::borrowed::*;
+    }
+}
 
 #[doc(hidden)]
 pub use base::{
-    ComplexObject, Description, HasComplex, InputObjectType, InputType, InterfaceType, ObjectType,
-    OneofObjectType, OutputType, TypeName, UnionType,
+    Description, InputObjectType, InputType, InterfaceType, ObjectType, OneofObjectType,
+    OutputType, TypeName, UnionType,
 };
-#[doc(hidden)]
-pub use context::ContextSelectionSet;
 pub use context::*;
 pub use custom_directive::{BoxFuture, ResolveFut};
 pub use custom_directive::{CustomDirective, CustomDirectiveFactory, TypeDirective};
@@ -378,7 +416,7 @@ pub use error::{
     Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult, PathSegment,
     Result, ResultExt, ServerError, ServerResult,
 };
-pub use error_code::ErrorCode;
+pub use error_code::{ErrorCode, LimitKind};
 #[cfg(feature = "resolvers")]
 pub use executor::{AnyExecutor, Executor};
 pub use futures_core::stream::BoxStream;
@@ -405,8 +443,6 @@ pub use parser::{Pos, Positioned};
 pub use registry::{CacheControl, SDLExportOptions, SchemaError};
 #[cfg(feature = "resolvers")]
 pub use request::{BatchRequest, Request};
-#[doc(hidden)]
-pub use resolver_utils::ContainerType;
 #[doc(no_inline)]
 pub use resolver_utils::{EnumType, Output, ScalarType};
 #[cfg(feature = "resolvers")]
@@ -417,9 +453,11 @@ pub use schema_only::json_writer::JsonWriter;
 #[doc(hidden)]
 pub use subscription::SubscriptionType;
 pub use types::*;
-pub use validation::ValidationMode;
 #[cfg(feature = "resolvers")]
-pub use validation::{ValidationResult, VisitorContext};
+pub use validation::ValidationResult;
+#[cfg(feature = "resolvers")]
+pub(crate) use validation::VisitorContext;
+pub use validation::{LimitMode, ValidationMode};
 pub use validators::CustomValidator;
 
 #[doc = include_str!("docs/complex_object.md")]

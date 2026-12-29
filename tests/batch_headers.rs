@@ -191,5 +191,17 @@ fn the_headers_for_another_body_are_those_of_the_json() {
     let mut failed = Response::from_errors(vec![ServerError::new("no", None)]);
     let headers = failed.take_headers_beside_body();
     assert_eq!(values(&headers, "cache-control"), ["no-store"]);
-    assert_eq!(values(&headers, "vary"), Vec::<String>::new());
+    assert_eq!(values(&headers, "vary"), ["accept"]);
+}
+
+/// Whatever one of its responses says, a batch with an error is not kept.
+#[test]
+fn a_batch_with_an_error_is_never_kept() {
+    let mut failed = response(&[("cache-control", "public, max-age=5"), ("vary", "x-tenant")]);
+    failed.errors = vec![ServerError::new("no", None)];
+    let kept = response(&[("cache-control", "public, max-age=60")]);
+    let headers = BatchResponse::Batch(vec![kept, failed]).into_http();
+    let headers = headers.headers();
+    assert_eq!(values(headers, "cache-control"), ["no-store"]);
+    assert_eq!(values(headers, "vary"), ["x-tenant", "accept"]);
 }

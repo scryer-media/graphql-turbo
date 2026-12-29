@@ -10,7 +10,7 @@ name = "graphql-turbo-parser"
 readme = "../README.md"
 exclude = ["/tests/", "/benches/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "1.0.0"
+version = "2.0.0"
 
 [dependencies]
 graphql-turbo-value.workspace = true
@@ -18,9 +18,16 @@ indexmap.workspace = true
 serde = { workspace = true, optional = true }
 serde_core.workspace = true
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+stacker = { version = "0.1.25", optional = true }
+
 [features]
+# Add to the stack where there is little left for one more level of a document.
+grow-stack = ["dep:stacker"]
 # Serialize and deserialize the types of a parsed query.
 serde = ["dep:serde"]
+# Room in a plan for what is resolved after the response.
+incremental-delivery = []
 
 [dev-dependencies]
 serde_json.workspace = true

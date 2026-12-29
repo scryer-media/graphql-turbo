@@ -6,7 +6,7 @@ title: Cargo 特性
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "1.0.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
+graphql-turbo = { version = "2.0.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
 ```
 
 ## 请求
@@ -24,9 +24,11 @@ graphql-turbo = { version = "1.0.0", features = ["dataloader", "tokio", "graphiq
 | --- | --- |
 | `resolvers` | 执行请求所需的一切。默认启用。不带它的构建[只能写出模式](sdl_export.md#不带-resolver-的构建)。 |
 | `dynamic-schema` | [在运行时创建的模式](dynamic_schema.md)。 |
+| `incremental-delivery` | 用于查询和变更的 `@defer` 和 `@stream`，依据规范的一份草案。见 [HTTP 请求](http_requests.md#分部分的响应)。 |
 | `dataloader` | [DataLoader](dataloader.md)。 |
 | `tokio` | 提供 `TokioSpawner` 和 `TokioTimer`，用 Tokio 驱动加载器。还需单独启用 `dataloader`。 |
 | `regex` | [校验器](input_value_validators.md) `regex`。 |
+| `grow-stack` | 为[嵌套更深的请求](limits.md#更深的请求)增加栈。需要 C 编译器。 |
 
 ## 标量
 
@@ -34,12 +36,18 @@ graphql-turbo = { version = "1.0.0", features = ["dataloader", "tokio", "graphiq
 
 | 特性 | |
 | --- | --- |
-| `chrono`、`chrono-duration`、`chrono-local`、`chrono-tz` | `chrono` 和 `chrono-tz` 的类型。 |
-| `time`、`jiff` | 这些 crate 的类型。 |
+| `time` | `time` 0.3 的 `UtcDateTime`、`Timestamp`、`OffsetDateTime`、`Date`、`Time`、`PrimitiveDateTime` 和 `Duration`。 |
+| `jiff` | `jiff` 1 的 `Timestamp`、`ZonedDateTime`、`civil::Date`、`civil::Time`、`civil::DateTime`、`SignedDuration`、`Span` 和 `tz::TimeZone`。 |
+| `chrono` | `chrono` 的 `DateTime`、`NaiveDate`、`NaiveTime` 和 `NaiveDateTime`。 |
+| `chrono-duration` | `chrono` 的 `Duration`。 |
+| `chrono-local` | 不启用 `resolvers` 时的 `DateTime<Local>`；启用 `resolvers` 时已包含它。 |
+| `chrono-tz` | `chrono-tz` 的 `Tz`。 |
 | `uuid`、`url`、`bytes`、`secrecy` | 这些 crate 的类型。`resolvers` 会启用 `bytes`。 |
 | `decimal` | crate `rust_decimal` 的 `Decimal`。 |
 | `big-numbers` | `BigInt` 和 `BigDecimal`。 |
 | `string_number` | `StringNumber`。 |
+
+新的类型只会为 `time` 和 `jiff` 添加。`chrono` 和 `chrono-tz` 已不再维护，它们的特性会保留并继续可用。各类型的标量和文本见[其他 crate 的日期和时间](scalars.md#其他-crate-的日期和时间)。
 
 ## 扩展
 
@@ -59,8 +67,8 @@ graphql-turbo = { version = "1.0.0", features = ["dataloader", "tokio", "graphiq
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "1.0.0", default-features = false, features = ["resolvers", "sonic-rs"] }
-graphql-turbo-axum = { version = "1.0.0", default-features = false, features = ["sonic-rs"] }
+graphql-turbo = { version = "2.0.0", default-features = false, features = ["resolvers", "sonic-rs"] }
+graphql-turbo-axum = { version = "2.0.0", default-features = false, features = ["sonic-rs"] }
 ```
 
 ## 哈希表
@@ -71,6 +79,6 @@ graphql-turbo-axum = { version = "1.0.0", default-features = false, features = [
 
 | Crate | 特性 |
 | --- | --- |
-| `graphql-turbo-axum` | `serde_json`（默认）、`sonic-rs`、`ws` |
-| `graphql-turbo-actix-web` | `serde_json`（默认）、`sonic-rs`、`ws` |
+| `graphql-turbo-axum` | `serde_json`（默认）、`sonic-rs`、`incremental-delivery`、`ws` |
+| `graphql-turbo-actix-web` | `serde_json`（默认）、`sonic-rs`、`incremental-delivery`、`ws` |
 | `graphql-turbo-extras` | `email-address` 和 `serde_json`（默认）、`sonic-rs`、`opentelemetry` |

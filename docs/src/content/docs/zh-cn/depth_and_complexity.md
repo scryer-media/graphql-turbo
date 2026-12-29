@@ -147,4 +147,6 @@ assert_eq!(over.errors[0].sent_code().as_deref(), Some("QUERY_TOO_COMPLEX"));
 # }
 ```
 
+在接口上选择的字段，其复杂度是该字段在实现该接口的各个对象上的最大值。
+
 使用饱和运算，避免过大的参数导致开销溢出后变小。标量列表没有子字段，应直接按 `count` 计费。

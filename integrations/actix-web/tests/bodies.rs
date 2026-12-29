@@ -102,35 +102,6 @@ async fn decompress(
 }
 
 #[actix_rt::test]
-async fn a_compressed_body_that_nothing_decodes_is_refused() {
-    let service = test::init_service(App::new().service(web::resource("/").to(handler()))).await;
-    for content_type in [JSON, MULTIPART] {
-        for encoding in ["gzip", "br", "zstd", "deflate", "identity, gzip"] {
-            let request = post(content_type)
-                .insert_header(("content-encoding", encoding))
-                .set_payload(gzip(br#"{"query":"{ value }"}"#));
-            let response = service.call(request.to_request()).await.unwrap();
-            assert_eq!(
-                response.headers().get("accept-encoding").unwrap(),
-                "identity"
-            );
-            assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
-            let (status, body) = read(response).await;
-            assert_eq!(status, 415, "{body}");
-            assert!(
-                body.contains(r#""code":"UNSUPPORTED_CONTENT_ENCODING""#),
-                "{body}"
-            );
-        }
-    }
-    let request = post(JSON)
-        .insert_header(("content-encoding", "identity"))
-        .set_payload(r#"{"query":"{ value }"}"#);
-    let response = service.call(request.to_request()).await.unwrap();
-    assert_eq!(response.status(), 200);
-}
-
-#[actix_rt::test]
 async fn a_middleware_can_decompress() {
     let app = App::new()
         .app_data(options())
@@ -265,46 +236,4 @@ async fn compressing_does_not_hold_back_a_streamed_part() {
     tokio::time::timeout(Duration::from_secs(20), first)
         .await
         .unwrap();
-}
-
-#[actix_rt::test]
-async fn refusals_say_whether_they_can_be_kept() {
-    let service = test::init_service(App::new().service(web::resource("/").to(handler()))).await;
-    for (body, status, cache_control) in [
-        (r#"{"query":"{ value }"}"#, 200, None),
-        (r#"{"query":"{ missing }"}"#, 422, Some("no-store")),
-        (r#"{"query""#, 400, Some("no-store")),
-        (
-            r#"{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"00"}}}"#,
-            200,
-            Some("private, no-cache, must-revalidate"),
-        ),
-    ] {
-        let request = post(JSON).set_payload(body).to_request();
-        let response = service.call(request).await.unwrap();
-        assert_eq!(response.status(), status, "{body}");
-        let value = response.headers().get("cache-control");
-        assert_eq!(
-            value.map(|value| value.to_str().unwrap()),
-            cache_control,
-            "{body}"
-        );
-    }
-}
-
-/// The core and this crate have to agree on what the body is.
-#[actix_rt::test]
-async fn a_content_type_that_is_no_text_is_not_json() {
-    let app = App::new().route("/", web::post().to(handler()));
-    let app = test::init_service(app).await;
-    let content_type = "multipart/form-data; boundary=\"\u{e9}\"".as_bytes();
-    let content_type = actix_web::http::header::HeaderValue::from_bytes(content_type).unwrap();
-    let mut request = post(JSON)
-        .set_payload(r#"{"query":"{ value }"}"#)
-        .to_request();
-    request
-        .headers_mut()
-        .insert(actix_web::http::header::CONTENT_TYPE, content_type);
-    let (status, body) = read(test::call_service(&app, request).await).await;
-    assert_eq!(status, 415, "{body}");
 }

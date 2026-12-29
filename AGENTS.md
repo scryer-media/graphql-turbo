@@ -120,7 +120,7 @@ Query, variables, upload, WebSocket message: chosen by whoever sends them.
 
 ## Markdown
 
-- `CHANGELOG.md` `## Fork` records how this repository differs from the commit it was taken at. A change that adds to the difference notes it there, same commit. README, crate docs and the book follow a change that makes them wrong, same change.
+- `CHANGELOG.md` records every change a consumer can see, under the heading of the version it ships in (`## [<version>]`), same commit. No section for the difference from async-graphql: this is a hard fork. README, crate docs and the book follow a change that makes them wrong, same change.
 - Any other `.md` created, renamed, deleted or restructured: maintainer approval. This file included.
 - Plans, reports, handoffs, raw measurements: conversation or outside the repository. Never committed.
 

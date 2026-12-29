@@ -16,10 +16,11 @@ use syn::{
 
 use crate::{
     Mode,
+    args::Argument,
+    checked::{Checked, Variable},
     code::code,
     static_desc,
-    utils::{Text, mentions, odd_name, quiet, quiet_method, while_checked, without_lifetimes},
-    validators::{Check, Validators},
+    utils::{Text, mentions, odd_name, quiet, quiet_method},
 };
 
 /// An argument of a resolver.
@@ -29,9 +30,7 @@ pub struct Arg<'a> {
     pub ty: &'a Type,
     pub name: String,
     pub default: Option<TokenStream>,
-    pub process_with: &'a Option<Expr>,
-    pub validator: &'a Option<Validators>,
-    pub secret: bool,
+    pub marks: &'a Argument,
 }
 
 /// How many arguments the functions of the library take that call a method.
@@ -40,26 +39,36 @@ const MOST_BY_NAME: usize = 4;
 /// How many arguments the library reads at once.
 const MOST_ARGS: usize = 12;
 
-impl Arg<'_> {
+impl<'a> Arg<'a> {
     /// Whether the library can read it together with others.
     fn is_plain(&self) -> bool {
-        self.default.is_none() && !self.secret && Text::of(self.ty).is_none()
+        self.default.is_none() && !self.marks.secret && Text::of(self.ty).is_none()
     }
 
     fn has_code(&self) -> bool {
-        self.process_with.is_some() || self.validator.is_some()
+        self.checked().has_code()
     }
 
-    /// The value of an argument, or a return from the function around it.
-    fn value(&self, crate_name: &syn::Path, outcome: &Ident) -> TokenStream {
+    fn checked(&self) -> Checked<'a> {
+        Checked::new(&self.ident.ident, self.ty, self.marks)
+    }
+
+    /// Whether the resolver borrows it from the request.
+    fn is_lent(&self) -> bool {
+        Text::of(self.ty).is_some()
+    }
+
+    /// The value of an argument, or a return from the function around it. For one that
+    /// is lent and `is_first`, the reader does what `begin_args` does for others.
+    fn value(&self, crate_name: &syn::Path, outcome: &Ident, is_first: bool) -> TokenStream {
         let Self {
             name,
             default,
-            secret,
+            marks,
             ..
         } = self;
-        let stop = quote!(return #crate_name::resolver_utils::#outcome::stop(__err));
-        let fail = if *secret {
+        let stop = quote!(return #crate_name::__private::#outcome::stop(__err));
+        let fail = if marks.secret {
             code! {[stop]
                 ::std::result::Result::Err(mut __err) => {
                     __err.hide_value();
@@ -70,11 +79,15 @@ impl Arg<'_> {
             code!([stop] ::std::result::Result::Err(__err) => #stop,)
         };
         let borrowed = |text: Text| {
-            let name = match (text.is_optional, default.is_some()) {
-                (false, false) => "text",
-                (false, true) => "text_or",
-                (true, false) => "text_opt",
-                (true, true) => "text_opt_or",
+            let name = match (text.is_optional, default.is_some(), is_first) {
+                (false, false, false) => "text",
+                (false, false, true) => "first_text",
+                (false, true, false) => "text_or",
+                (false, true, true) => "first_text_or",
+                (true, false, false) => "text_opt",
+                (true, false, true) => "first_text_opt",
+                (true, true, false) => "text_opt_or",
+                (true, true, true) => "first_text_opt_or",
             };
             let value = match (text.is_optional, text.is_cow) {
                 (_, false) => quote!(value),
@@ -97,7 +110,7 @@ impl Arg<'_> {
             (None, None) => {
                 let ty = self.ty;
                 return code! {[crate_name, ty, name, fail]
-                    match #crate_name::resolver_utils::args::<(#ty,)>(__ctx, &[#name]) {
+                    match #crate_name::__private::some_args::<(#ty,)>(__ctx, &[#name]) {
                         ::std::result::Result::Ok((value,)) => value,
                         #fail
                     }
@@ -106,14 +119,14 @@ impl Arg<'_> {
         };
         match default {
             Some(default) => code! {[crate_name, function, name, value, default, fail]
-                match #crate_name::resolver_utils::#function (__ctx, #name) {
+                match #crate_name::__private::#function (__ctx, #name) {
                     ::std::result::Result::Ok(::std::option::Option::Some(value)) => #value,
                     ::std::result::Result::Ok(::std::option::Option::None) => #default,
                     #fail
                 }
             },
             None => code! {[crate_name, function, name, value, fail]
-                match #crate_name::resolver_utils::#function (__ctx, #name) {
+                match #crate_name::__private::#function (__ctx, #name) {
                     ::std::result::Result::Ok(value) => #value,
                     #fail
                 }
@@ -122,69 +135,31 @@ impl Arg<'_> {
     }
 
     /// The variable that it is read into.
-    fn variable(&self) -> std::borrow::Cow<'_, Ident> {
-        while_checked(&self.ident.ident, self.ty, self.has_code()).0
+    fn variable(&self) -> std::borrow::Cow<'a, Ident> {
+        self.checked().variable()
     }
 
     /// Reads the argument into a variable of its name, or returns from a
-    /// function that gives an `outcome`: a `Call`, or a `Subscribed`. If `is_read`
-    /// it is in its variable already.
+    /// function that gives an `outcome`: a `Call`, a `Subscribed` or a
+    /// `NotStarted`. If `is_read` it is in its variable already.
     fn read(&self, crate_name: &syn::Path, outcome: &Ident, is_read: bool) -> TokenStream {
-        let Self {
-            ident,
-            ty,
-            name,
-            process_with,
-            validator,
-            secret,
-            ..
-        } = self;
-        // A lifetime of the method has no name here.
-        let written = match Text::of(ty) {
-            Some(_) => without_lifetimes(ty),
-            None => ty.to_token_stream(),
-        };
-        let (ident, named) = while_checked(&ident.ident, &written, self.has_code());
-        let mutable = process_with.is_some().then(|| quote!(mut));
-        let odd = odd_name(&ident);
-        let read = if is_read {
-            mutable.map(|mutable| quote!(#odd let #mutable #ident = #ident;))
-        } else {
-            let value = self.value(crate_name, outcome);
-            Some(quote!(#odd let #mutable #ident: #written = #value;))
-        };
-        let process = process_with
-            .as_ref()
-            .map(|process| quote!(#process(&mut #ident);));
-        let validators = match validator {
-            Some(validators) => {
-                let create = match Text::of(ty) {
-                    Some(_) => Validators::create_text_validators,
-                    None => Validators::create_validators,
-                };
-                create(
-                    validators,
-                    (crate_name, quiet(&self.ident.ident)),
-                    quote!(&#ident),
-                    *secret,
-                    &|check| {
-                        let Check { result, complete } = check;
-                        code! {[result, crate_name, outcome, name, complete]
-                            if let ::std::result::Result::Err(__err) = #result {
-                                return #crate_name::resolver_utils::#outcome::fail(__ctx.arg_error(#name, __err #complete));
-                            }
-                        }
-                    },
-                )
-            }
-            None => TokenStream::new(),
-        };
-        code! {[read, process, validators, named]
-            #read
-            #process
-            #validators
-            #named
-        }
+        let name = &self.name;
+        self.checked().read(
+            crate_name,
+            &|Variable { mutable, ident, ty }| {
+                if !is_read {
+                    let value = self.value(crate_name, outcome, false);
+                    return quote!(let #mutable #ident: #ty = #value;);
+                }
+                mutable.map_or_else(TokenStream::new, |mutable| {
+                    quote!(let #mutable #ident = #ident;)
+                })
+            },
+            Some(quote!(__ctx.is_given(#name))),
+            &|err| {
+                code!([crate_name, outcome, name, err] return #crate_name::__private::#outcome::fail(__ctx.arg_error(#name, #err));)
+            },
+        )
     }
 }
 
@@ -231,7 +206,7 @@ impl Method<'_> {
         let Some(guard) = guard else {
             let constructor = self.constructor();
             let sent = self.sent(crate_name);
-            return code!([crate_name, constructor, sent, call] #crate_name::resolver_utils::#constructor(#sent #call));
+            return code!([crate_name, constructor, sent, call] #crate_name::__private::#constructor(#sent #call));
         };
         let check = check(crate_name, guard);
         let wait = self.is_async.then(|| quote!(.await));
@@ -242,7 +217,7 @@ impl Method<'_> {
         };
         let sent = sent_alone(crate_name);
         quote_spanned! {self.span()=>
-            #crate_name::resolver_utils::try_later(#sent, async move {
+            #crate_name::__private::try_later(#sent, async move {
                 #check
                 let result: #crate_name::Result<_> = #result;
                 result
@@ -276,7 +251,7 @@ impl Method<'_> {
         ident.set_span(self.at);
         let method = quote_spanned!(self.at=> Self::#ident);
         Some(code!([crate_name, function, sent, method; names]
-            #crate_name::resolver_utils::#function(#sent #method, self, __ctx, &[#(#names),*])))
+            #crate_name::__private::#function(#sent #method, self, __ctx, &[#(#names),*])))
     }
 
     /// What reads the arguments and makes a `Call` of the call of the method with them.
@@ -290,10 +265,14 @@ impl Method<'_> {
         {
             // A variable for it would be code to drop it, for a call that it is moved
             // into at once.
-            let value = arg.value(crate_name, &outcome);
+            let begin =
+                (!arg.is_lent()).then(|| quote!(#crate_name::__private::begin_args(__ctx);));
+            let value = arg.value(crate_name, &outcome, true);
             let call = quote_spanned!(self.at=> self.#ident(__ctx, #value));
-            return code!([crate_name, constructor, sent, call]
-                #crate_name::resolver_utils::#constructor(#sent #call));
+            return code! {[crate_name, constructor, sent, call, begin] {
+                #begin
+                #crate_name::__private::#constructor(#sent #call)
+            }};
         }
         let args = self.idents();
         let call = quote_spanned!(self.at=> self.#ident(__ctx, #(#args),*));
@@ -310,17 +289,21 @@ impl Method<'_> {
         {
             // Variables after a `let` would be code to drop them, for a call that they
             // are moved into at once.
-            let read = args_at_once(crate_name, &self.args);
+            let read = args_at_once(crate_name, "args", &self.args);
             let args = self.idents();
             return code! {[read, call, crate_name; args]
                 match #read {
                     ::std::result::Result::Ok((#(#args,)*)) => #call,
-                    ::std::result::Result::Err(__err) => #crate_name::resolver_utils::Call::stop(__err),
+                    ::std::result::Result::Err(__err) => #crate_name::__private::Call::stop(__err),
                 }
             };
         }
         let read = read_args(crate_name, &outcome, &self.args);
-        code!([read, call] { #read #call })
+        code! {[crate_name, read, call] {
+            #crate_name::__private::begin_args(__ctx);
+            #read
+            #call
+        }}
     }
 
     /// The proof that its future is `Send`, for one that is not proven with others.
@@ -339,7 +322,7 @@ impl Method<'_> {
 /// A function of the library, whose whole name is at `at`. That is where some errors about
 /// what it is called with are.
 pub fn located(crate_name: &syn::Path, function: &Ident, at: Span) -> TokenStream {
-    let name = quote!(#crate_name::resolver_utils::#function);
+    let name = quote!(#crate_name::__private::#function);
     let located = |mut token: TokenTree| {
         token.set_span(at);
         token
@@ -349,7 +332,7 @@ pub fn located(crate_name: &syn::Path, function: &Ident, at: Span) -> TokenStrea
 
 /// The proof for one future. Its type is that of what is next to it.
 fn sent_alone(crate_name: &syn::Path) -> TokenStream {
-    quote!(#crate_name::resolver_utils::sent(::std::marker::PhantomData))
+    quote!(#crate_name::__private::sent(::std::marker::PhantomData))
 }
 
 /// The same for a future and the stream that it gives.
@@ -415,7 +398,31 @@ struct Slot {
     cfg: Vec<Attribute>,
     name: String,
     body: TokenStream,
+    /// The guard of the field itself.
     guard: Option<TokenStream>,
+    /// Whether the guard of the object is not for it.
+    skips_object: bool,
+}
+
+/// What the attributes of a field say of its guards.
+#[derive(Clone, Copy, Default)]
+pub struct FieldGuard<'a> {
+    pub guard: Option<&'a Expr>,
+    pub skip_object_guard: bool,
+}
+
+/// The guard that is for all fields of an object.
+struct ObjectGuard {
+    ask: TokenStream,
+    /// Whether it may look at the object.
+    each: bool,
+}
+
+/// Something with fields that are the object's as well.
+struct Flattened {
+    cfg: Vec<Attribute>,
+    body: TokenStream,
+    skips_object: bool,
 }
 
 /// A field that the struct of an object has.
@@ -427,6 +434,20 @@ pub struct Held {
     pub description: String,
     /// A `FieldExtra`, if it is not at its default.
     pub extra: Option<TokenStream>,
+}
+
+/// Whether a guard may look at the object that has the field. A macro may read `self` out
+/// of a string, so one with that in it counts as well.
+fn may_read_object(guard: &Expr) -> bool {
+    fn reads(tokens: TokenStream) -> bool {
+        tokens.into_iter().any(|token| match token {
+            TokenTree::Ident(ident) => ident == "self",
+            TokenTree::Group(group) => reads(group.stream()),
+            TokenTree::Literal(literal) => literal.to_string().contains("self"),
+            TokenTree::Punct(_) => false,
+        })
+    }
+    reads(guard.to_token_stream())
 }
 
 /// The fields of an object.
@@ -442,8 +463,13 @@ pub struct Table {
     /// The methods whose futures one proof is for.
     sent: Sent,
     batches: Vec<Slot>,
+    /// Which of these have a guard that gives one answer for all objects.
+    guarded_once: Vec<usize>,
     parts: Vec<TokenStream>,
-    flattened: Vec<(Vec<Attribute>, TokenStream)>,
+    flattened: Vec<Flattened>,
+    object_guard: Option<ObjectGuard>,
+    /// Whether it is of a `ComplexObject` impl.
+    is_complex: bool,
     /// Methods the slots call, for an `impl` of the type itself.
     shims: Vec<TokenStream>,
     /// Methods of the user that a slot calls something else for.
@@ -461,10 +487,21 @@ impl Table {
             now: 0,
             sent: Sent::default(),
             batches: Vec::new(),
+            guarded_once: Vec::new(),
             parts: Vec::new(),
             flattened: Vec::new(),
+            object_guard: None,
+            is_complex: false,
             shims: Vec::new(),
             outer: Vec::new(),
+        }
+    }
+
+    /// The same for a `ComplexObject` impl.
+    pub fn of_complex(crate_name: &syn::Path, mode: Mode) -> Self {
+        Self {
+            is_complex: true,
+            ..Self::new(crate_name, mode)
         }
     }
 
@@ -476,14 +513,24 @@ impl Table {
             && self.flattened.is_empty()
     }
 
+    /// Sets the guard of the object, which the library asks before that of a field. It has
+    /// one slot, however many fields there are.
+    pub fn guard_object(&mut self, guard: Option<&Expr>) {
+        self.object_guard = guard.map(|guard| ObjectGuard {
+            ask: ask(&self.crate_name, guard),
+            each: may_read_object(guard),
+        });
+    }
+
     /// Adds a field that the struct has.
-    pub fn hold(&mut self, entry: Held, guard: Option<&Expr>) {
-        let guard = self.guard(guard, &[]);
+    pub fn hold(&mut self, entry: Held, guards: FieldGuard<'_>) {
+        let guard = self.guard(guards.guard, &[]);
         self.held.push(Slot {
             cfg: Vec::new(),
             name: String::new(),
             body: TokenStream::new(),
             guard,
+            skips_object: guards.skip_object_guard,
         });
         self.entries.push(entry);
     }
@@ -501,22 +548,23 @@ impl Table {
         self.mode == Mode::Full
             && !self.held.is_empty()
             && self.only_holds()
+            && self.object_guard.is_none()
             && self.held.iter().all(|slot| slot.guard.is_none())
     }
 
     /// The names and the descriptions of the fields that it holds, and an entry for each
     /// that has something else.
     fn held_texts(&self) -> (String, Vec<TokenStream>) {
-        let texts: Vec<_> = self
-            .entries
-            .iter()
-            .map(|it| format!("{}\0{}", it.name, it.description))
-            .collect();
+        let mut texts = String::new();
+        for it in &self.entries {
+            static_desc::push_text(&mut texts, &it.name);
+            static_desc::push_text(&mut texts, &it.description);
+        }
         let more = self.entries.iter().enumerate().filter_map(|(index, it)| {
             let (index, extra) = (Literal::usize_unsuffixed(index), it.extra.as_ref()?);
             Some(quote!((#index, #extra)))
         });
-        (texts.join("\0"), more.collect())
+        (texts, more.collect())
     }
 
     /// All there is to an object that only holds its fields and is described with these,
@@ -531,11 +579,11 @@ impl Table {
         let (texts, more) = self.held_texts();
         let desc_more = desc.more_or(crate_name, !more.is_empty());
         let more = desc_more
-            .map(|desc| code!([crate_name, desc; more] #crate_name::resolver_utils::HeldMore(&[ #(#more),* ], #desc)));
+            .map(|desc| code!([crate_name, desc; more] #crate_name::__private::HeldMore(&[ #(#more),* ], #desc)));
         if more.as_ref().is_some_and(static_desc::mentions_self) {
             return None;
         }
-        let (name, description) = (&desc.qualified, &desc.description);
+        let (name, description) = (&desc.listed, &desc.description);
         let count = Literal::usize_unsuffixed(self.entries.len());
         let places = places(self.entries.iter().map(|it| (&it.field, it.at)));
         let allow = allow_unsafe(internal);
@@ -568,10 +616,10 @@ impl Table {
     }
 
     /// Adds a field whose value is made each time it is asked for.
-    pub fn make(&mut self, name: String, value: TokenStream, guard: Option<&Expr>) {
+    pub fn make(&mut self, name: String, value: TokenStream, guards: FieldGuard<'_>) {
         let crate_name = &self.crate_name;
-        let body = quote!(#crate_name::resolver_utils::now(#value));
-        let guard = self.guard(guard, &[]);
+        let body = quote!(#crate_name::__private::now(#value));
+        let guard = self.guard(guards.guard, &[]);
         self.add_call(
             false,
             Slot {
@@ -579,6 +627,7 @@ impl Table {
                 name,
                 body,
                 guard,
+                skips_object: guards.skip_object_guard,
             },
         );
     }
@@ -593,9 +642,9 @@ impl Table {
     }
 
     /// Adds a field with a resolver.
-    pub fn call(&mut self, name: String, method: Method<'_>, guard: Option<&Expr>) {
+    pub fn call(&mut self, name: String, method: Method<'_>, guards: FieldGuard<'_>) {
         let crate_name = &self.crate_name;
-        let guard = self.guard(guard, &method.args);
+        let guard = self.guard(guards.guard, &method.args);
         let ident = method.ident;
         let body = if method.is_async {
             // What the type of its future is has to be known where the proof is, so
@@ -621,7 +670,7 @@ impl Table {
             let call = method.call(crate_name, None);
             self.shims.push(code! {[shim, crate_name, call; cfg]
                 #(#cfg)*
-                fn #shim<'__gql>(&'__gql self, __ctx: &'__gql #crate_name::Context<'__gql>) -> #crate_name::resolver_utils::Call<'__gql> {
+                fn #shim<'__gql>(&'__gql self, __ctx: &'__gql #crate_name::Context<'__gql>) -> #crate_name::__private::Call<'__gql> {
                     #call
                 }
             });
@@ -635,14 +684,18 @@ impl Table {
                 name,
                 body,
                 guard,
+                skips_object: guards.skip_object_guard,
             },
         );
     }
 
     /// Adds a field with a resolver that takes many objects at once.
-    pub fn batch(&mut self, name: String, method: Method<'_>, guard: Option<&Expr>) {
+    pub fn batch(&mut self, name: String, method: Method<'_>, guards: FieldGuard<'_>) {
         let crate_name = &self.crate_name;
-        let guard = self.guard(guard, &method.args);
+        if guards.guard.is_some_and(|guard| !may_read_object(guard)) {
+            self.guarded_once.push(self.batches.len());
+        }
+        let guard = self.guard(guards.guard, &method.args);
         let (ident, constructor, shim) = (method.ident, method.constructor(), method.shim());
         let sent = method.sent(crate_name);
         let read = read_args(
@@ -660,12 +713,12 @@ impl Table {
             .push(code! {[shim, crate_name, read, constructor, future, sent]
                 fn #shim<'__gql>(
                     &'__gql self,
-                    __objects: &'__gql [#crate_name::resolver_utils::ObjectRef<'__gql>],
+                    __objects: &'__gql [#crate_name::__private::ObjectRef<'__gql>],
                     __ctx: &'__gql #crate_name::Context<'__gql>,
-                ) -> #crate_name::resolver_utils::Call<'__gql> {
+                ) -> #crate_name::__private::Call<'__gql> {
                     #read
-                    let __objects = #crate_name::resolver_utils::batch_objects(self, __objects);
-                    #crate_name::resolver_utils::#constructor(#sent #future)
+                    let __objects = #crate_name::__private::batch_objects(self, __objects);
+                    #crate_name::__private::#constructor(#sent #future)
                 }
             });
         self.batches.push(Slot {
@@ -673,39 +726,49 @@ impl Table {
             name,
             body: quote!(self.#shim(__objects, __ctx)),
             guard,
+            skips_object: guards.skip_object_guard,
         });
     }
 
     /// Adds an object whose fields are this one's as well: `value` is a
-    /// reference to it.
-    pub fn part(&mut self, value: TokenStream) {
+    /// reference to it. The library looks for fields in one without a guard while it plans.
+    pub fn part(&mut self, value: TokenStream, guards: FieldGuard<'_>) {
         let crate_name = &self.crate_name;
-        self.parts
-            .push(quote!(#crate_name::resolver_utils::Output::view(#value)));
-    }
-
-    /// Adds such an object that has a guard: `value` is a reference to it.
-    pub fn guarded_part(&mut self, value: TokenStream, guard: &Expr) {
-        let check = check(&self.crate_name, guard);
-        let crate_name = &self.crate_name;
-        let sent = sent_alone(crate_name);
-        self.flattened.push((
-            Vec::new(),
-            code! {[crate_name, check, value, sent]
-                #crate_name::resolver_utils::try_later(#sent, async move {
-                    #check
-                    ::std::result::Result::Ok::<_, #crate_name::Error>(#value)
-                })
-            },
-        ));
+        let is_guarded = self.object_guard.is_some() && !guards.skip_object_guard;
+        let body = match guards.guard {
+            Some(guard) => {
+                let check = check(crate_name, guard);
+                let sent = sent_alone(crate_name);
+                code! {[crate_name, check, value, sent]
+                    #crate_name::__private::try_later(#sent, async move {
+                        #check
+                        ::std::result::Result::Ok::<_, #crate_name::Error>(#value)
+                    })
+                }
+            }
+            None if is_guarded => quote!(#crate_name::__private::now(#value)),
+            None => {
+                let part = quote!(#crate_name::__private::Output::view(#value));
+                return self.parts.push(part);
+            }
+        };
+        self.flattened.push(Flattened {
+            cfg: Vec::new(),
+            body,
+            skips_object: guards.skip_object_guard,
+        });
     }
 
     /// Adds a resolver that returns such an object.
-    pub fn flatten(&mut self, method: Method<'_>, guard: Option<&Expr>) {
+    pub fn flatten(&mut self, method: Method<'_>, guards: FieldGuard<'_>) {
         let ident = method.ident;
         let call = quote_spanned!(method.span()=> self.#ident(__ctx));
-        let call = method.guarded_call(&self.crate_name, call, guard);
-        self.flattened.push((method.cfg, call));
+        let body = method.guarded_call(&self.crate_name, call, guards.guard);
+        self.flattened.push(Flattened {
+            cfg: method.cfg,
+            body,
+            skips_object: guards.skip_object_guard,
+        });
     }
 
     /// The code that asks a guard, which reads the arguments it uses.
@@ -718,16 +781,14 @@ impl Table {
             .filter(|arg| mentions(tokens.clone(), &arg.ident.ident))
             .cloned()
             .collect();
-        let guard = in_block(crate_name, expr);
         if args.is_empty() {
-            return Some(
-                code!([crate_name, guard] #crate_name::resolver_utils::Call::guard(#guard, __ctx)),
-            );
+            return Some(ask(crate_name, expr));
         }
+        let guard = in_block(crate_name, expr);
         let read = read_args(crate_name, &Ident::new("Call", Span::call_site()), &args);
         Some(code!([read, crate_name, guard] {
             #read
-            #crate_name::resolver_utils::Call::check(async move {
+            #crate_name::__private::Call::check(async move {
                 #crate_name::Guard::check(&#guard, __ctx).await
             })
         }))
@@ -735,6 +796,22 @@ impl Table {
 
     fn slots(&self) -> impl Iterator<Item = &Slot> {
         self.held.iter().chain(&self.calls).chain(&self.batches)
+    }
+
+    /// The slots of the fields that the guard of the object is not for, and after these the
+    /// same for `flattened`. Only of a `ComplexObject` impl it is not known here whether
+    /// the object has one.
+    fn skips(&self) -> Vec<Literal> {
+        if self.object_guard.is_none() && !self.is_complex {
+            return Vec::new();
+        }
+        let slots = self.slots().map(|slot| slot.skips_object);
+        let flattened = self.flattened.iter().map(|it| it.skips_object);
+        (0..)
+            .zip(slots.chain(flattened))
+            .filter(|(_, skips)| *skips)
+            .map(|(number, _)| Literal::u16_unsuffixed(number))
+            .collect()
     }
 
     /// The table. `complex` is that of a `ComplexObject`.
@@ -747,7 +824,7 @@ impl Table {
         let crate_name = &self.crate_name;
         let mut sets = Vec::new();
         if let Some(name) = name {
-            sets.push(quote!(name: #crate_name::resolver_utils::ObjectName::#name));
+            sets.push(quote!(name: #crate_name::__private::ObjectName::#name));
         }
         if serial {
             sets.push(quote!(serial: true));
@@ -773,6 +850,23 @@ impl Table {
         if !guards.is_empty() {
             sets.push(quote!(guards: &[ #(#guards),* ]));
         }
+        if let Some(ObjectGuard { each, .. }) = &self.object_guard {
+            let asked = match each {
+                true => quote!(Each),
+                false => quote!(Once),
+            };
+            sets.push(quote!(object_guard: #crate_name::__private::Asked::#asked));
+        }
+        let skips = self.skips();
+        if !skips.is_empty() {
+            sets.push(quote!(skips: &[ #(#skips),* ]));
+        }
+        if !self.guarded_once.is_empty() {
+            let from = self.held.len() + self.calls.len();
+            let slots = self.guarded_once.iter();
+            let slots = slots.map(|slot| Literal::usize_unsuffixed(from + slot));
+            sets.push(quote!(guards_once: &[ #(#slots),* ]));
+        }
         for (key, count) in [
             (quote!(now), self.now),
             (quote!(parts), self.parts.len()),
@@ -787,9 +881,9 @@ impl Table {
             sets.push(code!([complex] complex: ::std::option::Option::Some(#complex)));
         }
         code! {[crate_name; sets]
-            &#crate_name::resolver_utils::ObjectTable {
+            &#crate_name::__private::ObjectTable {
                 #(#sets,)*
-                ..#crate_name::resolver_utils::ObjectTable::EMPTY
+                ..#crate_name::__private::ObjectTable::EMPTY
             }
         }
     }
@@ -800,7 +894,7 @@ impl Table {
     pub fn methods(&self, complex: bool) -> TokenStream {
         let crate_name = &self.crate_name;
         let context = quote!(__ctx: &'__gql #crate_name::Context<'__gql>);
-        let call = quote!(#crate_name::resolver_utils::Call<'__gql>);
+        let call = quote!(#crate_name::__private::Call<'__gql>);
         let next = |method: TokenStream, from: usize, args: TokenStream| {
             let slot = if from == 0 {
                 quote!(slot)
@@ -808,15 +902,15 @@ impl Table {
                 let from = Literal::usize_unsuffixed(from);
                 quote!(slot.wrapping_sub(#from))
             };
-            code!([crate_name, method, slot, args] <Self as #crate_name::ComplexObject>::#method(self, #slot, #args))
+            code!([crate_name, method, slot, args] <Self as #crate_name::__private::ComplexObject>::#method(self, #slot, #args))
         };
         let len = self.slots().count();
         let mut methods = Vec::new();
 
         if !self.held.is_empty() {
             methods.push(code! {[crate_name]
-                fn held(&self, slot: ::std::primitive::u16) -> #crate_name::resolver_utils::View<'_> {
-                    #crate_name::resolver_utils::held(self, slot)
+                fn held(&self, slot: ::std::primitive::u16) -> #crate_name::__private::View<'_> {
+                    #crate_name::__private::held(self, slot)
                 }
             });
         }
@@ -824,7 +918,7 @@ impl Table {
         let other = if complex {
             next(quote!(call), len, quote!(__ctx))
         } else {
-            quote!(#crate_name::resolver_utils::Call::none())
+            quote!(#crate_name::__private::Call::none())
         };
         let sent = self.sent.prove(crate_name);
         methods.extend(
@@ -841,7 +935,7 @@ impl Table {
         let other = if complex {
             next(quote!(guard), len, quote!(__ctx))
         } else {
-            quote!(#crate_name::resolver_utils::Call::refuse(__ctx))
+            quote!(#crate_name::__private::Call::refuse(__ctx))
         };
         methods.extend(choose(self.guard_arms(), other, complex).map(|body| {
             code! {[context, call, body]
@@ -854,7 +948,7 @@ impl Table {
         let other = if complex {
             next(quote!(batch), len, quote!(__objects, __ctx))
         } else {
-            quote!(#crate_name::resolver_utils::Call::none())
+            quote!(#crate_name::__private::Call::none())
         };
         let from = self.held.len() + self.calls.len();
         methods.extend(
@@ -863,7 +957,7 @@ impl Table {
                     fn batch<'__gql>(
                         &'__gql self,
                         slot: ::std::primitive::u16,
-                        __objects: &'__gql [#crate_name::resolver_utils::ObjectRef<'__gql>],
+                        __objects: &'__gql [#crate_name::__private::ObjectRef<'__gql>],
                         #context,
                     ) -> #call {
                         #body
@@ -883,10 +977,10 @@ impl Table {
                 })
                 .collect::<Vec<_>>();
             methods.push(code! {[crate_name; arms]
-                fn part(&self, slot: ::std::primitive::u16) -> #crate_name::resolver_utils::View<'_> {
+                fn part(&self, slot: ::std::primitive::u16) -> #crate_name::__private::View<'_> {
                     match slot {
                         #(#arms)*
-                        _ => #crate_name::resolver_utils::View::null(),
+                        _ => #crate_name::__private::View::null(),
                     }
                 }
             });
@@ -896,7 +990,7 @@ impl Table {
             .flattened
             .iter()
             .enumerate()
-            .map(|(number, (cfg, body))| {
+            .map(|(number, Flattened { cfg, body, .. })| {
                 let number = Literal::usize_unsuffixed(number);
                 quote!(#(#cfg)* #number => #body,)
             })
@@ -904,7 +998,7 @@ impl Table {
         let other = if complex {
             next(quote!(flattened), self.flattened.len(), quote!(__ctx))
         } else {
-            quote!(#crate_name::resolver_utils::Call::none())
+            quote!(#crate_name::__private::Call::none())
         };
         methods.extend(choose(arms, other, complex).map(|body| {
             code! {[context, call, body]
@@ -932,6 +1026,15 @@ impl Table {
                 Some((_, numbers, ..)) => numbers.push(number),
                 None => arms.push((text, vec![number], &slot.cfg, guard)),
             }
+        }
+        if let Some(ObjectGuard { ask, .. }) = &self.object_guard {
+            // No field has this slot. That of an impl goes on after those of the object,
+            // which has a guard at the last one itself.
+            let number = match self.is_complex {
+                true => Literal::usize_unsuffixed(self.slots().count()),
+                false => Literal::u16_unsuffixed(u16::MAX),
+            };
+            arms.push((String::new(), vec![number], &[], ask));
         }
         arms.into_iter()
             .map(|(_, numbers, cfg, guard)| code!([guard; cfg, numbers] #(#cfg)* #(#numbers)|* => #guard,))
@@ -1080,8 +1183,8 @@ pub fn fields_impl(
     let allow = allow_unsafe(internal);
     code! {[allow, generics, crate_name, name, ty, where_clause, entries, table]
         #allow
-        impl #generics #crate_name::resolver_utils::#name for #ty #where_clause {
-            const FIELDS: #crate_name::resolver_utils::Fields<Self, #crate_name::resolver_utils::#entries> = #table;
+        impl #generics #crate_name::__private::#name for #ty #where_clause {
+            const FIELDS: #crate_name::__private::Fields<Self, #crate_name::__private::#entries> = #table;
         }
     }
 }
@@ -1099,12 +1202,12 @@ pub fn where_self(clause: Option<&syn::WhereClause>, bound: Option<TokenStream>)
 
 /// The entries of the table of an object's fields.
 pub fn held_entries(crate_name: &syn::Path, ty: &TokenStream) -> TokenStream {
-    code!([ty, crate_name] <#ty as #crate_name::resolver_utils::HeldFields>::FIELDS.entries())
+    code!([ty, crate_name] <#ty as #crate_name::__private::HeldFields>::FIELDS.entries())
 }
 
 /// The name of a field. It is empty when the field is not compiled in, so that
 /// the slots of the others stay the same.
-fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
+pub fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
     if cfg.is_empty() {
         return quote!(#name);
     }
@@ -1118,11 +1221,13 @@ fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
     }
 }
 
-/// The call of the library that reads these arguments, all of them plain ones.
-fn args_at_once(crate_name: &syn::Path, args: &[Arg<'_>]) -> TokenStream {
+/// The call of the function of the library that reads these arguments, all of them plain ones:
+/// `args` for all that a field has, or `some_args`.
+fn args_at_once(crate_name: &syn::Path, function: &str, args: &[Arg<'_>]) -> TokenStream {
     let types = args.iter().map(|arg| arg.ty).collect::<Vec<_>>();
     let names = args.iter().map(|arg| &arg.name).collect::<Vec<_>>();
-    code!([crate_name; types, names] #crate_name::resolver_utils::args::<(#(#types,)*)>(__ctx, &[#(#names),*]))
+    let function = Ident::new(function, Span::call_site());
+    code!([crate_name, function; types, names] #crate_name::__private::#function::<(#(#types,)*)>(__ctx, &[#(#names),*]))
 }
 
 /// Reads arguments into variables of their names, or returns an `outcome` from the
@@ -1149,14 +1254,14 @@ pub fn read_args(crate_name: &syn::Path, outcome: &Ident, args: &[Arg<'_>]) -> T
             continue;
         }
         let (now, later) = rest.split_at(count);
-        let values = args_at_once(crate_name, now);
+        let values = args_at_once(crate_name, "some_args", now);
         let names = now.iter().map(Arg::variable).collect::<Vec<_>>();
         let odd = names.iter().find_map(|name| odd_name(name));
         read.extend(code! {[odd, values, crate_name, outcome; names]
             #odd
             let (#(#names,)*) = match #values {
                 ::std::result::Result::Ok(values) => values,
-                ::std::result::Result::Err(err) => return #crate_name::resolver_utils::#outcome::stop(err),
+                ::std::result::Result::Err(err) => return #crate_name::__private::#outcome::stop(err),
             };
         });
         for arg in now {
@@ -1187,6 +1292,12 @@ fn in_block(crate_name: &syn::Path, guard: &Expr) -> Group {
     let mut block = Group::new(Delimiter::Brace, block);
     block.set_span(Span::call_site().located_at(at));
     block
+}
+
+/// A `Call` that asks a guard which uses no arguments.
+pub fn ask(crate_name: &syn::Path, guard: &Expr) -> TokenStream {
+    let guard = in_block(crate_name, guard);
+    code!([crate_name, guard] #crate_name::__private::Call::guard(#guard, __ctx))
 }
 
 /// Asks a guard, in a future that returns a `Result`.
@@ -1232,7 +1343,7 @@ impl ObjectImpl<'_> {
         } = self;
         if table.mode == Mode::SchemaOnly {
             return code! {[generics, crate_name, ty, where_clause]
-                impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {}
+                impl #generics #crate_name::__private::Output for #ty #where_clause {}
 
                 impl #generics #crate_name::ObjectType for #ty #where_clause {}
             };
@@ -1241,15 +1352,15 @@ impl ObjectImpl<'_> {
         let plain = !(*serial || *complex || *is_dyn || !methods.is_empty()) && table.is_plain();
         if plain {
             let view = if *tabled {
-                code!([crate_name] #crate_name::resolver_utils::View::plain(#crate_name::resolver_utils::plain(self)))
+                code!([crate_name] #crate_name::__private::View::plain(#crate_name::__private::plain(self)))
             } else {
-                code!([crate_name] #crate_name::resolver_utils::View::plain(#crate_name::resolver_utils::plain_coded(self)))
+                code!([crate_name] #crate_name::__private::View::plain(#crate_name::__private::plain_coded(self)))
             };
             let lazily = static_desc::lazily();
             return code! {[generics, crate_name, ty, where_clause, lazily, view]
-                impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {
+                impl #generics #crate_name::__private::Output for #ty #where_clause {
                     #lazily
-                    fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                    fn view(&self) -> #crate_name::__private::View<'_> {
                         #view
                     }
                 }
@@ -1257,17 +1368,17 @@ impl ObjectImpl<'_> {
                 impl #generics #crate_name::ObjectType for #ty #where_clause {}
             };
         }
-        let more = complex.then(|| quote!(<Self as #crate_name::ComplexObject>::TABLE));
+        let more = complex.then(|| quote!(<Self as #crate_name::__private::ComplexObject>::TABLE));
         let entries = table.table(Some(name.clone()), *serial, more);
         let slots = table.methods(*complex);
         let view = if *is_dyn {
-            quote!(#crate_name::resolver_utils::View::object_ref)
+            quote!(#crate_name::__private::View::object_ref)
         } else {
-            quote!(#crate_name::resolver_utils::object)
+            quote!(#crate_name::__private::object)
         };
         code! {[generics, crate_name, ty, where_clause, entries, slots, methods, view]
-            impl #generics #crate_name::resolver_utils::ContainerType for #ty #where_clause {
-                fn table(&self) -> &'static #crate_name::resolver_utils::ObjectTable {
+            impl #generics #crate_name::__private::ContainerType for #ty #where_clause {
+                fn table(&self) -> &'static #crate_name::__private::ObjectTable {
                     const { #entries }
                 }
 
@@ -1275,8 +1386,8 @@ impl ObjectImpl<'_> {
                 #methods
             }
 
-            impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {
-                fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+            impl #generics #crate_name::__private::Output for #ty #where_clause {
+                fn view(&self) -> #crate_name::__private::View<'_> {
                     #view(self)
                 }
             }

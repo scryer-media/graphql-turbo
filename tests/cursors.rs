@@ -139,6 +139,30 @@ async fn cursors_come_back() {
     }
 }
 
+/// `[]` in a cursor is less than three bytes, and a value of its own in memory.
+#[tokio::test]
+async fn a_cursor_has_so_many_values_only() {
+    type Any = OpaqueCursor<serde_json::Value>;
+
+    // The list is one of them.
+    let cursor = |values: usize| {
+        let list = serde_json::Value::from(vec![serde_json::Value::from(0); values - 1]);
+        OpaqueCursor(list).encode_cursor().unwrap()
+    };
+    let OpaqueCursor(list) = Any::decode_cursor(&cursor(10_000)).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 9_999);
+    let err = Any::decode_cursor(&cursor(10_001)).err().unwrap();
+    assert_eq!(err.downcast_ref(), Some(&OpaqueCursorError::TooManyValues));
+    let err = Any::decode_cursor("*").err().unwrap();
+    assert_eq!(err.downcast_ref(), Some(&OpaqueCursorError::Base64));
+
+    let after = Some(cursor(10_001));
+    let page = query_with(after, None, None, None, |after: Option<Any>, _, _, _| {
+        std::future::ready(Ok::<_, Error>(after.is_some()))
+    });
+    assert_eq!(page.await.unwrap_err().code, Some(ErrorCode::BadUserInput));
+}
+
 /// A cursor that cannot be written is an error at its field, and not an empty
 /// cursor, which is one that a client would send back.
 #[tokio::test]

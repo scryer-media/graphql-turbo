@@ -44,7 +44,7 @@ fn chain(length: usize, last: &str) -> String {
 }
 
 /// More fragments than there can be calls on the stack.
-const LONG: usize = 20_000;
+const LONG: usize = 15_000;
 
 #[tokio::test]
 async fn a_long_chain_of_unused_fragments() {
@@ -64,7 +64,6 @@ async fn a_long_chain_of_unused_fragments() {
 #[tokio::test]
 async fn a_long_chain_of_fragments_that_ends_where_it_began() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-        .limit_recursive_depth(LONG)
         .finish()
         .unwrap();
     let query = "query A { value } query B { ...F0 }\n".to_string() + &chain(LONG, "...F0");
@@ -113,6 +112,11 @@ async fn many_operations_that_use_the_same_fragments() {
     let request = |query| Request::new(query).operation_name("Q0");
 
     let response = schema.execute(request(build(COUNT))).await;
+    // What is allowed grows with the document, so there is no `limit` to tell.
+    assert_eq!(
+        serde_json::to_value(&response.errors[0]).unwrap()["extensions"],
+        serde_json::json!({"code": "TOO_MANY_FRAGMENT_VISITS"})
+    );
     assert_eq!(
         messages(response),
         ["Too many operations use the same fragments."]
@@ -200,9 +204,9 @@ async fn check_limit(
 #[tokio::test]
 async fn limits_are_for_the_selected_operation() {
     check_limit(
-        |schema| schema.limit_recursive_depth(1),
+        |schema| schema.limit_nested_selections(1),
         "{ ... { ... { value } } }",
-        "The recursion depth of the query cannot be greater than `1`",
+        "The selection sets of the query cannot be nested deeper than `1`",
     )
     .await;
     check_limit(
@@ -268,7 +272,7 @@ async fn a_long_chain_of_an_unselected_operation() {
     let request = Request::new(&query).operation_name("B");
     assert_eq!(
         messages(schema.execute(request).await),
-        ["35:23 The recursion depth of the query cannot be greater than `32`"]
+        ["131:24 The selection sets of the query cannot be nested deeper than `128`"]
     );
 
     // The rule for the root of a subscription follows the chain as well.
@@ -426,7 +430,7 @@ async fn a_variable_in_a_one_of_is_not_nullable() {
 
 #[tokio::test]
 async fn a_one_of_has_one_field_whatever_the_variables_are() {
-    let one = "\"by\", Oneof input objects requires have exactly one field";
+    let one = "\"by\", Oneof input objects require exactly one field";
     let null = "\"by\", Oneof Input Objects require that exactly one field must be supplied and that field must not be null";
 
     for (query, message) in [
@@ -458,9 +462,7 @@ async fn literals_are_checked_around_variables() {
     let query = "query($by: By!) { filter(filters: { by: $by }) }";
     assert_eq!(
         search(query, value!({ "by": { "id": 1, "name": "a" } })).await,
-        [
-            "1:7 Invalid value for variable \"by\", Oneof input objects requires have exactly one field"
-        ]
+        ["1:7 Invalid value for variable \"by\", Oneof input objects require exactly one field"]
     );
 }
 

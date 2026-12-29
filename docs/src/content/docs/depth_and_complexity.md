@@ -147,4 +147,6 @@ assert_eq!(over.errors[0].sent_code().as_deref(), Some("QUERY_TOO_COMPLEX"));
 # }
 ```
 
+A field that is selected on an interface has the greatest complexity that it has for one of the objects that implement the interface.
+
 Use saturating arithmetic so a large argument cannot wrap the cost back to a small number. For a list of scalars there are no subfields, so charge for `count` directly.

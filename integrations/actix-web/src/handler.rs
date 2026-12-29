@@ -1,23 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use actix_http::{
-    StatusCode,
-    header::{CACHE_CONTROL, HeaderValue, VARY},
-};
 use actix_web::{Handler, HttpRequest, HttpResponse, Result, web};
-use futures_util::{
-    FutureExt, StreamExt,
-    future::{self, LocalBoxFuture},
-    stream::{self, BoxStream},
-};
-use graphql_turbo::{
-    AnyExecutor, BatchRequest, Data, Executor, Response,
-    http::{accepts_multipart_mixed, create_multipart_mixed_stream},
-    runtime::TokioTimer,
-};
+use futures_util::future::{FutureExt, LocalBoxFuture};
+use graphql_turbo::{AnyExecutor, Data, Executor, http::RequestOptions};
 
 use crate::request;
 
@@ -25,6 +13,7 @@ use crate::request;
 #[derive(Clone)]
 pub struct GraphQL {
     executor: AnyExecutor,
+    options: Option<Arc<RequestOptions>>,
     request_data: Option<RequestData>,
 }
 
@@ -36,7 +25,18 @@ impl GraphQL {
     pub fn new(executor: impl Executor) -> Self {
         Self {
             executor: executor.into_any(),
+            options: None,
             request_data: None,
+        }
+    }
+
+    /// Set what is accepted as a request. By default this comes from the
+    /// [`RequestOptions`] in the `app_data`, if there are some.
+    #[must_use]
+    pub fn options(self, options: RequestOptions) -> Self {
+        Self {
+            options: Some(Arc::new(options)),
+            ..self
         }
     }
 
@@ -88,71 +88,22 @@ impl Handler<(HttpRequest, web::Payload)> for GraphQL {
     type Future = LocalBoxFuture<'static, Self::Output>;
 
     fn call(&self, (http_req, payload): (HttpRequest, web::Payload)) -> Self::Future {
-        // If the client takes the responses as the parts of a `multipart/mixed`
-        // body.
-        let mixed = wants_parts(&http_req);
-        let mut options = request::options(&http_req);
-        options.allow_batch &= !mixed;
-        let request = request::read(&http_req, &mut payload.into_inner(), options);
+        let options = match &self.options {
+            Some(options) => RequestOptions::clone(options),
+            None => request::options(&http_req),
+        };
+        let request = request::incoming(&http_req, &mut payload.into_inner(), options);
         let executor = self.executor.clone();
         let request_data = self.request_data.clone();
         async move {
-            let mut request = request.await?;
-            if let Some(set) = request_data {
-                for request in request.iter_mut() {
-                    set(&http_req, &mut request.data);
+            let set_data = |data: &mut Data| {
+                if let Some(set) = &request_data {
+                    set(&http_req, data);
                 }
-            }
-            if mixed {
-                let request = request::single(request)?;
-                return Ok(if request.queries_only {
-                    query_multipart_mixed(executor.execute(request).await)
-                } else {
-                    stream_multipart_mixed(executor.execute_stream(request, None))
-                });
-            }
-            let response = match request {
-                BatchRequest::Single(request) => executor.execute(request).await.into(),
-                batch => executor.execute_batch(batch).await,
             };
-            Ok(request::respond(response))
+            let answer = request?.respond(executor, set_data).await;
+            answer.map(request::respond).map_err(request::reject)
         }
         .boxed_local()
     }
-}
-
-fn wants_parts(req: &HttpRequest) -> bool {
-    let accept = req.headers().get_all("accept");
-    accepts_multipart_mixed(accept.filter_map(|value| value.to_str().ok()))
-}
-
-/// The answer has the headers that the same response has as JSON.
-fn query_multipart_mixed(mut response: Response) -> HttpResponse {
-    if response.http_status().is_success() {
-        let headers = response.take_headers_beside_body();
-        let mut answer = multipart_mixed(stream::once(future::ready(response)).boxed());
-        request::add_headers(&mut answer, &headers);
-        answer
-    } else {
-        request::respond(response.into())
-    }
-}
-
-/// The headers are sent before the first response is there. So those that the
-/// resolvers set are not among them, nor what the fields say of `Cache-Control`: it
-/// is `no-store`, and `Vary` is `accept`.
-fn stream_multipart_mixed(responses: BoxStream<'static, Response>) -> HttpResponse {
-    let mut answer = multipart_mixed(responses);
-    let headers = answer.headers_mut();
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(VARY, HeaderValue::from_static("accept"));
-    answer
-}
-
-fn multipart_mixed(responses: BoxStream<'static, Response>) -> HttpResponse {
-    let parts =
-        create_multipart_mixed_stream(responses, TokioTimer::default(), Duration::from_secs(30));
-    HttpResponse::build(StatusCode::OK)
-        .insert_header(("content-type", "multipart/mixed; boundary=graphql"))
-        .streaming(parts.map(Ok::<_, actix_web::Error>))
 }

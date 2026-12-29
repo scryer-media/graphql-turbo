@@ -5,19 +5,29 @@
 
 #![cfg(feature = "dynamic-schema")]
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use graphql_turbo::{
     Any, CacheControl, Context, CustomDirective, Directive as CustomDirectiveMacro, Error,
-    ErrorCode, InputValueError, PathSegment, Pos, ResolveFut, Response, ServerResult, Value,
+    ErrorCode, InputValueError, PathSegment, Pos, ResolveFut, Response, SDLExportOptions,
+    ServerError, ServerResult, ValidationResult, Value,
     dynamic::{
         Directive, DirectiveDefinition, DirectiveLocation, Enum, EnumItem, Field, FieldFuture,
-        FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, Schema,
-        SchemaBuilder, SchemaError, Subscription, SubscriptionField, SubscriptionFieldFuture,
-        TypeRef,
+        FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, ObjectAccessor,
+        Scalar, Schema, SchemaBuilder, SchemaError, Subscription, SubscriptionField,
+        SubscriptionFieldFuture, TypeRef,
     },
-    extensions::BoxFuture,
+    extensions::{
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, NextValidation,
+        ResolveInfo,
+    },
     validators::{max_items, max_length, maximum},
     value,
 };
@@ -493,4 +503,273 @@ fn an_input_field_has_its_own_tags() {
     let sdl = schema.sdl_with_options(options);
     assert!(sdl.contains(r#"a: Int @tag(name: "field")"#), "{sdl}");
     assert!(sdl.contains(r#"input Input @tag(name: "object")"#), "{sdl}");
+}
+
+/// Answers for the field without its resolver.
+struct Nobody;
+
+impl CustomDirective for Nobody {
+    fn resolve_field<'a>(
+        &'a self,
+        _ctx: &'a Context<'_>,
+        _resolve: ResolveFut<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async { Ok(Some(Value::List(Vec::new()))) })
+    }
+}
+
+#[CustomDirectiveMacro(location = "Field")]
+fn nobody() -> impl CustomDirective {
+    Nobody
+}
+
+/// Notes the fields of the query that it is told of.
+#[derive(Clone, Default)]
+struct Told(Arc<Mutex<Vec<String>>>);
+
+impl ExtensionFactory for Told {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(self.clone())
+    }
+}
+
+impl Extension for Told {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            if info.path_node.parent.is_none() {
+                let mut told = self.0.lock().unwrap();
+                told.push(format!("{}: {}", info.name, info.return_type));
+            }
+            next.run(ctx, info).await
+        })
+    }
+}
+
+/// The entity resolver was called past the directives and the extensions.
+#[tokio::test]
+async fn directives_and_extensions_are_around_the_entities() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let told = Told::default();
+    let user = Object::new("User")
+        .field(Field::new("id", TypeRef::named_nn(TypeRef::ID), |_| {
+            FieldFuture::from_value(Some(Value::from("1")))
+        }))
+        .key("id");
+    let value = Field::new("value", TypeRef::named(TypeRef::INT), |_| {
+        FieldFuture::from_value(None)
+    });
+    let counted = calls.clone();
+    let schema = Schema::build("Query", None, None)
+        .register(Object::new("Query").field(value))
+        .register(user)
+        .directive(nobody)
+        .extension(told.clone())
+        .entity_resolver(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let user = FieldValue::owned_any(()).with_type("User");
+            FieldFuture::Value(Some(FieldValue::list([user])))
+        })
+        .finish()
+        .unwrap();
+
+    let of = |directive: &str| {
+        format!(
+            r#"{{ _entities(representations: [{{ __typename: "User", id: "1" }}]) {directive} {{
+                ... on User {{ id }}
+            }} }}"#
+        )
+    };
+    let response = schema.execute(of("@nobody")).await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "_entities": [] })
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*told.0.lock().unwrap(), ["_entities: [_Entity]!"]);
+
+    let response = schema.execute(of("")).await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "_entities": [{ "id": "1" }] })
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// It is so for the other fields that every query has, as in a schema of types.
+#[tokio::test]
+async fn directives_and_extensions_are_around_the_fields_of_every_query() {
+    let told = Told::default();
+    let value = InputValue::new("value", TypeRef::named(TypeRef::INT));
+    let schema = build(echo(value))
+        .enable_federation()
+        .directive(nobody)
+        .extension(told.clone())
+        .finish()
+        .unwrap();
+    let query = r#"{
+        __typename
+        _service { __typename }
+        __type(name: "Query") { name }
+        other: __type(name: "Query") @nobody { name }
+    }"#;
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({
+            "__typename": "Query",
+            "_service": { "__typename": "_Service" },
+            "__type": { "name": "Query" },
+            "other": [],
+        })
+    );
+    assert_eq!(
+        *told.0.lock().unwrap(),
+        ["_service: _Service!", "__type: __Type", "__type: __Type"]
+    );
+}
+
+/// Answers for the rules without asking them.
+struct Unchecked;
+
+impl Extension for Unchecked {
+    fn validation<'a>(
+        &'a self,
+        _: &'a ExtensionContext<'_>,
+        _: NextValidation<'a>,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        Box::pin(async { Ok(ValidationResult::default()) })
+    }
+}
+
+impl ExtensionFactory for Unchecked {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Unchecked)
+    }
+}
+
+/// The values of a document that the rules did not see are checked where they are read, as
+/// those of a static schema always are.
+#[tokio::test]
+async fn an_extension_that_skips_the_rules_lets_no_wrong_value_in() {
+    let color = || Enum::new("Color").item(EnumItem::new("RED"));
+    for (ty, wrong, right) in [
+        ("Color", "BLUE", "RED"),
+        ("Boolean", "\"yes\"", "true"),
+        ("Int", "\"1\"", "1"),
+    ] {
+        let schema = build(echo(InputValue::new("value", TypeRef::named(ty))))
+            .register(color())
+            .extension(Unchecked)
+            .finish()
+            .unwrap();
+        let response = schema.execute(format!("{{ echo(value: {wrong}) }}")).await;
+        let error = only_error(&response);
+        assert_eq!(error.code, Some(ErrorCode::BadUserInput), "{ty}");
+        assert_eq!(error.path(), [PathSegment::Field("echo".to_string())]);
+        let response = schema.execute(format!("{{ echo(value: {right}) }}")).await;
+        assert!(response.is_ok(), "{ty}: {:?}", response.errors);
+    }
+}
+
+/// The complexity is that of what the resolver gets, and not of what the client wrote.
+#[tokio::test]
+async fn the_complexity_has_the_arguments_of_the_resolver() {
+    type Seen = Arc<Mutex<Vec<Value>>>;
+    let (of_complexity, of_resolver) = (Seen::default(), Seen::default());
+    let note = |seen: &Seen, args: &ObjectAccessor<'_>| {
+        let args = args
+            .iter()
+            .map(|(name, it)| (name.clone(), it.as_value().clone()));
+        seen.lock().unwrap().push(Value::Object(args.collect()));
+    };
+    let (complexity, resolver) = (of_complexity.clone(), of_resolver.clone());
+    let find = Field::new("find", TypeRef::named(TypeRef::INT), move |ctx| {
+        note(&resolver, &ctx.args);
+        FieldFuture::from_value(None)
+    })
+    .argument(InputValue::new("ids", TypeRef::named_nn_list(TypeRef::ID)))
+    .argument(InputValue::new("by", TypeRef::named("By")))
+    .complexity(move |args, _| {
+        note(&complexity, args);
+        1
+    });
+    let by = InputObject::new("By")
+        .field(InputValue::new("first", TypeRef::named(TypeRef::INT)).default_value(10))
+        .field(InputValue::new(
+            "tags",
+            TypeRef::named_list(TypeRef::STRING),
+        ));
+    let schema = build(find).register(by).finish().unwrap();
+
+    let variables = value!({ "ids": 7, "by": { "tags": "a" } });
+    let request = graphql_turbo::Request::new(
+        "query($ids: [ID!], $by: By) { a: find(ids: 7, by: { tags: \"a\" }) b: find(ids: $ids, by: $by) }",
+    )
+    .variables(graphql_turbo::Variables::from_value(variables));
+    let response = schema.execute(request).await;
+    assert!(response.is_ok(), "{:?}", response.errors);
+
+    let read = value!({ "ids": ["7"], "by": { "first": 10, "tags": ["a"] } });
+    let expected = [read.clone(), read];
+    assert_eq!(*of_resolver.lock().unwrap(), expected);
+    assert_eq!(*of_complexity.lock().unwrap(), expected);
+}
+
+/// What a schema of Rust types says with `requires_scopes` and `composable`.
+#[test]
+fn a_supergraph_has_the_scopes_and_the_directives() {
+    let node = Interface::new("Node")
+        .field(
+            InterfaceField::new("id", TypeRef::named_nn(TypeRef::ID)).requires_scopes(["node:id"]),
+        )
+        .requires_scopes(["node:read"]);
+    let id = Field::new("id", TypeRef::named_nn(TypeRef::ID), |_| {
+        FieldFuture::from_value(None)
+    })
+    .requires_scopes(["user:read user:id", "admin"])
+    .directive(Directive::new("mine"));
+    let user = Object::new("User")
+        .field(id)
+        .implement("Node")
+        .requires_scopes(vec!["user:read".to_owned()]);
+    let field = |name: &str, ty: &str| {
+        Field::new(name, TypeRef::named(ty), |_| FieldFuture::from_value(None))
+    };
+    let query = Object::new("Query")
+        .field(field("user", "User"))
+        .field(field("color", "Color"))
+        .field(field("money", "Money"));
+    let mine = DirectiveDefinition::new("mine")
+        .location(DirectiveLocation::FIELD_DEFINITION)
+        .composable("https://example.com/mine/v1.0");
+    let schema = Schema::build("Query", None, None)
+        .register(node)
+        .register(user)
+        .register(Enum::new("Color").item("RED").requires_scopes(["color"]))
+        .register(Scalar::new("Money").requires_scopes(["money"]))
+        .register(query)
+        .type_directive(mine)
+        .enable_federation()
+        .finish()
+        .unwrap();
+    let options = SDLExportOptions::new().federation().compose_directive();
+    let sdl = schema.sdl_with_options(options);
+    for expected in [
+        "interface Node @requiresScopes(scopes: [[\"node:read\"]]) {\n\
+         \tid: ID! @requiresScopes(scopes: [[\"node:id\"]])\n}",
+        "type User implements Node @requiresScopes(scopes: [[\"user:read\"]]) {\n",
+        "@requiresScopes(scopes: [[\"user:read\", \"user:id\"], [\"admin\"]])",
+        "enum Color @requiresScopes(scopes: [[\"color\"]]) {",
+        "scalar Money @requiresScopes(scopes: [[\"money\"]])",
+        "extend schema @link(\n\turl: \"https://example.com/mine/v1.0\"\n\timport: [\"@mine\"]\n)\n\
+         \t@composeDirective(name: \"@mine\")\n",
+    ] {
+        assert!(sdl.contains(expected), "{expected}\n{sdl}");
+    }
+    // The router checks them. The SDL for a client has neither.
+    assert!(!schema.sdl().contains("requiresScopes"));
 }

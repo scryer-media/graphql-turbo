@@ -6,6 +6,7 @@ use std::slice;
 use crate::hash::{HashMap, HashSet};
 use crate::{
     Name, Positioned,
+    budget::Walked,
     parser::types::{
         Directive, FragmentDefinition, OperationDefinition, OperationType, Selection, SelectionSet,
     },
@@ -24,7 +25,7 @@ use crate::{
 pub struct SingleRootField<'a> {
     fragments: HashMap<&'a str, Content<'a>>,
     /// How many selections of fragments were gone through for operations.
-    steps: usize,
+    walked: Walked,
     /// The most of them for one operation, which the document has at least.
     most: usize,
     /// How many selections were looked at, for any reason.
@@ -79,14 +80,21 @@ impl<'a> Visitor<'a> for SingleRootField<'a> {
         name: Option<&'a Name>,
         operation_definition: &'a Positioned<OperationDefinition>,
     ) {
-        if operation_definition.node.ty != OperationType::Subscription
-            || ctx.reached.is_too_much(self.steps, self.most)
+        if operation_definition.node.ty != OperationType::Subscription {
+            return;
+        }
+        // The only place that goes through an operation.
+        if ctx
+            .reached
+            .go_on(&self.walked, self.most, &ctx.limits)
+            .is_none()
         {
             return;
         }
-        let before = self.steps;
-        self.check(ctx, name, &operation_definition.node.selection_set.node);
-        self.most = self.most.max(self.steps - before);
+        let before = self.walked.steps();
+        let selection_set = &operation_definition.node.selection_set.node;
+        self.check(ctx, name, selection_set);
+        self.most = self.most.max(self.walked.steps() - before);
     }
 }
 
@@ -111,7 +119,7 @@ impl<'a> SingleRootField<'a> {
             }
             let directives = selection.node.directives();
             if !fragments.is_empty() {
-                self.steps += 1 + directives.len();
+                self.walked.add(1 + directives.len());
             }
             #[cfg(test)]
             {
@@ -252,7 +260,10 @@ mod tests {
     use futures_util::stream::{self, Stream};
 
     use super::*;
-    use crate::{EmptyMutation, Object, Schema, Subscription, ValidationMode, parser::parse_query};
+    use crate::{
+        EmptyMutation, Object, Schema, Subscription, ValidationMode,
+        parser::{ItemBudget, MAX_NESTED_SELECTIONS, parse_query_within},
+    };
 
     struct Query;
 
@@ -284,9 +295,10 @@ mod tests {
 
     fn validate(query: &str, max_errors: usize) -> Outcome {
         let schema = Schema::new(Query, EmptyMutation, Events).unwrap();
-        let document = parse_query(query).unwrap();
+        let mut items = ItemBudget::new(1_000_000);
+        let document = parse_query_within(query, &mut items, MAX_NESTED_SELECTIONS).unwrap();
         let mut ctx = VisitorContext::new(&schema.0.env.registry, &document, None, None);
-        ctx.max_errors = max_errors;
+        ctx.limits.errors = max_errors;
         let mut rule = SingleRootField::default();
         crate::validation::visitor::visit(&mut rule, &mut ctx, &document);
         let errors = ctx.errors.iter().map(|err| {
@@ -296,7 +308,7 @@ mod tests {
         Outcome {
             errors: errors.collect(),
             visited: rule.visited,
-            is_exhausted: ctx.reached.is_exhausted,
+            is_exhausted: ctx.reached.is_exhausted(),
         }
     }
 
@@ -369,6 +381,7 @@ mod tests {
         for mode in [ValidationMode::Strict, ValidationMode::Fast] {
             let schema = Schema::build(Query, EmptyMutation, Events)
                 .validation_mode(mode)
+                .limit_document_items(100_000)
                 .finish()
                 .unwrap();
             let request = crate::Request::new(query.as_str()).operation_name("Q");

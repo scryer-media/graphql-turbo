@@ -31,7 +31,7 @@ fn text_option(value: Option<&str>) -> Option<TokenStream> {
     value.map(|value| some_text(Some(&value)))
 }
 
-fn text_list(values: &[String]) -> Option<TokenStream> {
+pub fn text_list(values: &[String]) -> Option<TokenStream> {
     list(&texts(values))
 }
 
@@ -42,7 +42,7 @@ fn list(values: &[TokenStream]) -> Option<TokenStream> {
     )
 }
 
-fn yes(value: bool) -> Option<TokenStream> {
+pub fn yes(value: bool) -> Option<TokenStream> {
     when(value, || quote!(true))
 }
 
@@ -59,8 +59,8 @@ fn add_with(
 ) -> TokenStream {
     let variable = Ident::new(variable, Span::call_site());
     let set = parts.into_iter().filter_map(|(part, value)| {
-        let part = Ident::new(part, Span::call_site());
-        value.map(|value| quote!(#variable.#part = #value;))
+        let set = Ident::new(&format!("set_{part}"), Span::call_site());
+        value.map(|value| quote!(#variable.#set(#value);))
     });
     let set: TokenStream = set.collect();
     if set.is_empty() && first.is_empty() {
@@ -92,6 +92,8 @@ pub struct InputValue<'a> {
     pub default: Option<TokenStream>,
     /// The same as the schema has it, if that is known here.
     pub default_text: Option<String>,
+    /// The number that it is made from, if that may not fit.
+    pub number: Option<TokenStream>,
     pub deprecation: &'a Deprecation,
     pub visible: &'a Option<Visible>,
     pub inaccessible: bool,
@@ -102,6 +104,19 @@ pub struct InputValue<'a> {
 }
 
 impl InputValue<'_> {
+    /// The call that gives the default as the schema has it.
+    pub fn computed_text(&self, crate_name: &syn::Path, ty: &TokenStream) -> Option<TokenStream> {
+        let value = self.default.as_ref()?;
+        Some(match &self.number {
+            Some(number) => {
+                code!([crate_name, ty, number] #crate_name::__private::number_text::<#ty, _>(#number))
+            }
+            None => {
+                code!([crate_name, ty, value] #crate_name::__private::default_text::<#ty>(&#value))
+            }
+        })
+    }
+
     /// The statement that puts it in the registry. `directives` are the values
     /// of its directive invocations.
     pub fn register(
@@ -114,20 +129,18 @@ impl InputValue<'_> {
     ) -> TokenStream {
         let name = self.name;
         let ty = ty.to_token_stream();
-        let default = self.default.as_ref().map(|value| {
-            code! {[crate_name, ty, value]
-                ::std::option::Option::Some(#crate_name::registry::default_text::<#ty>(&#value))
-            }
-        });
+        let default = self
+            .computed_text(crate_name, &ty)
+            .map(|text| code!([text] ::std::option::Option::Some(#text)));
         let map = match map {
-            InputMap::Field => quote!(field.args),
-            InputMap::Directive => quote!(args),
-            InputMap::Object => quote!(fields),
+            InputMap::Field => quote!(field.args_mut()),
+            InputMap::Directive => quote!(&mut args),
+            InputMap::Object => quote!(&mut fields),
         };
         add_with(
             "arg",
             code! {[crate_name, ty, map, name]
-                #crate_name::registry::add_input::<#ty>(&mut #map, registry, #name)
+                #crate_name::__private::add_input::<#ty>(#map, registry, #name)
             },
             &[],
             vec![
@@ -279,12 +292,11 @@ impl<'a> Object<'a> {
         description: Option<TokenStream>,
         directives: &[TokenStream],
     ) -> TokenStream {
-        let keys = self.keys.as_ref().map(|keys| {
-            code!([keys] ::std::option::Option::Some(
-                ::std::vec![ ::std::borrow::Cow::Borrowed(#keys) ]
-            ))
-        });
-        let parts = [
+        let keys = self
+            .keys
+            .as_ref()
+            .map(|keys| code!([keys] ::std::vec![ ::std::borrow::Cow::Borrowed(#keys) ]));
+        calls([
             (
                 "rust_typename",
                 Some(quote!(::std::any::type_name::<Self>())),
@@ -301,18 +313,49 @@ impl<'a> Object<'a> {
             ("visible", visible(self.visible)),
             ("inaccessible", yes(self.inaccessible)),
             ("interface_object", yes(self.interface_object)),
+            ("is_subscription", yes(self.subscription)),
             ("tags", text_list(self.tags)),
             ("directive_invocations", list(directives)),
             ("requires_scopes", text_list(self.requires_scopes)),
-        ];
-        parts
-            .into_iter()
-            .filter_map(|(part, value)| {
-                let part = Ident::new(part, Span::call_site());
-                value.map(|value| quote!(.#part(#value)))
-            })
-            .collect()
+        ])
     }
+}
+
+/// What is known about an interface, a union or an input object beside its members.
+pub struct About<'a> {
+    pub description: Option<TokenStream>,
+    pub visible: &'a Option<Visible>,
+    pub inaccessible: bool,
+    pub tags: &'a [String],
+    pub directives: &'a [TokenStream],
+}
+
+impl About<'_> {
+    /// The calls on its builder that say it, with a leading dot each.
+    pub fn build(&self) -> TokenStream {
+        calls([
+            (
+                "rust_typename",
+                Some(quote!(::std::any::type_name::<Self>())),
+            ),
+            ("description", self.description.clone()),
+            ("visible", visible(self.visible)),
+            ("inaccessible", yes(self.inaccessible)),
+            ("tags", text_list(self.tags)),
+            ("directive_invocations", list(self.directives)),
+        ])
+    }
+}
+
+/// The calls on a builder that set what there is of `parts`.
+pub fn calls<const N: usize>(parts: [(&str, Option<TokenStream>); N]) -> TokenStream {
+    parts
+        .into_iter()
+        .filter_map(|(part, value)| {
+            let part = Ident::new(part, Span::call_site());
+            value.map(|value| quote!(.#part(#value)))
+        })
+        .collect()
 }
 
 /// What is known about an input object beside its fields.

@@ -80,10 +80,11 @@ impl Book {
 The schema is the same as with `async fn author(&self) -> Result<Option<Author>>`, and so are the answers.
 
 - The first parameter is the objects instead of `&self`. A `&Context` and arguments come after it as usual, and guards work the same.
+- A guard whose expression mentions `self` is asked for each object. The resolver gets only the objects that it lets through, and each of the others has its own error. Any other guard is asked once for all of them, with the path of the first, unless a guard that mentions `self` comes before it.
 - It has to be `async` and return a `Vec`, or a `Result` of one, with exactly as many values as there are objects.
 - A `Vec<Result<T>>` gives single objects an error. If the resolver itself fails, the field fails for each of them.
 - With a [`DataLoader`](dataloader.md), `load_each` returns the values in the order of the keys, which is what the resolver has to return.
-- An `Arc` that several values share is resolved and written once. An error in it is reported for the first place it is in, though it is `null` in all of them.
+- An `Arc` that several values share is given to it once. Its other fields are resolved for each place it is in, as each has a path and errors of its own.
 - It is called with one object where the field is asked for outside a list, on the items of an interface or a union, and when an extension has a `resolve` hook.
 - The objects are those of one list. Lists inside a list each get a call of their own, side by side.
 

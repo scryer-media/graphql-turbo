@@ -3,6 +3,9 @@
 
 #![cfg(feature = "resolvers")]
 
+#[path = "support/own_sdl.rs"]
+mod own_sdl;
+
 use futures_util::stream::{Stream, StreamExt};
 use graphql_turbo::*;
 
@@ -441,8 +444,6 @@ pub async fn test_issue_333() {
 
 #[tokio::test]
 pub async fn test_issue_539() {
-    // https://github.com/async-graphql/async-graphql/issues/539#issuecomment-862209442
-
     struct Query;
 
     #[Object]
@@ -523,7 +524,6 @@ pub async fn test_issue_694() {
     );
 }
 
-/// Regression test for https://github.com/async-graphql/async-graphql/issues/1647
 /// Merging 130+ objects with the old linear-chain macro would exceed the
 /// compiler's default recursion limit of 128. The balanced binary tree approach
 /// reduces depth from O(N) to O(log N), making this compile without increasing
@@ -765,4 +765,309 @@ pub async fn test_max_age_of_one_member() {
     // Neither has one: this member says nothing, and that one says no.
     assert!(max_age("{ notCached }").await <= 0);
     assert!(max_age("{ cached neverCached }").await < 0);
+}
+
+/// The fields of a merged object are moved into it, unless something else has the object
+/// that they are of.
+#[tokio::test]
+async fn members_that_are_used_elsewhere() {
+    #[derive(SimpleObject, Default)]
+    #[graphql(cache_control(max_age = 20))]
+    struct Kept {
+        /// Of `Kept`.
+        kept: i32,
+        next: Option<Box<Kept>>,
+    }
+
+    #[derive(SimpleObject, Default)]
+    #[graphql(cache_control(max_age = 30))]
+    struct Long {
+        #[graphql(cache_control(max_age = 5))]
+        five: i32,
+        thirty: i32,
+    }
+
+    #[derive(SimpleObject, Default)]
+    struct Gone {
+        gone: i32,
+    }
+
+    #[derive(MergedObject, Default)]
+    struct Inner(Gone, Object4);
+
+    #[derive(SimpleObject, Default)]
+    struct Object4 {
+        #[graphql(deprecation = "old")]
+        four: i32,
+    }
+
+    #[derive(SimpleObject, Default)]
+    #[graphql(cache_control(max_age = 100))]
+    struct Others {
+        long: Long,
+        #[graphql(cache_control(max_age = 100))]
+        four: Object4,
+        #[graphql(flatten)]
+        flat: Flat,
+    }
+
+    #[derive(MergedObject, Default)]
+    struct Flat(One);
+
+    #[derive(SimpleObject, Default)]
+    struct One {
+        one: i32,
+    }
+
+    #[derive(MergedObject, Default)]
+    struct Timed(Kept, Long);
+
+    #[derive(MergedObject, Default)]
+    struct Untimed(Gone, Long);
+
+    #[derive(SimpleObject, Default)]
+    struct Rest {
+        timed: Timed,
+        #[graphql(cache_control(max_age = 100))]
+        untimed: Untimed,
+        others: Others,
+    }
+
+    #[derive(MergedObject, Default)]
+    struct Query(Rest, Inner2);
+
+    #[derive(MergedObject, Default)]
+    struct Inner2(Inner);
+
+    // It is registered after the types that are not used are gone.
+    #[derive(MergedObject, Default)]
+    struct Late(One, Two);
+
+    #[derive(SimpleObject, Default)]
+    struct Two {
+        two: i32,
+    }
+
+    let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
+        .register_output_type::<Late>()
+        .finish()
+        .unwrap();
+    let sdl = own_sdl::own_sdl(schema.sdl());
+    assert_eq!(
+        sdl.trim(),
+        r#"type Kept {
+	"""
+	Of `Kept`.
+	"""
+	kept: Int!
+	next: Kept
+}
+
+type Late {
+	one: Int!
+	two: Int!
+}
+
+type Long {
+	five: Int!
+	thirty: Int!
+}
+
+type Object4 {
+	four: Int! @deprecated(reason: "old")
+}
+
+type One {
+	one: Int!
+}
+
+type Others {
+	long: Long!
+	four: Object4!
+	one: Int!
+}
+
+type Query {
+	timed: Timed!
+	untimed: Untimed!
+	others: Others!
+	gone: Int!
+	four: Int! @deprecated(reason: "old")
+}
+
+type Timed {
+	"""
+	Of `Kept`.
+	"""
+	kept: Int!
+	next: Kept
+	five: Int!
+	thirty: Int!
+}
+
+type Two {
+	two: Int!
+}
+
+type Untimed {
+	gone: Int!
+	five: Int!
+	thirty: Int!
+}"#
+    );
+    for (query, expected) in [
+        ("{ timed { five } }", 5),
+        ("{ timed { thirty } }", 20),
+        ("{ untimed { five } }", 5),
+        ("{ untimed { thirty } }", 30),
+        ("{ untimed { gone } }", 100),
+        ("{ others { long { five } } }", 5),
+        ("{ others { long { thirty } } }", 30),
+        ("{ others { four { four } one } }", 100),
+    ] {
+        let response = schema.execute(query).await;
+        assert!(response.is_ok(), "{query}: {:?}", response.errors);
+        assert_eq!(response.cache_control.max_age, expected, "{query}");
+    }
+}
+
+/// Fields of a part, of a part in that one and of another part, in any order.
+#[tokio::test]
+async fn fields_of_many_parts_take_turns() {
+    #[derive(SimpleObject)]
+    struct A {
+        a: i32,
+        b: i32,
+    }
+
+    #[derive(SimpleObject)]
+    struct B {
+        c: i32,
+        d: i32,
+    }
+
+    #[derive(SimpleObject)]
+    struct C {
+        e: i32,
+    }
+
+    #[derive(MergedObject)]
+    struct Inner(A, B);
+
+    #[derive(MergedObject)]
+    struct Outer(C, Inner);
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn outer(&self) -> Vec<Outer> {
+            (0..2)
+                .map(|n| n * 10)
+                .map(|n| {
+                    let inner = Inner(A { a: n + 1, b: n + 2 }, B { c: n + 3, d: n + 4 });
+                    Outer(C { e: n + 5 }, inner)
+                })
+                .collect()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = "{ outer { a b e t: __typename e2: e c a2: a d d2: d t2: __typename b2: b } }";
+    let row = |n: i32| {
+        format!(
+            r#"{{"a":{},"b":{},"e":{},"t":"Outer","e2":{},"c":{},"a2":{},"d":{},"d2":{},"t2":"Outer","b2":{}}}"#,
+            n + 1,
+            n + 2,
+            n + 5,
+            n + 5,
+            n + 3,
+            n + 1,
+            n + 4,
+            n + 4,
+            n + 2
+        )
+    };
+    assert_eq!(
+        String::from_utf8(schema.execute(query).await.to_json()).unwrap(),
+        format!(r#"{{"data":{{"outer":[{},{}]}}}}"#, row(0), row(10))
+    );
+}
+
+/// Each field is that of its own member, however deep that is and whatever is not compiled
+/// in before it.
+#[tokio::test]
+pub async fn test_merged_subscription_in_another() {
+    struct Of(i32);
+
+    #[Subscription(name = "First")]
+    impl Of {
+        async fn first(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::iter([self.0])
+        }
+
+        #[cfg(any())]
+        async fn never(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::iter([0])
+        }
+
+        async fn plus(&self, more: i32) -> impl Stream<Item = i32> {
+            futures_util::stream::iter([self.0 + more])
+        }
+    }
+
+    struct Last;
+
+    #[Subscription]
+    impl Last {
+        async fn last(&self) -> Result<impl Stream<Item = String>> {
+            Ok(futures_util::stream::iter(["z".to_string()]))
+        }
+    }
+
+    struct Middle;
+
+    #[Subscription]
+    impl Middle {
+        #[graphql(name = "between")]
+        async fn middle(&self) -> impl Stream<Item = bool> {
+            futures_util::stream::iter([true])
+        }
+    }
+
+    #[derive(MergedSubscription)]
+    struct Inner(Of, Middle);
+
+    #[derive(MergedSubscription)]
+    struct Outer {
+        last: Last,
+        inner: Inner,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            10
+        }
+    }
+
+    let outer = Outer {
+        last: Last,
+        inner: Inner(Of(5), Middle),
+    };
+    let schema = Schema::new(Query, EmptyMutation, outer).unwrap();
+    for (query, data) in [
+        ("subscription { last }", value!({ "last": "z" })),
+        ("subscription { first }", value!({ "first": 5 })),
+        ("subscription { plus(more: 2) }", value!({ "plus": 7 })),
+        ("subscription { a: between }", value!({ "a": true })),
+    ] {
+        let responses: Vec<_> = schema.execute_stream(query).collect().await;
+        let data_of = responses
+            .into_iter()
+            .map(|it| it.into_result().unwrap().data);
+        assert_eq!(data_of.collect::<Vec<_>>(), [data], "{query}");
+    }
 }

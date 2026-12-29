@@ -1,26 +1,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::collections::HashSet;
-
-use crate::attrs::{Data, Style};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Error, Type, spanned::Spanned};
+use syn::{Error, spanned::Spanned};
 
 use crate::{
     Mode,
     args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
-    assertion::{Also, Derived, TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
-    entry::{Field, FieldCode, InputMap, InputValue},
+    entry::{About, Field, FieldCode, InputMap, InputValue, calls, text_list, yes},
     output_type::OutputType,
     static_desc,
     utils::{
-        GeneratorResult, Names, at, default_text, description, gen_directive_calls,
-        generate_default, get_crate_path, schema_type, texts, type_name_of, visible_fn,
+        GeneratorResult, Named, Names, at, converted_number, default_text, description_if_any,
+        gen_directive_calls, generate_default, get_crate_path, schema_type, type_name_of,
         without_lifetimes,
     },
+    variant::{check_unique, single_types},
 };
 
 pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<TokenStream> {
@@ -40,140 +38,66 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&interface_args.crate_path, interface_args.internal);
     let ident = &interface_args.ident;
-    let type_params = interface_args.generics.type_params().collect::<Vec<_>>();
+    let interface = ident;
     let (impl_generics, ty_generics, where_clause) = interface_args.generics.split_for_impl();
-
-    let type_params_with_bounds: Vec<TokenStream> = type_params
-        .iter()
-        .map(|tp| {
-            let ident = &tp.ident;
-            let existing_bounds = &tp.bounds;
-
-            let where_bounds: Vec<_> = interface_args
-                .generics
-                .where_clause
-                .iter()
-                .flat_map(|wc| &wc.predicates)
-                .filter_map(|pred| {
-                    if let syn::WherePredicate::Type(pt) = pred
-                        && let syn::Type::Path(type_path) = &pt.bounded_ty
-                        && type_path.path.is_ident(ident)
-                    {
-                        return Some(&pt.bounds);
-                    }
-                    None
-                })
-                .flatten()
-                .collect();
-
-            if existing_bounds.is_empty() && where_bounds.is_empty() {
-                quote!(#ident)
-            } else if where_bounds.is_empty() {
-                quote!(#tp)
-            } else if existing_bounds.is_empty() {
-                quote!(#ident: #(#where_bounds)+*)
-            } else {
-                quote!(#ident: #existing_bounds #(+ #where_bounds)*)
-            }
-        })
-        .collect();
-
-    let s = match &interface_args.data {
-        Data::Enum(s) => s,
-        _ => {
-            return Err(
-                Error::new_spanned(ident, "Interface can only be applied to an enum.").into(),
-            );
-        }
-    };
-    let extends = interface_args.extends;
+    let parameters = parameters(&interface_args.generics);
+    let variants = single_types(&interface_args.data, ident, "Interface")?;
+    check_unique(&variants)?;
     let mut enum_names = Vec::new();
-    let mut enum_items = HashSet::new();
     let mut type_into_impls = Vec::new();
-    let inaccessible = interface_args.inaccessible;
-    let tags = texts(&interface_args.tags);
-    let requires_scopes = texts(&interface_args.requires_scopes);
 
     let directives = gen_directive_calls(
         &crate_name,
         &interface_args.directives,
         TypeDirectiveLocation::Interface,
-    );
+    )?;
     let type_name = interface_args
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, interface_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(interface_args.internal),
+        interface_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
-    let desc = description(&interface_args.attrs)?;
+    let desc = description_if_any(&interface_args.attrs)?;
 
     let mut members = Vec::new();
     let mut views = Vec::new();
 
-    for variant in s {
+    for (variant, ty) in variants {
         let enum_name = &variant.ident;
-        let ty = match variant.fields.style {
-            Style::Tuple if variant.fields.fields.len() == 1 => &variant.fields.fields[0],
-            Style::Tuple => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Only single value variants are supported",
-                )
-                .into());
-            }
-            Style::Unit => {
-                return Err(
-                    Error::new_spanned(enum_name, "Empty variants are not supported").into(),
-                );
-            }
-            Style::Struct => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Variants with named fields are not supported",
-                )
-                .into());
-            }
-        };
+        let assertion = assert_kind(
+            &crate_name,
+            &parameters,
+            &without_lifetimes(ty),
+            TypeKind::InterfaceMember,
+        );
 
-        if let Type::Path(p) = ty.parsed() {
-            // This validates that the field type wasn't already used
-            if !enum_items.insert(quote!(#p).to_string()) {
-                return Err(
-                    Error::new_spanned(ty, "This type already used in another variant").into(),
-                );
-            }
+        type_into_impls.push(code! {[assertion, impl_generics, ty, ident, ty_generics, where_clause, enum_name]
+            #assertion
 
-            let assertion = assert_kind(
-                &crate_name,
-                &quote!(#(#type_params_with_bounds),*),
-                &without_lifetimes(p),
-                TypeKind::InterfaceMember,
-            );
-
-            type_into_impls.push(code! {[assertion, impl_generics, p, ident, ty_generics, where_clause, enum_name]
-                #assertion
-
-                impl #impl_generics ::std::convert::From<#p> for #ident #ty_generics #where_clause {
-                    fn from(obj: #p) -> Self {
-                        #ident::#enum_name(obj)
-                    }
+            impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
+                fn from(obj: #ty) -> Self {
+                    #ident::#enum_name(obj)
                 }
-            });
-            enum_names.push((enum_name, at(p.span())));
+            }
+        });
+        enum_names.push((enum_name, at(ty.span())));
 
-            members.push(quote!(#p));
+        members.push(quote!(#ty));
 
-            views.push(code! {[ident, enum_name, crate_name]
-                #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
-            });
-        } else {
-            return Err(Error::new_spanned(ty, "Invalid type").into());
-        }
+        views.push(code! {[ident, enum_name, crate_name]
+            #ident::#enum_name(obj) => #crate_name::__private::Output::view(obj)
+        });
     }
 
     let mut methods = Vec::new();
     let mut schema_fields = Vec::new();
-    let mut names = Names::of("a field");
+    let mut names = Names::of(Named::Field);
 
     if interface_args.fields.is_empty() {
         return Err(Error::new_spanned(
@@ -230,10 +154,12 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             let name = interface_args
                 .rename_args
                 .rename(&arg.name, RenameTarget::Argument);
+            Named::Argument.check(&name, interface)?;
             let value = InputValue {
                 name: &name,
                 default: generate_default(&arg.default, &arg.default_with, ty)?,
                 default_text: default_text(&arg.default, ty),
+                number: converted_number(&arg.default, ty),
                 deprecation: &arg.deprecation,
                 visible: &arg.visible,
                 inaccessible: arg.inaccessible,
@@ -250,7 +176,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                     &crate_name,
                     &arg.directives,
                     TypeDirectiveLocation::ArgumentDefinition,
-                ),
+                )?,
             ));
         }
 
@@ -261,7 +187,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             calls.push(
                 code! {[ident, enum_name, crate_name, method_name; use_params]
                     #ident::#enum_name(obj) => {
-                        #crate_name::__returned!(obj.#method_name(#(#use_params),*).await)
+                        #crate_name::__awaited!(obj.#method_name(#(#use_params),*))
                             .map(::std::convert::Into::into)
                     }
                 },
@@ -312,18 +238,32 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                     &crate_name,
                     directives,
                     TypeDirectiveLocation::FieldDefinition,
-                ),
+                )?,
                 ..FieldCode::default()
             },
         ));
     }
 
-    let visible = visible_fn(&interface_args.visible);
+    let mut about = About {
+        description: desc,
+        visible: &interface_args.visible,
+        inaccessible: interface_args.inaccessible,
+        tags: &interface_args.tags,
+        directives: &directives,
+    }
+    .build();
+    about.extend(calls([
+        ("extends", yes(interface_args.extends)),
+        (
+            "requires_scopes",
+            text_list(&interface_args.requires_scopes),
+        ),
+    ]));
     let field_count = schema_fields.len();
     // Without resolvers no value is made or looked at.
     let view = (mode == Mode::Full).then(|| {
         code! {[crate_name; views]
-            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+            fn view(&self) -> #crate_name::__private::View<'_> {
                 match self { #(#views),* }
             }
         }
@@ -339,12 +279,12 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         }
     });
     let type_ref = static_desc::one_of_ref(&crate_name, &members);
-    let expanded = code! {[methods, impl_generics, crate_name, ident, ty_generics, where_clause, view, type_ref, gql_typename, desc, field_count, extends, visible, inaccessible; type_into_impls, schema_fields, tags, directives, requires_scopes]
+    let expanded = code! {[methods, impl_generics, crate_name, ident, ty_generics, where_clause, view, type_ref, gql_typename, field_count, about; type_into_impls, schema_fields]
         #(#type_into_impls)*
 
         #methods
 
-        impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
+        impl #impl_generics #crate_name::__private::Output for #ident #ty_generics #where_clause {
             #view
         }
 
@@ -355,30 +295,23 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Interface, |registry| {
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Interface, |registry| {
                     let possible_types = registry.create_implementors(
                         const { <Self as #crate_name::OutputType>::TYPE_REF },
                         #gql_typename,
                     );
-                    #crate_name::registry::MetaType::Interface {
-                        name: #gql_typename,
-                        description: #desc,
-                        fields: {
-                            let mut fields = #crate_name::hash::map_for(#field_count);
+                    #crate_name::__private::InterfaceBuilder::new(
+                        #gql_typename,
+                        {
+                            let mut fields = #crate_name::__private::map_for(#field_count);
                             #(#schema_fields)*
                             fields
                         },
-                        possible_types,
-                        extends: #extends,
-                        keys: ::std::option::Option::None,
-                        visible: #visible,
-                        inaccessible: #inaccessible,
-                        tags: ::std::vec![ #(#tags),* ],
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                        directive_invocations: ::std::vec![ #(#directives),* ],
-                        requires_scopes: ::std::vec![ #(#requires_scopes),* ],
-                    }
+                    )
+                    .possible_types(possible_types)
+                    #about
+                    .build()
                 })
             }
         }

@@ -15,9 +15,11 @@ use serde_core::{Serialize, de::DeserializeOwned};
 #[cfg(feature = "resolvers")]
 use base64_simd::{AsOut, URL_SAFE_NO_PAD};
 
+#[cfg(feature = "time")]
+use crate::{DateTime, DateTimeError, types::ShortText};
 use crate::{ID, JsonWriter, Result, resolver_utils::not_finite};
 #[cfg(feature = "resolvers")]
-use crate::{json, resolver_utils::no_json};
+use crate::{http::json_values::has_more_values, json, resolver_utils::no_json};
 
 /// Cursor type
 ///
@@ -227,6 +229,78 @@ impl CursorType for chrono::DateTime<chrono::Utc> {
     }
 }
 
+/// The instant in UTC, with six digits after the point, or nine if there are more to keep.
+/// A year has to have four digits.
+#[cfg(feature = "time")]
+impl CursorType for time::OffsetDateTime {
+    type Error = DateTimeError;
+
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
+        DateTime::parse(s)?.try_into()
+    }
+
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(time_cursor(*self)?.bare().ok_or(fmt::Error)?.to_owned())
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.raw(time_cursor(*self)?.as_str().ok_or(fmt::Error)?);
+        Ok(())
+    }
+}
+
+/// The same text as that of an `OffsetDateTime`.
+#[cfg(feature = "time")]
+impl CursorType for time::UtcDateTime {
+    type Error = DateTimeError;
+
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
+        DateTime::parse(s)?.try_into()
+    }
+
+    fn encode_cursor(&self) -> Result<String> {
+        time::OffsetDateTime::from(*self).encode_cursor()
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        time::OffsetDateTime::from(*self).write_cursor(out)
+    }
+}
+
+/// The same text as that of an `OffsetDateTime`.
+#[cfg(feature = "time")]
+impl CursorType for time::Timestamp {
+    type Error = DateTimeError;
+
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
+        DateTime::parse(s)?.try_into()
+    }
+
+    fn encode_cursor(&self) -> Result<String> {
+        self.to_utc().encode_cursor()
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        self.to_utc().write_cursor(out)
+    }
+}
+
+#[cfg(feature = "time")]
+fn time_cursor(time: time::OffsetDateTime) -> Result<ShortText> {
+    let utc = time
+        .checked_to_offset(time::UtcOffset::UTC)
+        .ok_or(DateTimeError::OutOfRange)?;
+    let year = u32::try_from(utc.year()).map_err(|_| DateTimeError::OutOfRange)?;
+    let mut text = ShortText::new();
+    text.year_month_day(year, u8::from(utc.month()).into(), utc.day().into());
+    text.push(b'T');
+    let (hour, minute, second, nanos) = utc.to_hms_nano();
+    text.hour_minute_second(hour.into(), minute.into(), second.into(), 0);
+    text.long_fraction(nanos);
+    text.push(b'Z');
+    Ok(text)
+}
+
 #[cfg(feature = "jiff")]
 impl CursorType for jiff::Timestamp {
     type Error = jiff::Error;
@@ -263,10 +337,33 @@ impl CursorType for uuid::Uuid {
     }
 }
 
+/// Why a text is not the one of an [`OpaqueCursor`], before its JSON is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OpaqueCursorError {
+    /// It is not base64 as the cursors are written.
+    Base64,
+    /// Its JSON has more values than a cursor may have.
+    TooManyValues,
+}
+
+impl Display for OpaqueCursorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Base64 => "The cursor is not URL-safe base64 without padding.",
+            Self::TooManyValues => "The cursor has too many values.",
+        })
+    }
+}
+
+impl std::error::Error for OpaqueCursorError {}
+
 /// An opaque cursor, which has the JSON of a value as base64.
 ///
 /// A value without JSON is an error when the cursor is encoded: for example a
 /// float in it that is infinite or not a number, which would not be read back.
+///
+/// A cursor of a client whose JSON has more than 10,000 values is refused.
 pub struct OpaqueCursor<T>(pub T);
 
 impl<T> Deref for OpaqueCursor<T> {
@@ -290,6 +387,11 @@ impl<T> DerefMut for OpaqueCursor<T> {
 #[cfg(feature = "resolvers")]
 const SHORT: usize = 192;
 
+/// How many values the JSON of a cursor has at most, lists and objects included. The
+/// text comes from a client, and `[]` takes far more memory than two bytes.
+#[cfg(feature = "resolvers")]
+const MAX_VALUES: usize = 10_000;
+
 /// How long the text for `SHORT` bytes is.
 #[cfg(feature = "resolvers")]
 const SHORT_TEXT: usize = SHORT / 3 * 4;
@@ -302,18 +404,20 @@ where
     type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
-        const REFUSED: &str = "The cursor is not URL-safe base64 without padding.";
-
         let mut short = [0; SHORT];
         let long;
         let json: &[u8] = if s.len() <= SHORT_TEXT {
             URL_SAFE_NO_PAD
                 .decode(s.as_bytes(), short.as_mut_slice().as_out())
-                .map_err(|_| REFUSED)?
+                .map_err(|_| OpaqueCursorError::Base64)?
         } else {
-            long = URL_SAFE_NO_PAD.decode_to_vec(s).map_err(|_| REFUSED)?;
+            let decoded = URL_SAFE_NO_PAD.decode_to_vec(s);
+            long = decoded.map_err(|_| OpaqueCursorError::Base64)?;
             &long
         };
+        if has_more_values(json, MAX_VALUES) {
+            return Err(OpaqueCursorError::TooManyValues.into());
+        }
         Ok(Self(json::from_slice(json)?))
     }
 
@@ -580,6 +684,67 @@ mod tests {
         }
         for place in [Place::Of(1.5), Place::Between(0.0, None)] {
             assert!(OpaqueCursor(place).encode_cursor().is_ok());
+        }
+    }
+
+    /// Those of `time` are the same text as those of `chrono`.
+    #[cfg(feature = "time")]
+    #[test]
+    fn a_time_of_time_is_the_same_after_its_cursor() {
+        use time::{OffsetDateTime, Timestamp, UtcDateTime, UtcOffset, macros::datetime};
+
+        for (time, cursor) in [
+            (
+                datetime!(2024-01-02 03:04:05 UTC),
+                "2024-01-02T03:04:05.000000Z",
+            ),
+            (
+                datetime!(2024-01-02 03:04:05.12 +01:00),
+                "2024-01-02T02:04:05.120000Z",
+            ),
+            (
+                datetime!(1969-12-31 23:59:59.000000001 UTC),
+                "1969-12-31T23:59:59.000000001Z",
+            ),
+            (
+                datetime!(9999-12-31 23:59:59.999999999 UTC),
+                "9999-12-31T23:59:59.999999999Z",
+            ),
+            (
+                datetime!(0000-01-01 00:00 UTC),
+                "0000-01-01T00:00:00.000000Z",
+            ),
+        ] {
+            assert_eq!(time.encode_cursor().unwrap(), cursor);
+            assert_eq!(OffsetDateTime::decode_cursor(cursor), Ok(time));
+            let utc = UtcDateTime::from(time);
+            assert_eq!(utc.encode_cursor().unwrap(), cursor);
+            assert_eq!(UtcDateTime::decode_cursor(cursor), Ok(utc));
+            let instant = Timestamp::from(time);
+            assert_eq!(instant.encode_cursor().unwrap(), cursor);
+            assert_eq!(Timestamp::decode_cursor(cursor), Ok(instant));
+            let mut out = JsonWriter::default();
+            time.write_cursor(&mut out).unwrap();
+            assert_eq!(out.finish(), crate::Value::from(cursor));
+            #[cfg(feature = "chrono")]
+            {
+                use chrono::{DateTime, Utc};
+
+                let other = DateTime::<Utc>::decode_cursor(cursor).unwrap();
+                assert_eq!(other.encode_cursor().unwrap(), cursor);
+            }
+        }
+        // Without a year of four digits in UTC there is none.
+        let west = UtcOffset::from_hms(-1, 0, 0).unwrap();
+        for time in [
+            datetime!(-0044-03-15 00:00 UTC),
+            datetime!(9999-12-31 23:59:59).assume_offset(west),
+        ] {
+            assert!(time.encode_cursor().is_err());
+            assert!(time.write_cursor(&mut JsonWriter::default()).is_err());
+        }
+        for cursor in ["", "2024-01-02", "+10000-01-01T00:00:00.000000Z"] {
+            assert!(OffsetDateTime::decode_cursor(cursor).is_err(), "{cursor}");
         }
     }
 

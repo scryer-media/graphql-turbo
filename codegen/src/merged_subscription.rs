@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use crate::attrs::Data;
-use proc_macro2::TokenStream;
+use proc_macro2::{Literal, TokenStream};
 use syn::Error;
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     code::code,
     entry::Object,
     static_desc,
-    utils::{GeneratorResult, description, get_crate_path, member, type_name_of, visible_fn},
+    utils::{GeneratorResult, Named, description_if_any, get_crate_path, member, type_name_of},
 };
 
 pub fn generate(
@@ -26,16 +26,22 @@ pub fn generate(
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
-    let desc = description(&object_args.attrs)?;
+    let desc = description_if_any(&object_args.attrs)?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
         _ => {
             return Err(Error::new_spanned(
                 ident,
-                "MergedSubscription can only be applied to an struct.",
+                "MergedSubscription can only be applied to a struct.",
             )
             .into());
         }
@@ -43,14 +49,57 @@ pub fn generate(
 
     let types: Vec<_> = s.fields.iter().map(|field| &field.ty).collect();
 
-    let members: Vec<_> = match mode {
-        Mode::Full => (s.fields.iter().enumerate())
-            .map(|(number, field)| member(&field.ident, number))
-            .collect(),
-        Mode::SchemaOnly => Vec::new(),
-    };
+    // The fields of the members follow one another, and so do their slots.
+    let subscribe = (mode == Mode::Full).then(|| {
+        let subscribes: Vec<_> = (s.fields.iter().enumerate())
+            .map(|(number, field)| {
+                let member = member(&field.ident, number);
+                let number = Literal::usize_unsuffixed(number);
+                code!([number, crate_name, member]
+                    #number => #crate_name::SubscriptionType::subscribe(&self.#member, slot, ctx),)
+            })
+            .collect();
+        let guards: Vec<_> = (s.fields.iter().enumerate())
+            .map(|(number, field)| {
+                let member = member(&field.ident, number);
+                let number = Literal::usize_unsuffixed(number);
+                code!([number, crate_name, member]
+                    #number => #crate_name::SubscriptionType::guard(&self.#member, slot, ctx),)
+            })
+            .collect();
+        code! {[crate_name; types, subscribes, guards]
+            const FIELDS: #crate_name::__private::SubscriptionTable =
+                #crate_name::__private::SubscriptionTable::merged(&[
+                    #(<#types as #crate_name::SubscriptionType>::FIELDS),*
+                ]);
 
-    let visible = visible_fn(&object_args.visible);
+            fn guard<'__gql>(
+                &'__gql self,
+                slot: ::std::primitive::u16,
+                ctx: &'__gql #crate_name::Context<'__gql>,
+            ) -> #crate_name::__private::Call<'__gql> {
+                let (member, slot) = <Self as #crate_name::SubscriptionType>::FIELDS.member(slot);
+                match member {
+                    #(#guards)*
+                    _ => #crate_name::__private::Call::refuse(ctx),
+                }
+            }
+
+            fn subscribe<'__gql>(
+                &'__gql self,
+                slot: ::std::primitive::u16,
+                ctx: &'__gql #crate_name::Context<'__gql>,
+            ) -> #crate_name::__private::Subscribed<'__gql> {
+                let (member, slot) = <Self as #crate_name::SubscriptionType>::FIELDS.member(slot);
+                match member {
+                    #(#subscribes)*
+                    _ => #crate_name::__private::Subscribed::none(),
+                }
+            }
+        }
+    });
+
+    let object = Object::subscription(extends, &object_args.visible);
     let table = (object_args.generics.params.is_empty() && !object_args.name_type)
         .then(|| {
             let fields = static_desc::merged(&crate_name, ident, &types, "SubscriptionType")?;
@@ -60,58 +109,33 @@ pub fn generate(
                 static_desc::doc_literal(&object_args.attrs)
                     .ok()?
                     .as_deref(),
-                &Object::subscription(extends, &object_args.visible),
+                &object,
                 &fields,
                 None,
             )
         })
         .flatten();
+    let object_builder = object.build(&crate_name, desc, &[]);
     let type_info = static_desc::type_info(&gql_typename, table, || {
-        code! {[crate_name, gql_typename, desc, extends, visible; types]
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+        code! {[crate_name, gql_typename, object_builder; types]
+                fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                     registry.create_subscription_type::<Self, _>(|registry| {
                         let (fields, _) = registry.merged_fields(&[
                             #(<#types as #crate_name::SubscriptionType>::create_type_info),*
                         ]);
-                        #crate_name::registry::MetaType::Object {
-                            name: #gql_typename,
-                            description: #desc,
-                            fields,
-                            cache_control: ::std::default::Default::default(),
-                            extends: #extends,
-                            keys: ::std::option::Option::None,
-                            visible: #visible,
-                            shareable: false,
-                            resolvable: true,
-                            inaccessible: false,
-                            interface_object: false,
-                            tags: ::std::default::Default::default(),
-                            is_subscription: true,
-                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                            directive_invocations: ::std::default::Default::default(),
-                            requires_scopes: ::std::default::Default::default(),
-                        }
+                        #crate_name::__private::ObjectBuilder::new(#gql_typename, fields)
+                            #object_builder
+                            .build()
                     })
                 }
 
         }
     });
-    let expanded = code! {[impl_generics, crate_name, ident, ty_generics, where_clause, type_info; members]
+    let expanded = code! {[impl_generics, crate_name, ident, ty_generics, where_clause, type_info, subscribe]
         impl #impl_generics #crate_name::SubscriptionType for #ident #ty_generics #where_clause {
             #type_info
 
-            fn subscribe<'__gql>(
-                &'__gql self,
-                ctx: &'__gql #crate_name::Context<'__gql>,
-            ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
-                #(
-                    let subscribed = #crate_name::SubscriptionType::subscribe(&self.#members, ctx);
-                    if !subscribed.is_none() {
-                        return subscribed;
-                    }
-                )*
-                #crate_name::resolver_utils::Subscribed::none()
-            }
+            #subscribe
         }
     };
     Ok(expanded)

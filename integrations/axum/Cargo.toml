@@ -8,38 +8,74 @@ keywords = ["futures", "async", "graphql", "axum"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo-axum"
 readme = "README.md"
-exclude = ["/tests/", "/benches/"]
+exclude = ["/tests/", "/benches/", "/examples/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "1.0.0"
+version = "2.0.0"
 
 [features]
 default = ["serde_json"]
 serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
+# The answer to a query with `@defer` or `@stream` in parts.
+incremental-delivery = ["graphql-turbo/incremental-delivery"]
 # Subscriptions over WebSockets.
-ws = ["axum/ws", "futures-util/sink"]
+ws = ["axum/ws", "dep:hyper", "dep:tungstenite"]
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["resolvers", "tokio"] }
 
-axum = { version = "0.8.1", default-features = false }
+axum = { version = "0.8.9", default-features = false }
 bytes.workspace = true
 futures-util.workspace = true
 http-body-util = { version = "0.1", default-features = false }
 tower-layer = "0.3"
 tower-service = "0.3"
+# For the sockets of GraphQLSubscription. axum has both with its feature `ws`, and hands over
+# a connection by a type of hyper.
+hyper = { version = "1", optional = true, default-features = false }
+# The version that axum has, so that a program builds it once.
+tungstenite = { version = "0.29", optional = true, default-features = false, features = [
+    "handshake",
+] }
 tracing = { version = "0.1.40", optional = true, default-features = false }
 
 [dev-dependencies]
-axum = { version = "0.8.1", default-features = false, features = ["http1", "tokio"] }
-graphql-turbo = { workspace = true, features = ["multipart", "persisted-queries"] }
+axum = { version = "0.8.9", default-features = false, features = [
+    "http1",
+    "http2",
+    "tokio",
+] }
+graphql-turbo = { workspace = true, features = [
+    "dynamic-schema",
+    "multipart",
+    "persisted-queries",
+] }
 flate2 = "1"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+# The client of a test for WebSockets over HTTP/2.
+h2 = "0.4"
+tokio = { version = "1", features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "sync",
+    "test-util",
+    "time",
+] }
 tower-http = { version = "0.7", default-features = false, features = [
     "compression-gzip",
     "decompression-gzip",
     "limit",
 ] }
+
+# What `cargo xtask apollo` has Apollo Client talk to.
+[[example]]
+name = "apollo"
+required-features = ["ws"]
+
+[[test]]
+name = "incremental"
+required-features = ["incremental-delivery"]
 
 [[bench]]
 harness = false

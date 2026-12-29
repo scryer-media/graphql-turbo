@@ -4,7 +4,11 @@
 use std::time::Duration;
 
 use super::*;
-use crate::{Variables, parser::parse_query, validation::Misfits};
+use crate::{
+    Variables,
+    parser::parse_query,
+    validation::{LimitMode, Misfits},
+};
 
 fn cache(options: DocumentCacheOptions) -> DocumentCache {
     DocumentCache::new(options)
@@ -14,6 +18,9 @@ fn document(query: &str) -> Passed {
     Passed {
         document: Arc::new(parse_query(query).unwrap()),
         misfits: Misfits::None,
+        mode: LimitMode::Strict,
+        items: 0,
+        compared: 0,
     }
 }
 
@@ -239,4 +246,25 @@ fn texts_do_not_push_out_a_registered_query_below_its_half() {
             assert!(cache.get_hash(&hash).is_some(), "{options:?}");
         }
     }
+}
+
+/// An operation is only prepared again for conditions that it has.
+#[test]
+fn what_others_skip_does_not_prepare_an_operation_again() {
+    let cache = cache(DocumentCacheOptions::default());
+    let known = insert(
+        &cache,
+        "query A { a } query B($no: Boolean!) { ...F } query C { a @skip(if: false) } \
+         fragment F on Query { a @skip(if: $no) }",
+    );
+    let prepare = |name, no: bool| {
+        let variables = Variables::from_value(crate::value!({ "no": no }));
+        let prepared = known.clone().prepare(Some(name), &variables).unwrap();
+        std::ptr::from_ref(&*prepared)
+    };
+    for name in ["A", "C"] {
+        assert_eq!(prepare(name, true), prepare(name, false), "{name}");
+    }
+    assert_ne!(prepare("B", true), prepare("B", false));
+    assert_eq!(lock(&known.prepared).len(), 4);
 }

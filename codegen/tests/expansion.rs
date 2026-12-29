@@ -11,7 +11,8 @@
 use std::path::Path;
 
 use graphql_turbo_codegen::{MacroKind, Mode, expand};
-use quote::ToTokens;
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use quote::{ToTokens, quote};
 use syn::parse_quote;
 
 /// An object with ten fields, each with a description.
@@ -134,6 +135,51 @@ fn expansions_stay_small() {
         }
     }
     assert!(over.is_empty(), "larger than their limit: {over:?}");
+}
+
+/// The guard of an object is there once, however many fields have one of their own, and a
+/// field that skips it is a number.
+#[test]
+fn the_guard_of_an_object_is_no_code_of_its_fields() {
+    let item = |arguments: &str, field: &str| {
+        let fields: String = (0..10)
+            .map(|at| format!("#[graphql({field})] async fn field_{at}(&self) -> i32 {{ {at} }}"))
+            .collect();
+        format!("{arguments} impl Whole {{ {fields} }}")
+    };
+    for kind in [
+        MacroKind::Object,
+        MacroKind::ComplexObject,
+        MacroKind::Subscription,
+    ] {
+        let of = |args: &str, field: &str| {
+            let tokens = expand(
+                kind,
+                Mode::Full,
+                args.parse().unwrap(),
+                item("", field).parse().unwrap(),
+                || parse_quote!(::graphql_turbo),
+            );
+            let tokens = tokens.unwrap_or_else(|errors| panic!("{kind:?}: {errors}"));
+            tokens.to_string()
+        };
+        let own = of("", "guard = \"Own\"");
+        let both = of("guard = \"Shared\"", "guard = \"Own\"");
+        let skips = of("guard = \"Shared\"", "guard = \"Own\", skip_object_guard");
+        assert_eq!(both.matches("Shared").count(), 1, "{kind:?}: {both}");
+        assert_eq!(skips.matches("Shared").count(), 1, "{kind:?}: {skips}");
+        // One guard and one entry of the table, for ten fields.
+        assert!(
+            both.len() - own.len() < 700,
+            "{kind:?}: {}",
+            both.len() - own.len()
+        );
+        assert!(
+            skips.len() - both.len() < 60,
+            "{kind:?}: {}",
+            skips.len() - both.len()
+        );
+    }
 }
 
 fn text(kind: MacroKind, item: &str) -> String {
@@ -298,18 +344,18 @@ fn a_change_stays_where_it_is() {
         for (file, from, to, item, parts) in [
             // The body of a resolver, which the schema alone does not have.
             (
-                "query.rs",
-                "name: id.to_string(),",
-                "name: format!(\"{id}\"),",
-                "impl Query",
+                "roots.rs",
+                "ctx.data::<Store>()?.count(",
+                "ctx.data::<Store>()?.clone().count(",
+                "impl Query0",
                 usize::from(mode == Mode::Full),
             ),
             // What a field is described as.
             (
                 "part0.rs",
-                "/// Value 3 of the record.",
-                "/// Another value.",
-                "struct Record0x0",
+                "    /// The ",
+                "    /// Another ",
+                "struct AmberAmberAmber",
                 1,
             ),
         ] {
@@ -501,21 +547,103 @@ fn a_schema_alone_has_streams() {
     for (returns, instead) in [
         (
             "impl Stream<Item = i32>",
-            "ready (:: graphql_turbo :: resolver_utils :: pending ())",
+            "ready (:: graphql_turbo :: __private :: pending ())",
         ),
         (
             "Result<impl Stream<Item = i32> + use<>>",
             "Result :: Ok (:: graphql_turbo",
         ),
-        (
-            "BoxStream<'static, i32>",
-            "resolver_utils :: schema_only ()",
-        ),
+        ("BoxStream<'static, i32>", "__private :: schema_only ()"),
         ("impl Ticks<Item = i32>", "ticks ()"),
     ] {
         let item =
             format!("impl Subscription {{ async fn ticks(&self) -> {returns} {{ ticks() }} }}");
         let schema = text_in(Mode::SchemaOnly, MacroKind::Subscription, &item);
         assert!(schema.contains(instead), "{returns}: {schema}");
+    }
+}
+
+/// All that an entity resolver adds is there only if the method is, in a schema too.
+#[test]
+fn an_entity_is_compiled_with_its_method() {
+    let item = |cfg: &str| {
+        format!(
+            "impl Query {{
+                {cfg} #[graphql(entity)]
+                async fn find(
+                    &self,
+                    #[graphql(validator(regex = \"a\"))] id: String,
+                ) -> Item {{ Item }}
+            }}"
+        )
+    };
+    let gated = item("#[cfg(on)]");
+    for mode in [Mode::Full, Mode::SchemaOnly] {
+        let expanded = text_in(mode, MacroKind::Object, &gated);
+        for registered in [
+            "{ registry . check_entity_pattern (",
+            "{ let params = [",
+            "{ < Item as :: graphql_turbo :: OutputType > :: create_type_info (",
+        ] {
+            let gated = format!("# [cfg (on)] {registered}");
+            assert_eq!(expanded.matches(registered).count(), 1, "{expanded}");
+            assert!(expanded.contains(&gated), "{registered}: {expanded}");
+        }
+        // Without the attribute there is nothing around them.
+        let plain = text_in(mode, MacroKind::Object, &item(""));
+        assert!(!plain.contains("{ let params = ["), "{plain}");
+    }
+}
+
+/// A derived field waits for its method if that is `async`, and is no future otherwise.
+#[test]
+fn a_derived_field_is_async_as_its_method_is() {
+    let item = |method: &str| {
+        format!(
+            "impl Item {{
+                #[graphql(derived(name = \"wide\", into = \"i64\"))]
+                {method} id(&self) -> i32 {{ 1 }}
+            }}"
+        )
+    };
+    for kind in [MacroKind::Object, MacroKind::ComplexObject] {
+        let sync = text(kind, &item("fn"));
+        assert!(!sync.contains("await"), "{kind:?}: {sync}");
+        let waits = text(kind, &item("async fn"));
+        assert!(waits.contains(". await"), "{kind:?}: {waits}");
+    }
+}
+
+/// The type of a variant that a `macro_rules!` macro is given as a `ty` comes in a group
+/// that no text shows, and can be in more than one.
+#[test]
+fn the_type_of_a_variant_can_come_from_a_macro() {
+    fn grouped(tokens: TokenStream) -> TokenStream {
+        TokenTree::Group(Group::new(Delimiter::None, tokens)).into()
+    }
+
+    for (kind, attributes) in [
+        (
+            MacroKind::Interface,
+            quote!(#[graphql(field(name = "id", ty = "&i32"))]),
+        ),
+        (MacroKind::Union, quote!()),
+        (MacroKind::OneofObject, quote!()),
+    ] {
+        let expanded = |ty: TokenStream| {
+            let item = quote!(#attributes enum Any { One(#ty) });
+            expand(kind, Mode::Full, Default::default(), item, || {
+                parse_quote!(::graphql_turbo)
+            })
+            .unwrap_or_else(|errors| panic!("{kind:?}: {errors}"))
+            .to_string()
+        };
+        let plain = expanded(quote!(a::Thing));
+        assert_eq!(expanded(grouped(quote!(a::Thing))), plain, "{kind:?}");
+        assert_eq!(
+            expanded(grouped(grouped(quote!(a::Thing)))),
+            plain,
+            "{kind:?}"
+        );
     }
 }

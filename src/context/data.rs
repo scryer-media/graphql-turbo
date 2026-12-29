@@ -58,11 +58,18 @@ impl Data {
         self.insert_boxed(TypeId::of::<D>(), Box::new(data));
     }
 
+    /// Takes out what there is of a type, for [`insert_boxed`](Self::insert_boxed).
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn take(&mut self, ty: TypeId) -> Option<Box<dyn Any + Sync + Send>> {
+        self.0.remove(&ty)
+    }
+
     /// Compiled once, whatever is inserted.
-    fn insert_boxed(&mut self, ty: TypeId, data: Box<dyn Any + Sync + Send>) {
+    pub(crate) fn insert_boxed(&mut self, ty: TypeId, data: Box<dyn Any + Sync + Send>) {
         self.0.insert(ty, data);
     }
 
+    #[inline(never)]
     pub(crate) fn merge(&mut self, other: Data) {
         self.0.extend(other.0);
     }
@@ -76,9 +83,16 @@ impl Debug for Data {
 
 /// The data of a connection or a request, for all that runs for it. Most have
 /// none, which takes no memory.
-#[doc(hidden)]
 #[derive(Clone, Default)]
-pub struct SharedData(Option<Arc<Data>>);
+pub(crate) struct SharedData(Option<Arc<Data>>);
+
+impl SharedData {
+    /// Whether there is anything to look for.
+    #[inline]
+    pub(crate) fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+}
 
 impl Deref for SharedData {
     type Target = Data;

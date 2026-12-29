@@ -6,9 +6,11 @@
 mod analyzer;
 #[cfg(feature = "apollo_tracing")]
 mod apollo_tracing;
+mod limit_report;
+mod limit_usage;
 #[cfg(feature = "log")]
 mod logger;
-
+mod tell;
 #[cfg(feature = "tracing")]
 mod tracing;
 
@@ -18,7 +20,7 @@ use std::{
     marker::PhantomData,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, OnceLock, Weak,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
     task::Poll,
@@ -30,10 +32,16 @@ pub use crate::custom_directive::{BoxFuture, ResolveFut};
 pub use self::analyzer::Analyzer;
 #[cfg(feature = "apollo_tracing")]
 pub use self::apollo_tracing::ApolloTracing;
+pub use self::limit_report::{LimitReport, ReportLimits};
+pub use self::limit_usage::LimitUsage;
+pub(crate) use self::limit_usage::LimitsUsed;
 #[cfg(feature = "log")]
 pub use self::logger::Logger;
+pub use self::tell::TellOptions;
 #[cfg(feature = "tracing")]
-pub use self::tracing::{Tracing, TracingConfig};
+pub use self::tracing::Tracing;
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::KeptRoot;
 use crate::{
     Data, DataContext, Error, ErrorCode, QueryPathNode, Request, Response, Result,
     SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, ValidationResult, Value,
@@ -41,6 +49,7 @@ use crate::{
     parser::types::{ExecutableDocument, Field},
     persisted_queries::PersistedQueryEvent,
     registry::{MetaField, MetaType},
+    validation::LimitMode,
 };
 
 /// Context for extension
@@ -83,7 +92,9 @@ impl<'a> DataContext<'a> for ExtensionContext<'a> {
 impl<'a> ExtensionContext<'a> {
     /// Convert the specified [ExecutableDocument] into a query string.
     ///
-    /// Usually used for log extension, it can hide secret arguments.
+    /// Usually used for log extension, it can hide secret arguments. The value of an
+    /// argument or input field that the schema does not have is hidden too, as its name
+    /// may be that of a secret one with a mistake in it.
     ///
     /// The value of a variable is written in the places where the variable is used,
     /// so that the text can be read without the variables. The first use of each
@@ -598,6 +609,60 @@ pub trait Extension: Sync + Send + 'static {
         let _ = (ctx, event);
     }
 
+    /// Whether [`limits_used`](Extension::limits_used) has anything to do in this request.
+    /// This is asked before the document is parsed, and again when it is time for the hook,
+    /// so the answer has to stay the same for a request. Without an extension that says so,
+    /// no request pays for the hook.
+    fn wants_limits_used(&self, ctx: &ExtensionContext<'_>) -> bool {
+        let _ = ctx;
+        false
+    }
+
+    /// Called with what a request used of each limit once all of its fields are done, inside
+    /// of [`execute`](Extension::execute), and so for each event of a subscription. This is
+    /// for counting: it changes nothing. A request that is refused before it runs has no such
+    /// call.
+    ///
+    /// With the feature `incremental-delivery`, an operation with parts that come later has
+    /// one call too: when the last part is done, and so after `execute`. There is none if the
+    /// client leaves before that. For what the first response used there is
+    /// `limits_used_so_far`.
+    ///
+    /// Only an extension that [wants](Extension::wants_limits_used) to be told is.
+    ///
+    /// ```
+    /// use graphql_turbo::{LimitKind, extensions::*};
+    ///
+    /// struct Longest(std::sync::atomic::AtomicUsize);
+    ///
+    /// impl Extension for Longest {
+    ///     fn wants_limits_used(&self, _: &ExtensionContext<'_>) -> bool {
+    ///         true
+    ///     }
+    ///
+    ///     fn limits_used(&self, _: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+    ///         let bytes = usage.used(LimitKind::ResponseBytes).unwrap_or(0);
+    ///         self.0.fetch_max(bytes, std::sync::atomic::Ordering::Relaxed);
+    ///     }
+    /// }
+    /// ```
+    fn limits_used(&self, ctx: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+        let _ = (ctx, usage);
+    }
+
+    /// Called with what the first response to an operation used of each limit, if there are
+    /// others, inside of [`execute`](Extension::execute). This is for an extension that says
+    /// something of it in that response. One that counts goes by
+    /// [`limits_used`](Extension::limits_used) alone, which has all that the operation used,
+    /// this included.
+    ///
+    /// Only an extension that [wants](Extension::wants_limits_used) to be told is.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    fn limits_used_so_far(&self, ctx: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+        let _ = (ctx, usage);
+    }
+
     /// Called at parse query.
     fn parse_query<'a>(
         &'a self,
@@ -619,6 +684,16 @@ pub trait Extension: Sync + Send + 'static {
     }
 
     /// Called at execute query.
+    ///
+    /// It lasts until there is a response. With the feature `incremental-delivery` that can be
+    /// the first of several, without what `@defer` and `@stream` leave for later. Its
+    /// `delivery` says so, for an extension that keeps or counts whole answers. The extension
+    /// is told of the others with `delivered`.
+    ///
+    /// The parts belong to the response that `next` gives. An extension that returns that one
+    /// may have changed it, but what a part is in has to stay in the data. If it returns
+    /// another one, or one whose data is null, that is the only response, and nothing more is
+    /// resolved.
     fn execute<'a>(
         &'a self,
         ctx: &'a ExtensionContext<'_>,
@@ -626,6 +701,16 @@ pub trait Extension: Sync + Send + 'static {
         next: NextExecute<'a>,
     ) -> BoxFuture<'a, Response> {
         next.run(ctx, operation_name).into_boxed()
+    }
+
+    /// Called with each response after the first one to an operation with `@defer` or
+    /// `@stream`, before it is sent. This is for looking at it: it changes nothing. An
+    /// extension that changes such responses does so in [`subscribe`](Extension::subscribe),
+    /// which has all responses.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    fn delivered(&self, ctx: &ExtensionContext<'_>, response: &Response) {
+        let _ = (ctx, response);
     }
 
     /// Called at resolve field.
@@ -695,8 +780,7 @@ pub trait ExtensionFactory: Send + Sync + 'static {
     }
 }
 
-#[doc(hidden)]
-pub struct Extensions {
+pub(crate) struct Extensions {
     extensions: Box<[Arc<dyn Extension>]>,
     /// Bit `i` is set if extension `i` has nothing to do for a field, or once it is
     /// seen to use the default [`Extension::resolve`]. When every extension does, fields and list items
@@ -724,7 +808,6 @@ impl Clone for Extensions {
     }
 }
 
-#[doc(hidden)]
 impl Extensions {
     /// The extensions that a request has of those of the schema.
     pub(crate) fn new(
@@ -783,7 +866,7 @@ impl Extensions {
     }
 
     #[inline]
-    fn create_context(&self) -> ExtensionContext<'_> {
+    pub(crate) fn create_context(&self) -> ExtensionContext<'_> {
         ExtensionContext {
             schema_env: &self.schema_env,
             session_data: &self.session_data,
@@ -797,6 +880,18 @@ impl Extensions {
         query_data
             .and_then(|data| data.get(id))
             .or_else(|| self.session_data.get(id))
+    }
+
+    /// The limits that the data of the request, or else that of its session, is marked with.
+    /// Inlined up to where there is data, as most requests have none.
+    #[inline]
+    pub(crate) fn limit_mode(&self) -> Option<LimitMode> {
+        if self.session_data.is_none() && self.query_data.as_ref().is_none_or(SharedData::is_none) {
+            return None;
+        }
+        self.data(&TypeId::of::<LimitMode>())?
+            .downcast_ref()
+            .copied()
     }
 
     /// Whether there is nothing to call. Each of the futures below takes memory for
@@ -827,6 +922,49 @@ impl Extensions {
         }
     }
 
+    /// Whether an extension wants to be told what the request uses of the limits.
+    #[inline]
+    pub(crate) fn want_limits_used(&self) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let ctx = self.create_context();
+        let mut extensions = self.extensions.iter();
+        extensions.any(|extension| extension.wants_limits_used(&ctx))
+    }
+
+    pub(crate) fn limits_used(&self, used: &LimitsUsed) {
+        let ctx = self.create_context();
+        let usage = LimitUsage::new(used, &self.schema_env);
+        for extension in &self.extensions {
+            if extension.wants_limits_used(&ctx) {
+                extension.limits_used(&ctx, &usage);
+            }
+        }
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn limits_used_so_far(&self, used: &LimitsUsed) {
+        let ctx = self.create_context();
+        let usage = LimitUsage::new(used, &self.schema_env);
+        for extension in &self.extensions {
+            if extension.wants_limits_used(&ctx) {
+                extension.limits_used_so_far(&ctx, &usage);
+            }
+        }
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn delivered(&self, response: &Response) {
+        if self.is_empty() {
+            return;
+        }
+        let ctx = self.create_context();
+        for extension in &self.extensions {
+            extension.delivered(&ctx, response);
+        }
+    }
+
     pub(crate) fn prepare_request<'a>(
         &'a self,
         request: &'a mut Request,
@@ -837,28 +975,47 @@ impl Extensions {
             };
             // It is of the HTTP request, also if an extension makes another one.
             let condition = std::mem::take(&mut request.condition);
+            #[cfg(feature = "dynamic-schema")]
+            let root = KeptRoot::take_from(request);
             let taken = std::mem::replace(request, Request::new(String::new()));
             let prepared = next.run(&self.create_context(), taken).await;
             let prepared = prepared.map(|prepared| *request = prepared);
             request.condition = condition;
+            #[cfg(feature = "dynamic-schema")]
+            root.put_into(request);
             prepared
         })
     }
 
+    /// Also says whether the document is the one that `parse` made.
     pub(crate) fn parse_query<'a>(
         &'a self,
         query: &'a str,
         variables: &'a Variables,
         parse: impl FnOnce() -> ServerResult<Arc<ExecutableDocument>> + Send + 'a,
-    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+    ) -> BoxFuture<'a, ServerResult<(Arc<ExecutableDocument>, bool)>> {
         Box::pin(async move {
-            let parse_query_fut = async move { parse() };
+            // Weak, so that an extension can still take the document apart. It keeps the
+            // place in memory, where no other document can be then.
+            let parsed = OnceLock::new();
+            let parse_query_fut = async {
+                let document = parse();
+                if let Ok(document) = &document {
+                    let _ = parsed.set(Arc::downgrade(document));
+                }
+                document
+            };
             futures_util::pin_mut!(parse_query_fut);
             let next = NextParseQuery {
                 chain: &self.extensions,
                 parse_query_fut: &mut parse_query_fut,
             };
-            next.run(&self.create_context(), query, variables).await
+            let context = self.create_context();
+            let document = next.run(&context, query, variables).await?;
+            let is_parsed = parsed
+                .get()
+                .is_some_and(|parsed| std::ptr::eq(Weak::as_ptr(parsed), &*document));
+            Ok((document, is_parsed))
         })
     }
 
@@ -963,21 +1120,11 @@ impl Extensions {
         })
     }
 
-    /// Resolves a field through the extensions but the `unwanted` ones.
-    pub(crate) async fn resolve(
-        &self,
-        unwanted: u32,
-        info: ResolveInfo<'_>,
-        resolve_fut: ResolveFut<'_>,
-    ) -> ServerResult<Option<Value>> {
-        let ctx = self.create_context();
-        self.start_resolve(&ctx, unwanted, info, resolve_fut).await
-    }
-
-    /// Calls the first extension. This is no part of the above so that what it makes is
-    /// not on the stack below the resolver.
-    #[cfg_attr(unoptimized, inline(never))]
-    fn start_resolve<'a>(
+    /// Resolves a field through the extensions but the `unwanted` ones. No `async fn`: who
+    /// awaits this, once for each field and item, has no room for `info`, and what is made
+    /// here is not on the stack below the resolver.
+    #[inline(never)]
+    pub(crate) fn resolve<'a>(
         &'a self,
         ctx: &'a ExtensionContext<'_>,
         unwanted: u32,

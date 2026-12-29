@@ -16,6 +16,8 @@ mod empty_mutation;
 mod empty_subscription;
 mod id;
 pub(crate) mod json;
+#[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
+mod local_date_time;
 mod local_time;
 mod long;
 mod made_late;
@@ -33,6 +35,8 @@ mod uuid;
 
 mod external;
 
+pub(crate) use external::plain_whole;
+
 pub use any::Any;
 #[cfg(feature = "big-numbers")]
 pub(crate) use big_numbers::BIG_NUMBER_DIGITS;
@@ -47,19 +51,21 @@ pub use empty_mutation::EmptyMutation;
 pub use empty_subscription::EmptySubscription;
 pub use id::ID;
 pub use json::Json;
+#[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
+pub(crate) use local_date_time::{LocalDateTime, LocalDateTimeError};
 pub use local_time::{LocalTime, LocalTimeError};
 pub use long::Long;
 pub use made_late::{MadeLate, MakeOutput};
 pub use maybe_undefined::MaybeUndefined;
 pub(crate) use native::{NativeScalar, ShortScalar};
-#[cfg(feature = "dynamic-schema")]
-pub(crate) use query_root::{check_introspection, resolve_schema};
 #[cfg(feature = "resolvers")]
-pub(crate) use query_root::{introspection_only, resolve_meta_field};
-#[cfg(any(feature = "chrono", feature = "time"))]
+pub(crate) use query_root::{introspection_only, resolve_query_field};
+#[cfg(feature = "time")]
 pub(crate) use short_text::ShortText;
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
+#[cfg(feature = "resolvers")]
+pub(crate) use upload::FileMarker;
 #[cfg(all(feature = "resolvers", feature = "tempfile"))]
 pub use upload::UploadFile;
 #[cfg(feature = "resolvers")]

@@ -7,7 +7,8 @@
 //! ```sh
 //! cargo bench --bench instructions
 //! cargo bench --bench instructions --features dataloader # and a `DataLoader`
-//! cargo bench --bench instructions --features dynamic-schema # and a schema of 3,000 types
+//! cargo bench --bench instructions --features dynamic-schema # and dynamic schemas, one of
+//!                                                            # them of 3,200 types
 //! ```
 //!
 //! `cargo xtask run-bench` runs it for a default build and for one with
@@ -18,15 +19,35 @@
 
 #[path = "../tests/support/instructions.rs"]
 mod instructions;
+#[cfg(feature = "dynamic-schema")]
+#[path = "../tests/support/shape.rs"]
+mod shape;
 #[allow(dead_code)]
 #[path = "static_schema.rs"]
 mod star_wars;
 
-use std::{future::ready, hint::black_box, time::Instant};
+use std::{
+    cell::Cell,
+    future::ready,
+    hint::black_box,
+    pin::pin,
+    task::{Context as TaskContext, Poll, Waker},
+    time::{Duration, Instant},
+};
 
-use futures_util::{FutureExt, Stream, StreamExt, stream};
+use futures_util::{
+    FutureExt, Stream, StreamExt,
+    future::BoxFuture,
+    stream,
+    task::{FutureObj, Spawn, SpawnError},
+};
 use graphql_turbo::{
     connection::{Connection, Edge},
+    http::{
+        AcceptedWebSocket, RequestHead, WebSocketConnection, WebSocketOptions, WsClosed, WsFrame,
+        WsMessage, WsTransport,
+    },
+    runtime::{Runtime, Timer},
     *,
 };
 
@@ -153,6 +174,57 @@ impl Wide {
 
     async fn sent57(&self, rows: Vec<WideSent57>) -> usize {
         black_box(rows).len()
+    }
+}
+
+/// A row of long integers, as ids, times and counters are. The last three are negative.
+#[derive(SimpleObject, Clone)]
+struct Long16 {
+    id: i64,
+    account: u64,
+    owner: i64,
+    parent: u64,
+    trace: u64,
+    created: i64,
+    updated: i64,
+    seen: i64,
+    created_ms: i64,
+    updated_ms: i64,
+    views: u32,
+    bytes: u64,
+    hits: i32,
+    balance: i64,
+    change: i32,
+    offset: i64,
+}
+
+/// Lists of 1,000 integers whose lengths cannot be foreseen.
+struct Long {
+    rows: Vec<Long16>,
+    ints: Vec<i32>,
+    any: Vec<i64>,
+    signed: Vec<i32>,
+}
+
+#[Object]
+impl Long {
+    async fn rows(&self) -> &Vec<Long16> {
+        &self.rows
+    }
+
+    /// Of 5 to 10 digits.
+    async fn ints(&self) -> &Vec<i32> {
+        &self.ints
+    }
+
+    /// Of 1 to 19 digits.
+    async fn any(&self) -> &Vec<i64> {
+        &self.any
+    }
+
+    /// Of 1 to 10 digits, half of them negative.
+    async fn signed(&self) -> &Vec<i32> {
+        &self.signed
     }
 }
 
@@ -609,98 +681,448 @@ impl Lists {
     }
 }
 
-/// The making of a large schema and of its SDL, which takes about 2.5 MB. That of
-/// half the size shows whether anything takes more time for each type then.
+/// Requests to a dynamic schema, with the rows and values of the static ones.
+#[cfg(feature = "dynamic-schema")]
+mod named {
+    use std::{future::ready, hint::black_box};
+
+    use futures_util::{FutureExt, StreamExt, stream};
+    use graphql_turbo::{ScalarType, Value, dynamic::*};
+
+    use super::Held;
+
+    /// What the fields of a row give.
+    const LEAVES: [(&str, fn(&Held) -> Value); 5] = [
+        ("a", |row| Value::from(row.a)),
+        ("b", |row| Value::from(row.b.as_str())),
+        ("c", |row| Value::from(row.c)),
+        ("d", |row| ScalarType::to_value(&row.d)),
+        ("e", |row| Value::from(row.e)),
+    ];
+
+    fn type_of(field: &str) -> TypeRef {
+        match field {
+            "a" => TypeRef::named_nn(TypeRef::INT),
+            "b" => TypeRef::named_nn(TypeRef::STRING),
+            "c" => TypeRef::named_nn(TypeRef::BOOLEAN),
+            "d" => TypeRef::named_nn(TypeRef::FLOAT),
+            _ => TypeRef::named(TypeRef::INT),
+        }
+    }
+
+    /// Rows whose values are there at once.
+    fn held() -> Object {
+        LEAVES
+            .into_iter()
+            .fold(Object::new("Held"), |it, (name, leaf)| {
+                it.field(Field::new(name, type_of(name), move |ctx| {
+                    let row = ctx.parent_value.downcast_ref::<Held>();
+                    FieldFuture::from_value(row.map(leaf))
+                }))
+            })
+    }
+
+    /// The same with a future for each field.
+    fn called() -> Object {
+        LEAVES
+            .into_iter()
+            .fold(Object::new("Called"), |it, (name, leaf)| {
+                it.field(Field::new(name, type_of(name), move |ctx| {
+                    FieldFuture::new(async move {
+                        let row = ctx.parent_value.try_downcast_ref::<Held>()?;
+                        Ok(Some(leaf(row)))
+                    })
+                }))
+            })
+    }
+
+    /// Resolvers that return an object.
+    fn nesting() -> Object {
+        let held = TypeRef::named_nn("Held");
+        Object::new("Nesting").field(Field::new("child", held, |ctx| {
+            let row = ctx.parent_value.downcast_ref::<Held>();
+            FieldFuture::Value(row.map(|row| FieldValue::borrowed_any(row)))
+        }))
+    }
+
+    /// Resolvers with an argument.
+    fn arguments() -> Object {
+        let int = TypeRef::named_nn(TypeRef::INT);
+        let text = TypeRef::named_nn(TypeRef::STRING);
+        let boolean = TypeRef::named_nn(TypeRef::BOOLEAN);
+        Object::new("Arguments")
+            .field(
+                Field::new("int", int.clone(), |ctx| {
+                    FieldFuture::new(ready(
+                        ctx.args
+                            .try_get("value")
+                            .and_then(|value| value.i64())
+                            .map(|value| Some(Value::from(value))),
+                    ))
+                })
+                .argument(InputValue::new("value", int.clone())),
+            )
+            .field(
+                Field::new("text", boolean, |ctx| {
+                    FieldFuture::new(ready(
+                        ctx.args
+                            .try_get("value")
+                            .and_then(|value| Ok(Some(Value::from(value.string()?.is_empty())))),
+                    ))
+                })
+                .argument(InputValue::new("value", text)),
+            )
+            .field(
+                Field::new("sent", int, |ctx| {
+                    FieldFuture::new(ready(ctx.args.try_get("row").and_then(|row| {
+                        let row = black_box(row.object()?);
+                        Ok(Some(Value::from(row.try_get("a")?.i64()?)))
+                    })))
+                })
+                .argument(InputValue::new("row", TypeRef::named_nn("Sent"))),
+            )
+    }
+
+    fn sent() -> InputObject {
+        LEAVES
+            .into_iter()
+            .fold(InputObject::new("Sent"), |it, (name, _)| {
+                it.field(InputValue::new(name, type_of(name)))
+            })
+    }
+
+    pub fn cases(row: &Held) {
+        let rows = |name: &str, of: &str| {
+            Field::new(name, TypeRef::named_nn_list_nn(of), move |ctx| {
+                let rows = ctx.data_unchecked::<Vec<Held>>().iter();
+                let rows = rows.map(|row| FieldValue::borrowed_any(row));
+                FieldFuture::Value(Some(FieldValue::list(rows)))
+            })
+        };
+        let query = Object::new("Query")
+            .field(rows("held", "Held"))
+            .field(rows("called", "Called"))
+            .field(rows("nested", "Nesting"))
+            .field(rows("arguments", "Arguments"));
+        // 100 events.
+        let events = SubscriptionField::new("held", TypeRef::named_nn("Held"), |ctx| {
+            SubscriptionFieldFuture::new(async move {
+                let rows = ctx.data::<Vec<Held>>()?.iter();
+                Ok(stream::iter(
+                    rows.map(|row| Ok(FieldValue::borrowed_any(row))),
+                ))
+            })
+        });
+        let builder = Schema::build("Query", None, Some("Events"));
+        let schema = [held(), called(), nesting(), arguments(), query]
+            .into_iter()
+            .fold(builder, SchemaBuilder::register)
+            .register(sent())
+            .register(Subscription::new("Events").field(events))
+            .data(vec![row.clone(); 100])
+            .document_cache(super::cache())
+            .finish()
+            .unwrap();
+        for (name, query) in [
+            ("dyn-held", "{ held { a b c d e } }"),
+            ("dyn-called", "{ called { a b c d e } }"),
+            ("dyn-nested", "{ nested { child { a b c d e } } }"),
+            (
+                "dyn-args",
+                r#"{ arguments {
+                    int(value: 7)
+                    text(value: "7")
+                    sent(row: { a: 1, b: "hello world", c: true, d: 1.5, e: 7 })
+                } }"#,
+            ),
+        ] {
+            super::measure(name, 1000, || {
+                let response = schema.execute(query).now_or_never().unwrap();
+                assert!(response.is_ok(), "{:?}", response.errors);
+            });
+        }
+        super::measure("dyn-events", 1000, || {
+            let events = schema.execute_stream("subscription { held { a b c } }");
+            let events = events.filter(|event| ready(event.is_ok())).count();
+            assert_eq!(events.now_or_never(), Some(100));
+        });
+    }
+}
+
+/// The making of a schema that is as large and as mixed as that of a large application,
+/// see `shape`, and of its SDL, which takes about 1.3 MB. One of twice the size shows
+/// whether anything takes more time for each type then.
 #[cfg(feature = "dynamic-schema")]
 mod large {
     use std::hint::black_box;
 
-    use graphql_turbo::{dynamic::*, value};
+    use graphql_turbo::{Name, Result, Value, dynamic::*, value};
 
-    /// Six in ten types are objects, and one of these in four has an interface.
-    fn schema(types: usize) -> SchemaBuilder {
-        let output = |at: usize| match at % 5 {
-            0 => TypeRef::named_nn(TypeRef::STRING),
-            1 => TypeRef::named(TypeRef::INT),
-            2 => TypeRef::named_nn_list_nn(format!("Object{}", at * 7 % types / 10 * 10)),
-            3 => TypeRef::named(format!("Enum{}", at % types / 10 * 10 + 7)),
-            _ => TypeRef::named(format!("Interface{}", at % types / 10 * 10 + 9)),
-        };
-        let input = |at: usize| match at % 3 {
-            0 => TypeRef::named_nn(TypeRef::STRING),
-            1 => TypeRef::named(format!("Enum{}", at % types / 10 * 10 + 7)),
-            _ => TypeRef::named(format!("Input{}", at * 3 % types / 10 * 10 + 8)),
-        };
-        let mut query = Object::new("Query");
-        let mut schema = Schema::build("Query", None, None);
-        for at in 0..types {
-            schema = match at % 10 {
-                0..6 => {
-                    let mut object = Object::new(format!("Object{at}"))
-                        .description("What the library knows of one of its rows.");
-                    for n in 0..10 {
-                        let args = InputValue::new("filter", input(at + n));
-                        object = object.field(
-                            Field::new(format!("field{n}"), output(at + n), |_| {
-                                FieldFuture::Value(None)
-                            })
-                            .description("A value that the row has, or none.")
-                            .argument(args.description("Which of them.")),
-                        );
-                    }
-                    if at % 4 == 0 {
-                        object = object
-                            .field(Field::new("id", TypeRef::named_nn(TypeRef::ID), |_| {
-                                FieldFuture::Value(None)
-                            }))
-                            .implement(format!("Interface{}", at / 10 * 10 + 9));
-                    }
-                    query = query.field(Field::new(
-                        format!("object{at}"),
-                        TypeRef::named(format!("Object{at}")),
-                        |_| FieldFuture::Value(None),
-                    ));
-                    schema.register(object)
-                }
-                6 => schema.register(
-                    Union::new(format!("Union{at}"))
-                        .possible_type(format!("Object{}", at - 1))
-                        .possible_type(format!("Object{}", at - 2)),
-                ),
-                7 => schema.register((0..8).fold(Enum::new(format!("Enum{at}")), |it, n| {
-                    it.item(EnumItem::new(format!("VALUE_{n}")).description("One of the values."))
-                })),
-                8 => {
-                    let name = format!("Input{at}");
-                    schema.register((0..8).fold(InputObject::new(name), |it, n| {
-                        let field = InputValue::new(format!("field{n}"), input(at + n));
-                        it.field(if (at + n) % 3 == 0 {
-                            field.default_value(value!("some text"))
-                        } else {
-                            field
-                        })
-                    }))
-                }
-                _ => schema.register(
-                    Interface::new(format!("Interface{at}"))
-                        .field(InterfaceField::new("id", TypeRef::named_nn(TypeRef::ID))),
-                ),
-            };
+    use super::shape::{
+        self, DefaultValue, Input, Named, Of, Scalar as ScalarShape, Shape, Type, Wrap,
+    };
+
+    /// A field, an argument, an input field or a value of an enum, with all its texts. They
+    /// are made before anything is counted: a program has them in it, or reads them.
+    struct Row {
+        name: String,
+        description: Option<String>,
+        deprecation: Option<String>,
+        /// The name of its type, and what is around that. An enum's value has none.
+        ty: (String, Wrap),
+        default: Option<Value>,
+        arguments: Vec<Row>,
+    }
+
+    struct Table {
+        name: String,
+        description: String,
+        one_of: bool,
+        rows: Vec<Row>,
+    }
+
+    struct Texts {
+        objects: Vec<Table>,
+        unions: Vec<Table>,
+        inputs: Vec<Table>,
+        enums: Vec<Table>,
+        query: Table,
+        mutation: Table,
+        subscription: Table,
+    }
+
+    /// The name of a field or an argument.
+    fn camel(named: &Named) -> String {
+        let name = named.pascal();
+        name[..1].to_lowercase() + &name[1..]
+    }
+
+    /// The name of a value of an enum.
+    fn upper(named: &Named) -> String {
+        named.snake().to_uppercase()
+    }
+
+    fn name_of(shape: &Shape, of: Of) -> String {
+        match of {
+            Of::Scalar(scalar) => match scalar {
+                ScalarShape::Id => TypeRef::ID,
+                ScalarShape::String => TypeRef::STRING,
+                ScalarShape::Int => TypeRef::INT,
+                ScalarShape::Float => TypeRef::FLOAT,
+                ScalarShape::Boolean => TypeRef::BOOLEAN,
+                ScalarShape::Long => "Long",
+                ScalarShape::DateTime => "DateTime",
+                ScalarShape::Date => "Date",
+                ScalarShape::Json => "JSON",
+            }
+            .to_owned(),
+            Of::Enum(at) => shape.enums[at].named.pascal(),
+            Of::Object(at) => shape.objects[at].named.pascal(),
+            Of::Union(at) => shape.unions[at].0.pascal(),
+            Of::Input(at) => shape.inputs[at].named.pascal(),
         }
-        schema.register(query)
+    }
+
+    fn row(named: &Named, name: String, ty: (String, Wrap)) -> Row {
+        Row {
+            name,
+            description: named.description.clone(),
+            deprecation: named.deprecation.clone(),
+            ty,
+            default: None,
+            arguments: Vec::new(),
+        }
+    }
+
+    fn typed(shape: &Shape, named: &Named, ty: Type) -> Row {
+        row(named, camel(named), (name_of(shape, ty.of), ty.wrap))
+    }
+
+    fn input_row(shape: &Shape, input: &Input) -> Row {
+        let default = input.default.map(|default| match default {
+            DefaultValue::Empty => value!([]),
+            DefaultValue::False => value!(false),
+            DefaultValue::Text => value!("amber"),
+            DefaultValue::Number => value!(25),
+            DefaultValue::First => match input.ty.of {
+                Of::Enum(at) => Value::Enum(Name::new(upper(&shape.enums[at].values[0]))),
+                _ => Value::Null,
+            },
+        });
+        Row {
+            default,
+            ..typed(shape, &input.named, input.ty)
+        }
+    }
+
+    fn table(named: &Named, rows: Vec<Row>) -> Table {
+        Table {
+            name: named.pascal(),
+            description: named.description.clone().unwrap_or_default(),
+            one_of: false,
+            rows,
+        }
+    }
+
+    fn field_rows(shape: &Shape, fields: &[shape::Field]) -> Vec<Row> {
+        let row = |it: &shape::Field| Row {
+            arguments: it.arguments.iter().map(|it| input_row(shape, it)).collect(),
+            ..typed(shape, &it.named, it.ty)
+        };
+        fields.iter().map(row).collect()
+    }
+
+    fn root(shape: &Shape, name: &str, fields: &[shape::Field]) -> Table {
+        Table {
+            name: name.to_owned(),
+            description: String::new(),
+            one_of: false,
+            rows: field_rows(shape, fields),
+        }
+    }
+
+    fn texts(shape: &Shape) -> Texts {
+        let objects = shape.objects.iter();
+        let unions = shape.unions.iter();
+        let inputs = shape.inputs.iter();
+        let enums = shape.enums.iter();
+        Texts {
+            objects: objects
+                .map(|it| table(&it.named, field_rows(shape, &it.fields)))
+                .collect(),
+            unions: unions
+                .map(|(named, members)| {
+                    let members = members.iter().map(|at| {
+                        let member = &shape.objects[*at].named;
+                        row(member, member.pascal(), (String::new(), Wrap::Nullable))
+                    });
+                    table(named, members.collect())
+                })
+                .collect(),
+            inputs: inputs
+                .map(|it| Table {
+                    one_of: it.one_of,
+                    ..table(
+                        &it.named,
+                        it.fields.iter().map(|it| input_row(shape, it)).collect(),
+                    )
+                })
+                .collect(),
+            enums: enums
+                .map(|it| {
+                    let values = it.values.iter();
+                    let values =
+                        values.map(|it| row(it, upper(it), (String::new(), Wrap::Nullable)));
+                    table(&it.named, values.collect())
+                })
+                .collect(),
+            query: root(shape, "Query", &shape.queries),
+            mutation: root(shape, "Mutation", &shape.mutations),
+            subscription: root(shape, "Subscription", &shape.subscriptions),
+        }
+    }
+
+    fn ty((name, wrap): &(String, Wrap)) -> TypeRef {
+        match wrap {
+            Wrap::Nullable => TypeRef::named(name),
+            Wrap::Required => TypeRef::named_nn(name),
+            Wrap::List => TypeRef::named_nn_list(name),
+            Wrap::RequiredList => TypeRef::named_nn_list_nn(name),
+        }
+    }
+
+    /// With the description and the deprecation, if there are any.
+    macro_rules! described {
+        ($item:expr, $row:expr) => {{
+            let mut item = $item;
+            if let Some(description) = &$row.description {
+                item = item.description(description);
+            }
+            if let Some(reason) = &$row.deprecation {
+                item = item.deprecation(Some(reason));
+            }
+            item
+        }};
+    }
+
+    fn input(row: &Row) -> InputValue {
+        let value = described!(InputValue::new(&row.name, ty(&row.ty)), row);
+        match &row.default {
+            Some(default) => value.default_value(default.clone()),
+            None => value,
+        }
+    }
+
+    macro_rules! field {
+        ($row:expr, $kind:ident, $resolver:expr) => {{
+            let row = $row;
+            let field = described!($kind::new(&row.name, ty(&row.ty), $resolver), row);
+            row.arguments
+                .iter()
+                .fold(field, |field, it| field.argument(input(it)))
+        }};
+    }
+
+    fn object(object: Object, table: &Table) -> Object {
+        table.rows.iter().fold(object, |object, it| {
+            object.field(field!(it, Field, |_| FieldFuture::Value(None)))
+        })
+    }
+
+    fn enumeration(table: &Table) -> Enum {
+        let made = Enum::new(&table.name).description(&table.description);
+        let items = table.rows.iter();
+        made.items(items.map(|it| described!(EnumItem::new(&it.name), it)))
+    }
+
+    fn schema(texts: &Texts) -> SchemaBuilder {
+        let mut schema = Schema::build("Query", Some("Mutation"), Some("Subscription"));
+        for name in ["Long", "DateTime", "Date", "JSON"] {
+            schema = schema.register(Scalar::new(name));
+        }
+        for it in &texts.objects {
+            let made = Object::new(&it.name).description(&it.description);
+            schema = schema.register(object(made, it));
+        }
+        for it in &texts.unions {
+            let made = Union::new(&it.name).description(&it.description);
+            let members = it.rows.iter().map(|member| &member.name);
+            schema = schema.register(members.fold(made, Union::possible_type));
+        }
+        for it in &texts.inputs {
+            let made = InputObject::new(&it.name).description(&it.description);
+            let made = if it.one_of { made.oneof() } else { made };
+            schema = schema.register(it.rows.iter().map(input).fold(made, InputObject::field));
+        }
+        for it in &texts.enums {
+            schema = schema.register(enumeration(it));
+        }
+        let subscription = texts.subscription.rows.iter();
+        let subscription = subscription.fold(Subscription::new("Subscription"), |all, it| {
+            all.field(field!(it, SubscriptionField, |_| {
+                SubscriptionFieldFuture::new(async {
+                    Ok(futures_util::stream::empty::<Result<Value>>())
+                })
+            }))
+        });
+        schema
+            .register(object(Object::new(&texts.query.name), &texts.query))
+            .register(object(Object::new(&texts.mutation.name), &texts.mutation))
+            .register(subscription)
     }
 
     pub fn cases() {
-        for (types, build, sdl) in [
-            (1500, "build-1500", "sdl-1500"),
-            (3000, "build-3000", "sdl-3000"),
+        for (types, [make, build, sdl]) in [
+            (shape::LARGE, ["make-1600", "build-1600", "sdl-1600"]),
+            (2 * shape::LARGE, ["make-3200", "build-3200", "sdl-3200"]),
         ] {
-            let made = schema(types).finish().unwrap();
-            super::measure("make", 4, || {
-                black_box(schema(types));
+            let texts = texts(&shape::shape(types));
+            let made = schema(&texts).finish().unwrap();
+            super::measure(make, 4, || {
+                black_box(schema(&texts));
             });
             super::measure(build, 4, || {
-                black_box(schema(types).finish().unwrap());
+                black_box(schema(&texts).finish().unwrap());
             });
             super::measure(sdl, 8, || {
                 black_box(made.sdl());
@@ -732,6 +1154,67 @@ fn measure(name: &str, times: u32, mut run: impl FnMut()) {
         best = (best.0.min(count / u64::from(times)), best.1.min(time));
     }
     println!("{name:>13} | {:>8} instructions | {:>7} ns", best.0, best.1);
+}
+
+/// The socket of a server in memory. It has the messages of the client, and place for every
+/// message of the server, of which it counts the responses.
+struct InMemory<'a> {
+    sent: std::slice::Iter<'a, &'a str>,
+    responses: &'a Cell<usize>,
+    is_complete: &'a Cell<bool>,
+}
+
+impl WsTransport for InMemory<'_> {
+    fn poll_next(&mut self, _: &mut TaskContext<'_>) -> Poll<Option<WsFrame>> {
+        match self.sent.next() {
+            Some(text) => Poll::Ready(Some(WsFrame::Message(text.as_bytes().to_vec().into()))),
+            None => Poll::Pending,
+        }
+    }
+
+    fn poll_ready(&mut self, _: &mut TaskContext<'_>) -> Poll<Result<(), WsClosed>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed> {
+        let WsMessage::Text(text) = message else {
+            panic!("{message:?}");
+        };
+        if text.starts_with(r#"{"type":"next""#) {
+            self.responses.set(self.responses.get() + 1);
+        } else if text.starts_with(r#"{"type":"complete""#) {
+            self.is_complete.set(true);
+        }
+        Ok(())
+    }
+
+    fn poll_flush(&mut self, _: &mut TaskContext<'_>) -> Poll<Result<(), WsClosed>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Lets no time pass, and has nothing to spawn.
+struct Still;
+
+impl Spawn for Still {
+    fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        Err(SpawnError::shutdown())
+    }
+}
+
+impl Timer for Still {
+    fn delay(&self, _: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+fn accepted() -> AcceptedWebSocket {
+    let headers = [
+        ("host", "localhost"),
+        ("sec-websocket-protocol", "graphql-transport-ws"),
+    ];
+    let head = RequestHead::new("GET", "", headers);
+    WebSocketOptions::default().accept(&head).unwrap()
 }
 
 fn cache() -> DocumentCacheOptions {
@@ -870,6 +1353,40 @@ fn main() {
         });
     }
 
+    // The same as messages of a WebSocket connection, which counts what its operations have
+    // together: with what begins it, and the text of each response. It is served as an
+    // integration does it, on a socket in memory.
+    let runtime = Runtime::new(Still, Still);
+    for (name, query) in [
+        ("ws-messages", "{ numbers(count: 100) }"),
+        ("ws-rows", "{ rows(count: 100) { text } }"),
+    ] {
+        let start = format!(
+            r#"{{"type":"subscribe","id":"1","payload":{{"query":"subscription {query}"}}}}"#
+        );
+        measure(name, 1000, || {
+            let (responses, is_complete) = (Cell::new(0), Cell::new(false));
+            let sent = [r#"{"type":"connection_init"}"#, &*start];
+            let socket = InMemory {
+                sent: sent.iter(),
+                responses: &responses,
+                is_complete: &is_complete,
+            };
+            let connection = WebSocketConnection::new(messages.clone(), accepted());
+            let mut served = pin!(connection.serve(socket, &runtime));
+            let mut cx = TaskContext::from_waker(Waker::noop());
+            // It may let others go first now and then.
+            for _ in 0..1_000 {
+                assert!(served.as_mut().poll(&mut cx).is_pending());
+                if is_complete.get() {
+                    break;
+                }
+            }
+            assert!(is_complete.get());
+            assert_eq!(responses.get(), 100);
+        });
+    }
+
     let sent: Vec<Value> = (0..100)
         .map(|_| {
             value!({
@@ -914,13 +1431,17 @@ fn main() {
     }
 
     wide();
+    long();
     pages(&row);
     #[cfg(feature = "tracing")]
     traced();
     #[cfg(feature = "dataloader")]
     loads::cases();
     #[cfg(feature = "dynamic-schema")]
-    large::cases();
+    {
+        named::cases(&row);
+        large::cases();
+    }
 }
 
 fn wide() {
@@ -953,6 +1474,86 @@ fn wide() {
             let request = Request::new(&*query).variables(variables.clone());
             let response = schema.execute(request).now_or_never().unwrap();
             assert!(response.is_ok(), "{:?}", response.errors);
+        });
+    }
+}
+
+/// Integers of many digits, in objects and in lists.
+fn long() {
+    let mut state = 1_u64;
+    // One of so many digits.
+    let mut digits = |count: u32| {
+        // The constants of splitmix64.
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = state;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        let least = 10_u64.pow(count - 1);
+        let most = (9 * least).min(i64::MAX as u64 - least);
+        (least + mixed % most) as i64
+    };
+    // Of ten digits, those that an `i32` has.
+    let small = |value: i64| (value % i64::from(i32::MAX)) as i32;
+
+    let rows = (0..100).map(|_| Long16 {
+        id: digits(10),
+        account: digits(12) as u64,
+        owner: digits(18),
+        parent: digits(19) as u64,
+        trace: digits(16) as u64,
+        created: 1_700_000_000 + digits(7),
+        updated: 1_700_000_000 + digits(8),
+        seen: 1_700_000_000 + digits(6),
+        created_ms: 1_700_000_000_000 + digits(10),
+        updated_ms: 1_700_000_000_000 + digits(11),
+        views: digits(6) as u32,
+        bytes: digits(8) as u64,
+        hits: digits(7) as i32,
+        balance: -digits(9),
+        change: -digits(5) as i32,
+        offset: -digits(12),
+    });
+    let rows = rows.collect();
+    let mut length = 0;
+    // Each length as often as the others, in an order without a pattern.
+    let mut lengths = |from: u32, to: u32| {
+        length = (length * 21 + 13) % 1009;
+        from + length % (to - from + 1)
+    };
+    let long = Long {
+        rows,
+        ints: (0..1000).map(|_| small(digits(lengths(5, 10)))).collect(),
+        any: (0..1000).map(|_| digits(lengths(1, 19))).collect(),
+        signed: (0..1000)
+            .map(|at| {
+                let value = small(digits(lengths(1, 10)));
+                if lengths(0, 1) == at % 2 {
+                    -value
+                } else {
+                    value
+                }
+            })
+            .collect(),
+    };
+    let schema = Schema::build(long, EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .int_width(IntWidth::Bits64)
+        .finish()
+        .unwrap();
+    for (name, query) in [
+        (
+            "long-16",
+            "{ rows { id account owner parent trace created updated seen createdMs updatedMs \
+             views bytes hits balance change offset } }",
+        ),
+        ("list-5-10", "{ ints }"),
+        ("list-1-19", "{ any }"),
+        ("list-signed", "{ signed }"),
+    ] {
+        measure(name, 1000, || {
+            let response = schema.execute(query).now_or_never().unwrap();
+            assert!(response.is_ok());
         });
     }
 }

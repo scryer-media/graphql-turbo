@@ -18,10 +18,10 @@ use crate::{
     entry::{Field, FieldCode, Object},
     resolver::register_flattened,
     static_desc::{self, FieldTable},
-    table::{Held, ObjectImpl, Table, held_entries, object_name, where_self},
+    table::{FieldGuard, Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
-        GeneratorResult, Names, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
-        some_text, type_name_of,
+        GeneratorResult, Named, Names, description_if_any, gen_complexity, gen_directive_calls,
+        get_crate_path, get_rustdoc, type_name_of,
     },
 };
 
@@ -52,7 +52,7 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
         let ident = &object_args.ident;
         let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
         expanded.extend(quote! {
-            impl #impl_generics #crate_name::HasComplex for #ident #ty_generics #where_clause {}
+            impl #impl_generics #crate_name::__private::HasComplex for #ident #ty_generics #where_clause {}
         });
     }
     Ok(expanded)
@@ -72,25 +72,30 @@ fn expand(
         &crate_name,
         &object_args.directives,
         TypeDirectiveLocation::Object,
-    );
+    )?;
     let type_name = object_args
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
         _ => {
-            return Err(Error::new_spanned(
-                ident,
-                "SimpleObject can only be applied to an struct.",
-            )
-            .into());
+            return Err(
+                Error::new_spanned(ident, "SimpleObject can only be applied to a struct.").into(),
+            );
         }
     };
     let mut getters = Vec::new();
     let mut table = Table::new(&crate_name, mode);
+    table.guard_object(object_args.guard.as_ref());
     let mut schema_fields = Vec::new();
     let mut empty_description = false;
 
@@ -135,7 +140,7 @@ fn expand(
         }
     }
 
-    let mut names = Names::of("a field");
+    let mut names = Names::of(Named::Field);
     for SimpleObjectFieldGenerator { field, derived } in &processed_fields {
         if (field.skip || field.skip_output) && derived.is_none() {
             continue;
@@ -240,14 +245,17 @@ fn expand(
                             &crate_name,
                             &field.directives,
                             TypeDirectiveLocation::FieldDefinition,
-                        ),
+                        )?,
                         ..FieldCode::default()
                     },
                 )
             });
         }
 
-        let guard = field.guard.as_ref().or(object_args.guard.as_ref());
+        let guards = FieldGuard {
+            guard: field.guard.as_ref(),
+            skip_object_guard: field.skip_object_guard,
+        };
 
         let with_function = derived.as_ref().and_then(|x| x.with.as_ref());
 
@@ -297,7 +305,7 @@ fn expand(
                 } else {
                     block
                 };
-                table.make(field_name, value, guard);
+                table.make(field_name, value, guards);
             } else {
                 let held = Held {
                     field: base_ident.clone(),
@@ -306,14 +314,10 @@ fn expand(
                     description: described.unwrap_or_default(),
                     extra,
                 };
-                table.hold(held, guard);
+                table.hold(held, guards);
             }
         } else {
-            let part = quote!(&self.#base_ident);
-            match guard {
-                Some(guard) => table.guarded_part(part, guard),
-                None => table.part(part),
-            }
+            table.part(quote!(&self.#base_ident), guards);
         }
     }
 
@@ -341,29 +345,22 @@ fn expand(
     let keys = match &object_args.resolvability {
         Resolvability::Resolvable => None,
         Resolvability::Unresolvable { key: Some(key) } => Some(key.clone()),
-        Resolvability::Unresolvable { key: None } => Some(
-            processed_fields
-                .iter()
-                .filter(|g| !g.field.skip && !g.field.skip_output)
-                .map(|generator| {
-                    let ident = if let Some(derived) = &generator.derived {
-                        &derived.ident
-                    } else {
-                        generator.field.ident.as_ref().unwrap()
-                    };
-                    generator.field.name.clone().unwrap_or_else(|| {
-                        object_args
-                            .rename_fields
-                            .rename(ident.unraw().to_string(), RenameTarget::Field)
-                    })
-                })
-                .reduce(|mut keys, key| {
-                    keys.push(' ');
-                    keys.push_str(&key);
-                    keys
-                })
-                .unwrap(),
-        ),
+        Resolvability::Unresolvable { key: None } => {
+            let mut names = Vec::new();
+            for generator in &processed_fields {
+                if generator.field.skip || generator.field.skip_output {
+                    continue;
+                }
+                let derived = generator.derived.as_ref().map(|derived| &derived.ident);
+                let ident = derived.or(generator.field.ident.as_ref());
+                let name = generator.field.name.clone().or_else(|| {
+                    let ident = ident?.unraw().to_string();
+                    Some(object_args.rename_fields.rename(ident, RenameTarget::Field))
+                });
+                names.extend(name);
+            }
+            Some(names.join(" "))
+        }
     };
     let object = Object {
         cache_control: &object_args.cache_control,
@@ -380,7 +377,7 @@ fn expand(
     };
     let complex = object_args
         .complex
-        .then(|| quote!(<#ident as #crate_name::ComplexObject>::FIELD_LIST));
+        .then(|| quote!(<#ident as #crate_name::__private::ComplexObject>::FIELD_LIST));
     if only_table && let Some(fields) = &static_fields {
         let Ok(description) = static_desc::doc_literal(&object_args.attrs) else {
             return Ok(None);
@@ -401,19 +398,19 @@ fn expand(
         }
     }
     let field_count = schema_fields.len();
-    let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
+    let desc = description_if_any(&object_args.attrs)?;
     let object_builder = object.build(&crate_name, desc, &object_directives);
 
     let mut concat_complex_fields = quote!();
     let mut add_complex_fields = quote!();
     if object_args.complex {
         concat_complex_fields = code! {[crate_name]
-            let more = <Self as #crate_name::ComplexObject>::fields(registry);
+            let more = <Self as #crate_name::__private::ComplexObject>::fields(registry);
             registry.join_fields(&mut fields, more);
         };
         // There the fields are borrowed already.
         add_complex_fields = code! {[crate_name]
-            let more = <Self as #crate_name::ComplexObject>::fields(registry);
+            let more = <Self as #crate_name::__private::ComplexObject>::fields(registry);
             registry.join_fields(fields, more);
         };
     }
@@ -422,7 +419,7 @@ fn expand(
     // Only an object with a resolver for many objects at once is asked for its
     // type, and those resolvers are all in the `ComplexObject` impl.
     let as_any = |generics: bool| {
-        (object_args.complex && !object_args.serial && !generics).then(|| {
+        (object_args.complex && !generics).then(|| {
             code! {[]
                 fn as_any(&self) -> ::std::option::Option<&dyn ::std::any::Any> {
                     ::std::option::Option::Some(self)
@@ -439,7 +436,7 @@ fn expand(
             } else {
                 held_entries(&crate_name, &quote!(Self))
             };
-            FieldTable::Other(quote!(#crate_name::registry::ObjectFields::Held(#entries)))
+            FieldTable::Other(quote!(#crate_name::__private::ObjectFields::Held(#entries)))
         } else {
             static_desc::described(&crate_name, &fields)
         }
@@ -447,7 +444,7 @@ fn expand(
     let map = match &fields {
         Some(fields) => quote!(registry.described_fields(const { #fields })),
         None => code!([crate_name, field_count; schema_fields] {
-            let mut fields = #crate_name::hash::map_for(#field_count);
+            let mut fields = #crate_name::__private::map_for(#field_count);
             #(#schema_fields)*
             fields
         }),
@@ -493,9 +490,9 @@ fn expand(
         code! {[type_ref, crate_name, gql_typename, map, concat_complex_fields, object_builder]
             #type_ref
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                    #crate_name::registry::ObjectBuilder::new(
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Object, |registry| {
+                    #crate_name::__private::ObjectBuilder::new(
                         #gql_typename,
                         {
                             let mut fields = #map;
@@ -570,7 +567,7 @@ fn expand(
             let description = static_desc::doc_literal(&object_args.attrs).ok()?;
             let complex = object_args
                 .complex
-                .then(|| quote!(<#ty as #crate_name::ComplexObject>::FIELD_LIST));
+                .then(|| quote!(<#ty as #crate_name::__private::ComplexObject>::FIELD_LIST));
             static_desc::object(
                 &crate_name,
                 [&static_desc::rust_name(ty), name],
@@ -587,22 +584,22 @@ fn expand(
             let where_clause = where_self(where_clause, Some(quote!(#crate_name::OutputType)));
             code.push(code! {[impl_generics, ident, ty_generics, where_clause, crate_name, fields]
                 impl #impl_generics #ident #ty_generics #where_clause {
-                    const __INTERNAL_OBJECT_FIELDS: #crate_name::registry::ObjectFields = #fields;
+                    const __INTERNAL_OBJECT_FIELDS: #crate_name::__private::ObjectFields = #fields;
                 }
             });
         }
         let create = (!object_args.concretes.iter().all(has_table)).then(|| {
             code! {[crate_name, map, object_builder]
                 fn __internal_create_type_info_simple_object(
-                    registry: &mut #crate_name::registry::Registry,
+                    registry: &mut #crate_name::__private::Registry,
                     name: &'static ::std::primitive::str,
                     add_complex: fn(
-                        &mut #crate_name::registry::Registry,
-                        &mut #crate_name::hash::IndexMap<#crate_name::registry::Text, #crate_name::registry::MetaField>,
+                        &mut #crate_name::__private::Registry,
+                        &mut #crate_name::hash::IndexMap<#crate_name::__private::Text, #crate_name::__private::MetaField>,
                     ),
-                ) -> #crate_name::registry::Text where Self: #crate_name::OutputType {
-                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                        #crate_name::registry::ObjectBuilder::new(
+                ) -> #crate_name::__private::Text where Self: #crate_name::OutputType {
+                    registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Object, |registry| {
+                        #crate_name::__private::ObjectBuilder::new(
                             ::std::borrow::Cow::Borrowed(name),
                             {
                                 let mut fields = #map;
@@ -630,6 +627,7 @@ fn expand(
 
         for concrete in &object_args.concretes {
             let gql_typename = &concrete.name;
+            Named::Type.check(gql_typename, ident)?;
             let params = &concrete.params.0;
             let concrete_type = quote! { #ident<#type_lifetimes #(#params),*> };
 
@@ -665,7 +663,7 @@ fn expand(
                 code! {[type_ref, crate_name, gql_typename, add_complex_fields]
                     #type_ref
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                         Self::__internal_create_type_info_simple_object(registry, #gql_typename, |registry, fields| {
                             #add_complex_fields
                         })

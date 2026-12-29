@@ -123,6 +123,173 @@ fn arguments_of_a_type() {
     }
 }
 
+/// It was an error when the schema was built.
+#[test]
+fn names_that_no_schema_can_have() {
+    const LETTERS: &str = "a name has the letters `a` to `z` and `A` to `Z`, `_`, and digits \
+                           after the first of these";
+    const RESERVED: &str = "names with `__` in front are for introspection";
+    use MacroKind::*;
+    for (kind, args, item, named, why) in [
+        (
+            SimpleObject,
+            "",
+            "#[graphql(name = \"A-b\")] struct A { a: i32 }",
+            "`A-b` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            SimpleObject,
+            "",
+            "#[graphql(name = \"__A\")] struct A { a: i32 }",
+            "`__A` cannot be the name of a type",
+            RESERVED,
+        ),
+        (
+            SimpleObject,
+            "",
+            "struct A { #[graphql(name = \"\")] a: i32 }",
+            "`` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            SimpleObject,
+            "",
+            "struct A { é: i32 }",
+            "`é` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            SimpleObject,
+            "",
+            "#[graphql(concrete(name = \"1st\", params(i32)))] struct A<T> { a: T }",
+            "`1st` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            InputObject,
+            "",
+            "struct A { #[graphql(name = \"1st\")] a: i32 }",
+            "`1st` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            InputObject,
+            "",
+            "#[graphql(input_name = \"a b\")] struct A { a: i32 }",
+            "`a b` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            OneofObject,
+            "",
+            "enum A { #[graphql(name = \"__b\")] B(i32) }",
+            "`__b` cannot be the name of a field",
+            RESERVED,
+        ),
+        (
+            Enum,
+            "",
+            "enum A { #[graphql(name = \"true\")] B }",
+            "`true` cannot be the name of an item",
+            "it is a value of its own",
+        ),
+        (
+            Enum,
+            "",
+            "enum A { #[graphql(name = \"B.C\")] B }",
+            "`B.C` cannot be the name of an item",
+            LETTERS,
+        ),
+        (
+            Union,
+            "",
+            "#[graphql(name = \"A!\")] enum A { B(B) }",
+            "`A!` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            Interface,
+            "",
+            "#[graphql(field(name = \"a-b\", method = \"a\", ty = \"i32\"))] enum A { B(B) }",
+            "`a-b` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            Interface,
+            "",
+            "#[graphql(field(name = \"a\", ty = \"i32\", arg(name = \"1b\", ty = \"i32\")))] enum A { B(B) }",
+            "`1b` cannot be the name of an argument",
+            LETTERS,
+        ),
+        (
+            Object,
+            "name = \"__Type\"",
+            "impl A { fn a(&self) -> i32 { 1 } }",
+            "`__Type` cannot be the name of a type",
+            RESERVED,
+        ),
+        (
+            Object,
+            "",
+            "impl A { #[graphql(name = \"__type\")] fn a(&self) -> i32 { 1 } }",
+            "`__type` cannot be the name of a field",
+            RESERVED,
+        ),
+        (
+            Object,
+            "",
+            "impl A { #[cfg(a)] #[graphql(name = \"a b\")] fn a(&self) -> i32 { 1 } }",
+            "`a b` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            Object,
+            "",
+            "impl A { fn a(&self, #[graphql(name = \"b:\")] b: i32) -> i32 { 1 } }",
+            "`b:` cannot be the name of an argument",
+            LETTERS,
+        ),
+        (
+            Subscription,
+            "",
+            "impl A { #[graphql(name = \"a/b\")] async fn a(&self) -> impl Stream<Item = i32> { b() } }",
+            "`a/b` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            Scalar,
+            "name = \"Da-te\"",
+            "impl ScalarType for A {}",
+            "`Da-te` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            NewType,
+            "",
+            "#[graphql(name = \"2d\")] struct A(i32);",
+            "`2d` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            TypeDirective,
+            "location = \"Object\", name = \"a b\"",
+            "fn a() {}",
+            "`a b` cannot be the name of a directive",
+            LETTERS,
+        ),
+    ] {
+        assert_eq!(
+            errors(kind, args, item),
+            [format!("{named}: {why}")],
+            "{item}"
+        );
+    }
+    // The names of introspection are those of the library.
+    let item = "#[graphql(internal, name = \"__A\")] struct A { _a1: i32 }";
+    assert_eq!(errors(SimpleObject, "", item), [""; 0]);
+}
+
 #[test]
 fn arguments_of_fields_are_read_with_those_of_the_type() {
     let item = "#[graphql(foo)] #[graphql(name = \"B\")] #[graphql]
@@ -186,6 +353,45 @@ fn arguments_without_a_use() {
     );
 }
 
+/// It is asked before the arguments of a field are read. What only has the name of one is
+/// no use of it.
+#[test]
+fn the_guard_of_a_type_uses_no_arguments() {
+    let item =
+        "impl A { #[graphql(guard = \"Below(most)\")] async fn a(&self, most: i32) -> i32 { 0 } }";
+    let entity = "impl A { #[graphql(entity)] async fn a(&self, most: i32) -> A { A } }";
+    let expected = "The guard of a whole type cannot use the argument `most`, as it is asked \
+        before the arguments are read. Put this guard on the field `a`: `#[graphql(guard = \"...\")]`.";
+    let kinds = [
+        (MacroKind::Object, item),
+        (MacroKind::Object, entity),
+        (MacroKind::ComplexObject, item),
+        (MacroKind::Subscription, item),
+    ];
+    for (kind, item) in kinds {
+        for guard in [
+            "Below(most)",
+            "Admin.and(Below(most + 1))",
+            "Below { of: most }",
+            "A(&most)",
+        ] {
+            let found = errors(kind, &format!("guard = \"{guard}\""), item);
+            assert_eq!(found, [expected], "{kind:?}: {guard}");
+        }
+        for guard in [
+            "most",
+            "Below(self.most)",
+            "Below(limits::most)",
+            "most(1)",
+            "Below { most: 1 }",
+            "by(|most| most > 1)",
+        ] {
+            let found = errors(kind, &format!("guard = \"{guard}\""), item);
+            assert_eq!(found, [""; 0], "{kind:?}: {guard}");
+        }
+    }
+}
+
 /// It is no field of the schema, and its arguments are none either.
 #[test]
 fn arguments_of_an_entity_resolver() {
@@ -197,6 +403,7 @@ fn arguments_of_an_entity_resolver() {
     };
     let all = "#[graphql(key, name = \"c\", validator(maximum = 1), process_with = f, secret)]";
     assert_eq!(entity(", guard = A", all), [""; 0]);
+    assert_eq!(entity(", skip_object_guard", all), [""; 0]);
     for (more, name) in [
         ("skip", "skip"),
         ("name = \"b\"", "name"),
@@ -381,6 +588,44 @@ fn only_text_is_borrowed() {
     assert_eq!(errors(MacroKind::Object, "", item), [""; 0]);
 }
 
+/// They are read as one, wherever they are.
+#[test]
+fn two_attributes_on_one_item() {
+    use MacroKind::*;
+    let twice = |method: &str| {
+        format!(
+            "impl A {{ #[graphql(name = \"b\",)] #[graphql()] #[graphql(deprecation = \"x\")] {method} }}"
+        )
+    };
+    let argument = "async fn a(&self, #[graphql(name = \"c\")] #[graphql(default = 1)] b: i32)";
+    for (kind, of) in [(Object, "i32"), (ComplexObject, "i32"), (Subscription, "S")] {
+        let item = twice(&format!("{argument} -> {of} {{ x }}"));
+        let expansion = expand(
+            kind,
+            Mode::Full,
+            TokenStream::new(),
+            item.parse().expect("an item is tokens"),
+            || parse_quote!(::graphql_turbo),
+        )
+        .expect("there is nothing wrong with it");
+        let expansion = expansion.to_string();
+        assert!(!expansion.contains("# [graphql"), "{kind:?}: {expansion}");
+    }
+    for (attributes, expected) in [
+        (
+            "#[graphql(name = \"b\")] #[graphql(name = \"c\")]",
+            "Duplicate field `name`",
+        ),
+        (
+            "#[graphql(name = \"b\")] #[graphql(nam = \"c\")]",
+            "Unknown option: `nam`. Did you mean `name`?",
+        ),
+    ] {
+        let item = format!("impl A {{ {attributes} async fn a(&self) -> i32 {{ 1 }} }}");
+        assert_eq!(errors(Object, "", &item), [expected]);
+    }
+}
+
 /// The last one would take the place of the first otherwise.
 #[test]
 fn two_of_the_same_name() {
@@ -492,4 +737,80 @@ fn swapped_letters() {
         ),
         ["Unknown option: `nmae`. Did you mean `name`?"]
     );
+}
+
+/// The macros for enums whose variants have one type each say the same of a wrong one.
+#[test]
+fn variants_with_one_type() {
+    for (kind, name) in [
+        (MacroKind::Interface, "Interface"),
+        (MacroKind::Union, "Union"),
+        (MacroKind::OneofObject, "OneofObject"),
+    ] {
+        let of = |item: &str| errors(kind, "", item);
+        let wrong = format!("{name} can only be applied to an enum.");
+        assert_eq!(of("struct A { a: B }"), [wrong]);
+        for (item, message) in [
+            (
+                "enum A { B(B, C) }",
+                "Only single value variants are supported",
+            ),
+            ("enum A { B }", "Empty variants are not supported"),
+            (
+                "enum A { B { b: B } }",
+                "Variants with named fields are not supported",
+            ),
+            ("enum A { B((B, C)) }", "Invalid type"),
+        ] {
+            assert_eq!(of(item), [message], "{name}");
+        }
+    }
+    for kind in [MacroKind::Interface, MacroKind::Union] {
+        assert_eq!(
+            errors(kind, "", "enum A { B(C), D(C) }"),
+            ["This type is already used in another variant"]
+        );
+    }
+}
+
+/// What a macro cannot make sense of is an error of the compiler, and not a panic.
+#[test]
+fn what_is_not_understood_is_an_error() {
+    for (kind, item, expected) in [
+        (
+            MacroKind::SimpleObject,
+            "#[graphql(directive = twice(1))] struct A { b: i32 }",
+            "A directive is applied as `[path::]directive_name::apply(arguments)`.",
+        ),
+        (
+            MacroKind::Union,
+            "#[graphql(concrete(name = \"B\", params(i32)))] enum A<T> { B(names!(T)), C(D<T>) }",
+            "A member of a union with type parameters is a type with a name.",
+        ),
+    ] {
+        assert_eq!(errors(kind, "", item), [expected], "{item}");
+    }
+}
+
+/// Both kinds of directives refuse the same arguments.
+#[test]
+fn arguments_of_directives() {
+    for (args, why) in [
+        (
+            "#[graphql(name = \"b\")] a: i32, b: i32",
+            "There is an argument `b` already. Give one of them another name with `#[graphql(name = \"...\")]`",
+        ),
+        (
+            "#[graphql(key)] a: i32",
+            "Only an argument of an `entity` resolver can be a `key`.",
+        ),
+    ] {
+        for (kind, location) in [
+            (MacroKind::Directive, "location = \"Field\""),
+            (MacroKind::TypeDirective, "location = \"Object\""),
+        ] {
+            let item = format!("fn it({args}) {{}}");
+            assert_eq!(errors(kind, location, &item), [why], "{item}");
+        }
+    }
 }

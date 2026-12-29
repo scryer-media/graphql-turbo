@@ -55,31 +55,39 @@ A validator runs with its field, so its error is that of a field, and the respon
 
 ## Limits
 
-All have the `limit` in their extensions. [Limits](limits.md) has the settings.
+All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits](limits.md) has the settings.
 
 | Code | Status | Setting |
 | --- | --- | --- |
 | `QUERY_TOO_DEEP` | 422 | `limit_depth` |
 | `QUERY_TOO_COMPLEX` | 422 | `limit_complexity` |
-| `RECURSION_LIMIT_EXCEEDED` | 422 | `limit_recursive_depth` |
+| `RECURSION_LIMIT_EXCEEDED` | 422 | `limit_recursive_depth`. Also a value or a type in the document that is [nested deeper](limits.md#fixed-limits) than the parser reads, without a `limit` |
+| `TOO_MANY_NESTED_SELECTIONS` | 422 | `limit_nested_selections` |
 | `ALIAS_LIMIT_EXCEEDED` | 422 | `limit_aliases` |
 | `DIRECTIVE_LIMIT_EXCEEDED` | 422 | `limit_directives` |
 | `TOO_MANY_NESTED_DIRECTIVES` | 422 | `limit_nested_directives` |
 | `TOO_MANY_SELECTIONS` | 422 | `limit_selections` |
+| `TOO_MANY_DOCUMENT_ITEMS` | 422 | `limit_document_items` |
 | `INTROSPECTION_TOO_DEEP` | 422 | `limit_introspection_depth` |
 | `TOO_MANY_VALIDATION_ERRORS` | 422 | `limit_validation_errors` |
 | `TOO_MANY_FIELD_COMPARISONS` | 422 | `limit_field_comparisons` |
-| `TOO_MANY_INPUT_VALUES` | 422 | `limit_input_values`, and `max_json_values` of the request |
+| `TOO_MANY_COMPLEXITY_CALCULATIONS` | 422 | `limit_field_comparisons`, for the objects that calculate the complexity of fields on interfaces |
+| `TOO_MANY_FRAGMENT_VISITS` | 422 | None. The operations of a document go through the fragments that they share too often. What is allowed grows with the document. |
+| `TOO_MANY_INPUT_VALUES` | 422 | `limit_input_values` |
 | `TOO_MANY_EXECUTION_ERRORS` | 422 | `limit_execution_errors` |
 | `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
+| `TOO_MANY_LOOKAHEAD_SELECTIONS` | 422 | `limit_response_bytes`, for the selections that resolvers look at |
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
-| `TOO_MANY_OPERATIONS` | — | `max_operations` and `max_operations_size` of a WebSocket |
+| `TOO_MANY_OPERATIONS` | — | `max_operations` of the `WebSocketOptions` |
+| `OPERATIONS_TOO_LARGE` | — | `max_operations_size` of the `WebSocketOptions` |
 
 ## HTTP
 
 | Code | Status | Cause |
 | --- | --- | --- |
-| `BAD_REQUEST` | 422 | The body is no GraphQL request. |
+| `INVALID_JSON` | 400 | The body, or the variables or the extensions in the URL, are not JSON. |
+| `BAD_REQUEST` | 422 | The body is JSON, but no GraphQL request. |
+| `BODY_NOT_RECEIVED` | 400 | The body did not arrive as a whole. |
 | `BATCH_NOT_SUPPORTED` | 422 | The server takes no list of requests here. |
 | `METHOD_NOT_ALLOWED` | 405 | The method is not one for this request. The header `Allow` has those that are. |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | The server does not read this content type. |
@@ -88,6 +96,8 @@ All have the `limit` in their extensions. [Limits](limits.md) has the settings.
 | `NOT_ACCEPTABLE` | 406 | The client accepts no content type that the server answers with. |
 | `PREFLIGHT_REQUIRED` | 400 | Any web page could have made a browser send the request. |
 | `PAYLOAD_TOO_LARGE` | 413 | The JSON or a file is too large. |
+| `TOO_MANY_JSON_VALUES` | 413 | The JSON has more values than `max_json_values` allows. |
+| `SERVER_SHUTTING_DOWN` | 503 | The server [stops](websockets.md#when-the-server-stops), and the operation came over a WebSocket or from a client that takes the events of a subscription in parts. The last part of a subscription, or of a query with `@defer` or `@stream`, has it as well, with the status 200. |
 
 ## Uploads
 
@@ -97,7 +107,7 @@ All have the `limit` in their extensions. [Limits](limits.md) has the settings.
 | `UPLOAD_MISSING_FILE` | 400 | A file that the map names is not there. |
 | `UPLOAD_UNMAPPED_FILE` | 400 | The map does not name a file that is there. |
 | `UPLOAD_DUPLICATE_PART` | 400 | A part is there twice, or the map names it twice. |
-| `UPLOAD_LIMIT_EXCEEDED` | 400 | There are too many files, parts or headers. |
+| `UPLOAD_LIMIT_EXCEEDED` | 413 | There are too many files, parts or headers. |
 | `UPLOAD_ENCODING_NOT_SUPPORTED` | 400 | The server does not decode the `Content-Transfer-Encoding` of a part. |
 | `UPLOAD_STORAGE_FAILED` | 500 | The server could not store the files. The client can send the request again. |
 

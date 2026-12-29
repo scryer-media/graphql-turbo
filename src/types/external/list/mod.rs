@@ -12,8 +12,10 @@ mod vec_deque;
 use std::{borrow::Cow, mem::take};
 
 use crate::{
-    InputType, PathSegment, Value, error::InputErrorParts, registry::Registry,
-    resolver_utils::Supplied,
+    InputType, Value,
+    error::InputErrorParts,
+    registry::Registry,
+    resolver_utils::{Source, Supplied},
 };
 
 // Every list type has a copy of its methods per type of item, in the crates
@@ -52,7 +54,7 @@ fn read_list<T: InputType, L: InputType>(
         }
         Err(error) => Some(error),
     };
-    match for_each_item(value, L::type_name, T::type_name, &mut each) {
+    match for_each_item(value, size_of::<T>(), L::type_name, T::type_name, &mut each) {
         None => Ok(()),
         Some(error) => Err(error),
     }
@@ -70,35 +72,44 @@ fn list_value<'a, T: InputType + 'a>(
 #[inline(never)]
 fn for_each_item(
     value: &mut Supplied<'_>,
+    item_size: usize,
     list_name: fn() -> Cow<'static, str>,
     item_name: fn() -> Cow<'static, str>,
     read: &mut dyn FnMut(&mut Supplied<'_>) -> Option<Box<InputErrorParts>>,
 ) -> Option<Box<InputErrorParts>> {
-    let mut read = |value: &mut Supplied<'_>| {
-        read(value).map(|error| error.propagated(item_name(), list_name()))
+    // Whatever kind of list it is, it takes at least that.
+    let error = value.spend_room(item_size, value.items());
+    if error.is_some() {
+        return error;
+    }
+    let mut read = |index, value: &mut Supplied<'_>| {
+        read(value).map(|error| error.in_list(index, item_name(), list_name()))
     };
-    let read_at = |(index, mut value): (usize, Supplied<'_>)| {
-        let mut error = read(&mut value)?;
-        error.push_step(PathSegment::Index(index));
-        Some(error)
-    };
-    match value {
-        Supplied::Lent(Value::List(values)) => values
+    let read_at = |(index, mut value): (usize, Supplied<'_>)| read(Some(index), &mut value);
+    let (counted, charged) = (value.values(), value.charged());
+    let supplied = |from| Supplied::new(from, counted, charged.part());
+    match &mut value.from {
+        Source::Lent(Value::List(values)) => values
             .iter()
-            .map(Supplied::Lent)
+            .map(|value| supplied(Source::Lent(value)))
             .enumerate()
             .find_map(read_at),
-        Supplied::Owned(Value::List(values)) => take(values)
+        Source::Owned(Value::List(values)) => take(values)
             .into_iter()
-            .map(Supplied::Owned)
+            .map(|value| supplied(Source::Owned(value)))
             .enumerate()
             .find_map(read_at),
-        Supplied::WrittenList(values, env) => values
+        Source::WrittenList(values, env) => values
             .iter()
-            .map(|value| Supplied::written_item(value, env))
+            .map(|value| supplied(Source::written_item(value, env)))
             .enumerate()
             .find_map(read_at),
-        value if value.is_null() => Some(value.unexpected(list_name())),
-        value => read(value),
+        Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null) => {
+            Some(value.unexpected(list_name()))
+        }
+        _ => match value.spend_list_of_one() {
+            Ok(_) => read(None, value),
+            Err(error) => Some(error),
+        },
     }
 }

@@ -2,7 +2,6 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use std::{
-    fmt::Write,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -12,10 +11,11 @@ use futures_util::{FutureExt, Stream, StreamExt, stream::BoxStream};
 use tracing::{Instrument, Level, Span, span, span_enabled};
 
 use crate::{
-    PathSegment, Response, ServerError, ServerResult, ValidationResult, Value, Variables,
+    Response, ServerError, ServerResult, ValidationResult, Value, Variables,
     extensions::{
         BoxFuture, Extension, ExtensionContext, ExtensionFactory, FieldInfo, NextExecute,
         NextParseQuery, NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
+        TellOptions,
     },
     parser::types::ExecutableDocument,
 };
@@ -31,9 +31,10 @@ use crate::{
 ///   `parent_type` and `return_type`, unless it is a scalar or an enum.
 ///
 /// Nothing in them is a value that the client sent, or one that a resolver
-/// returned. [`with_document`](TracingConfig::with_document) and
-/// [`with_error_messages`](TracingConfig::with_error_messages) add what can have
-/// such values.
+/// returned. [`with_options`](Tracing::with_options) adds what can have such values: the
+/// span `parse` then has the text of the document as `source` and the `variables`, and
+/// the event of an error has its message as `error`. It also gives fields that are
+/// scalars or enums a span.
 ///
 /// It is asked once, at the start of a request, whether a subscriber takes these
 /// spans. If none does, the request runs as if the schema did not have the
@@ -65,12 +66,13 @@ use crate::{
 pub struct Tracing;
 
 impl Tracing {
-    /// Create a configurable tracing extension.
-    ///
-    /// # Example
+    /// The extension that also tells what `options` allow.
     ///
     /// ```no_run
-    /// use graphql_turbo::{extensions::Tracing, *};
+    /// use graphql_turbo::{
+    ///     extensions::{TellOptions, Tracing},
+    ///     *,
+    /// };
     ///
     /// #[derive(SimpleObject)]
     /// struct Query {
@@ -78,78 +80,45 @@ impl Tracing {
     /// }
     ///
     /// // Trace all fields including scalars
+    /// let options = TellOptions::new().with_scalars(true);
     /// let schema = Schema::build(Query { value: 100 }, EmptyMutation, EmptySubscription)
-    ///     .extension(Tracing::config().with_trace_scalars(true))
+    ///     .extension(Tracing::with_options(options))
     ///     .finish().unwrap();
     /// ```
-    pub fn config() -> TracingConfig {
-        TracingConfig::default()
+    #[must_use]
+    pub fn with_options(options: TellOptions) -> impl ExtensionFactory {
+        TracingFactory(options)
     }
 }
 
 impl ExtensionFactory for Tracing {
     fn create(&self) -> Arc<dyn Extension> {
-        Self::config().create()
+        TracingFactory(TellOptions::new()).create()
     }
 
     fn is_enabled(&self) -> bool {
-        Self::config().is_enabled()
+        is_taken()
     }
 }
 
-/// Configuration for the [`Tracing`] extension.
-#[cfg_attr(docsrs, doc(cfg(feature = "tracing")))]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TracingConfig {
-    trace_scalars: bool,
-    document: bool,
-    error_messages: bool,
-}
+struct TracingFactory(TellOptions);
 
-impl TracingConfig {
-    /// Enable or disable tracing for scalar and enum field resolutions.
-    ///
-    /// When `false` (the default), spans are not created for fields that return
-    /// scalar or enum types. This significantly reduces the number of spans
-    /// generated, preventing span explosion in queries with many scalar fields.
-    ///
-    /// When `true`, spans are created for all field resolutions, including
-    /// scalars and enums.
-    #[must_use]
-    pub fn with_trace_scalars(mut self, trace_scalars: bool) -> Self {
-        self.trace_scalars = trace_scalars;
-        self
-    }
-
-    /// Set whether the span `parse` has the text of the document as `source`. It is
-    /// not there by default, as it has the arguments and the variables with their
-    /// values, which can be personal data.
-    #[must_use]
-    pub fn with_document(mut self, document: bool) -> Self {
-        self.document = document;
-        self
-    }
-
-    /// Set whether the event of an error has its message as `error`. It is not there by
-    /// default, as the message of a resolver can have personal data.
-    #[must_use]
-    pub fn with_error_messages(mut self, error_messages: bool) -> Self {
-        self.error_messages = error_messages;
-        self
-    }
-}
-
-impl ExtensionFactory for TracingConfig {
+impl ExtensionFactory for TracingFactory {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(TracingExtension {
-            config: *self,
+            options: self.0,
             fields: takes_fields(),
         })
     }
 
     fn is_enabled(&self) -> bool {
-        span_enabled!(target: "graphql_turbo::graphql", Level::INFO) || takes_fields()
+        is_taken()
     }
+}
+
+/// Whether a subscriber takes any of the spans.
+fn is_taken() -> bool {
+    span_enabled!(target: "graphql_turbo::graphql", Level::INFO) || takes_fields()
 }
 
 fn takes_fields() -> bool {
@@ -163,36 +132,21 @@ fn takes_fields() -> bool {
 }
 
 struct TracingExtension {
-    config: TracingConfig,
+    options: TellOptions,
     /// Whether a subscriber took the spans of fields when the request came.
     fields: bool,
 }
 
-impl TracingConfig {
-    fn tell_errors(self, response: &Response) {
-        for err in &response.errors {
-            tracing::info!(
-                target: "graphql_turbo::graphql",
-                code = err.code.map(crate::ErrorCode::as_str),
-                path = (!err.path().is_empty()).then(|| path_of(err)),
-                error = self.error_messages.then_some(err.message.as_str()),
-                "error",
-            );
-        }
+fn tell_errors(options: TellOptions, response: &Response) {
+    for err in response.all_errors() {
+        tracing::info!(
+            target: "graphql_turbo::graphql",
+            code = err.code.map(crate::ErrorCode::as_str),
+            path = err.path_text(),
+            error = options.error_messages.then_some(err.message.as_str()),
+            "error",
+        );
     }
-}
-
-/// The path of an error as the one of a field is written.
-fn path_of(err: &ServerError) -> String {
-    let mut path = String::new();
-    for (idx, segment) in err.path().iter().enumerate() {
-        let dot = if idx == 0 { "" } else { "." };
-        let _ = match segment {
-            PathSegment::Field(name) => write!(path, "{dot}{name}"),
-            PathSegment::Index(at) => write!(path, "{dot}{at}"),
-        };
-    }
-    path
 }
 
 /// A stream that is polled in a span.
@@ -223,7 +177,7 @@ impl Extension for TracingExtension {
     ) -> BoxFuture<'a, Response> {
         Box::pin(
             next.run(ctx)
-                .inspect(|response| self.config.tell_errors(response))
+                .inspect(|response| tell_errors(self.options, response))
                 .instrument(span!(
                     target: "graphql_turbo::graphql",
                     Level::INFO,
@@ -238,9 +192,9 @@ impl Extension for TracingExtension {
         stream: BoxStream<'s, Response>,
         next: NextSubscribe<'_>,
     ) -> BoxStream<'s, Response> {
-        let config = self.config;
+        let options = self.options;
         let stream = next.run(ctx, stream);
-        let told = stream.inspect(move |response| config.tell_errors(response));
+        let told = stream.inspect(move |response| tell_errors(options, response));
         Box::pin(InSpan {
             stream: Box::pin(told),
             span: span!(
@@ -262,10 +216,14 @@ impl Extension for TracingExtension {
             target: "graphql_turbo::graphql",
             Level::INFO,
             "parse",
-            source = tracing::field::Empty
+            source = tracing::field::Empty,
+            variables = tracing::field::Empty,
         );
         let parse = next.run(ctx, query, variables);
-        if !self.config.document || span.is_disabled() {
+        if self.options.variables && !span.is_disabled() {
+            span.record("variables", variables.to_string().as_str());
+        }
+        if !self.options.document || span.is_disabled() {
             return Box::pin(parse.instrument(span));
         }
         let source_of = span.clone();
@@ -323,7 +281,7 @@ impl Extension for TracingExtension {
     }
 
     fn wants(&self, field: &FieldInfo<'_>) -> bool {
-        !field.is_for_introspection && (self.config.trace_scalars || !field.is_leaf())
+        !field.is_for_introspection && (self.options.scalars || !field.is_leaf())
     }
 
     fn has_resolve(&self) -> bool {
@@ -425,7 +383,7 @@ mod tests {
         assert_eq!(answer, [value!({ "span": "execute" })]);
         assert_eq!(spans, ["subscribe", "parse", "validation", "execute"]);
 
-        let all = Tracing::config().with_trace_scalars(true);
+        let all = Tracing::with_options(TellOptions::new().with_scalars(true));
         let (answer, spans) = answers(all, "{ span }");
         assert_eq!(answer, [value!({ "span": "field" })]);
         assert_eq!(

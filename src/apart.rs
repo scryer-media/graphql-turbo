@@ -3,6 +3,10 @@
 
 //! Keeps the stack small that a deep query takes, in builds without optimizations.
 
+/// About what the future of a field has on the heap because of [`apart`].
+#[cfg(feature = "incremental-delivery")]
+pub(crate) const ON_HEAP: usize = if cfg!(unoptimized) { 512 } else { 0 };
+
 /// The future that `make` gives, to be awaited where that is called.
 ///
 /// Without optimizations each value that a function makes has room of its own in the
@@ -49,11 +53,4 @@ impl<F: Future> Future for Apart<F> {
     ) -> std::task::Poll<F::Output> {
         self.project().made.as_mut().poll(cx)
     }
-}
-
-/// `Box::pin` of the future that `make` gives, for the same reason.
-#[cfg_attr(unoptimized, inline(never))]
-#[cfg_attr(not(unoptimized), inline(always))]
-pub(crate) fn boxed<F: Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
-    Box::pin(make())
 }

@@ -13,9 +13,12 @@ use http::{
 };
 use serde_core::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
+#[cfg(feature = "incremental-delivery")]
+use crate::delivery::Delivery;
 use crate::{
     CacheControl, ErrorCode, Result, ServerError, Value,
-    error_code::status_for,
+    budget::length_of,
+    error_code::{status_for, status_of},
     http::{Condition, ResponseFormat},
     members::read_members,
 };
@@ -40,9 +43,70 @@ pub struct Response {
     pub http_headers: http::HeaderMap,
 
     outcome: Outcome,
-    format: ResponseFormat,
+    pub(crate) format: ResponseFormat,
     /// The one of the request.
-    pub(crate) condition: Condition,
+    #[cfg(not(feature = "incremental-delivery"))]
+    condition: Condition,
+    #[cfg(feature = "incremental-delivery")]
+    seldom: Option<Box<Apart>>,
+}
+
+/// What few responses have, behind the one pointer that a [`Condition`] is without this. So a
+/// response without parts, as each event of a subscription is, is not larger for them, and
+/// has nothing else to drop.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Debug, Default, PartialEq)]
+struct Seldom {
+    /// The one of the request.
+    condition: Condition,
+    /// What there is to say of parts. `None` if it is the only response to the operation.
+    placed: Option<Placed>,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl Seldom {
+    /// Whether no part has an error.
+    fn is_ok(&self) -> bool {
+        let mut parts = self.placed.iter();
+        parts.all(|placed| placed.delivery.errors().next().is_none())
+    }
+}
+
+/// A [`Seldom`]. Each crate that drops a [`Response`] compiles how, for all that it can have.
+/// Behind this, how parts are dropped is compiled here alone.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Debug)]
+struct Apart(Box<dyn IsSeldom>);
+
+#[cfg(feature = "incremental-delivery")]
+impl Default for Apart {
+    fn default() -> Self {
+        Self(Box::<Seldom>::default())
+    }
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl PartialEq for Apart {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
+
+#[cfg(feature = "incremental-delivery")]
+trait IsSeldom: std::fmt::Debug + Send + Sync {
+    fn get(&self) -> &Seldom;
+    fn get_mut(&mut self) -> &mut Seldom;
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl IsSeldom for Seldom {
+    fn get(&self) -> &Seldom {
+        self
+    }
+
+    fn get_mut(&mut self) -> &mut Seldom {
+        self
+    }
 }
 
 /// What a request is refused for with these errors. They are of one kind, as each
@@ -54,7 +118,8 @@ fn refusal_code(errors: &[ServerError]) -> Option<ErrorCode> {
 /// The value of `Cache-Control` for what no cache is to keep.
 const NO_STORE: &str = "no-store";
 
-/// The headers of an HTTP response. `own` are those that the resolvers set.
+/// The headers of an HTTP response. `own` are those that the resolvers set. What
+/// they say of caches holds for a response without errors only.
 fn http_head(
     content_type: &'static str,
     cache_control: Option<Cow<'static, str>>,
@@ -68,16 +133,19 @@ fn http_head(
         Cow::Borrowed(value) => Some(HeaderValue::from_static(value)),
         Cow::Owned(value) => HeaderValue::from_str(&value).ok(),
     });
-    if let Some(value) = cache_control {
-        headers.insert(CACHE_CONTROL, value);
+    if let Some(value) = &cache_control {
+        headers.insert(CACHE_CONTROL, value.clone());
     }
     headers.extend(own);
     if is_ok {
         condition.restrict_headers(&mut headers);
+    } else if let Some(value) = cache_control {
+        // It is as strict as can be, for a client with credentials as well.
+        headers.insert(CACHE_CONTROL, value);
     }
     // A cache is not to give it to a client that wants another type. What a
     // resolver depends on stays there.
-    if is_ok && headers.contains_key(CACHE_CONTROL) {
+    if headers.contains_key(CACHE_CONTROL) {
         let vary = condition.vary();
         let vary = vary.unwrap_or_else(|| HeaderValue::from_static("accept"));
         add_vary(&mut headers, &vary);
@@ -148,20 +216,47 @@ enum Outcome {
     /// It was a GraphQL request, and was refused before that.
     Refused(Option<ErrorCode>),
     /// It was not one that HTTP lets the server take.
-    NotTaken(http::StatusCode),
+    NotTaken(Option<ErrorCode>),
+}
+
+/// What one of several responses to an operation says of its parts.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Debug, PartialEq)]
+struct Placed {
+    place: Place,
+    /// Whether there is another one after it. An extension that changes the delivery does
+    /// not change this, as the parts come all the same.
+    has_next: bool,
+    delivery: Delivery,
+}
+
+/// Which of several responses to one operation it is.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// It has the data, but for some parts.
+    First,
+    /// It has some of the parts, and an earlier one has the data.
+    Later,
 }
 
 impl Serialize for Response {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (errors, data) = (!self.errors.is_empty(), !self.is_request_error());
+        let (errors, data) = (!self.errors.is_empty(), self.has_data());
         let extensions = !self.extensions.is_empty();
         let fields = usize::from(errors) + usize::from(data) + usize::from(extensions);
+        #[cfg(feature = "incremental-delivery")]
+        let fields = fields + self.delivery().map_or(0, Delivery::members);
         let mut response = serializer.serialize_struct("Response", fields)?;
         if errors {
             response.serialize_field("errors", &self.errors)?;
         }
         if data {
             response.serialize_field("data", &self.data)?;
+        }
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(delivery) = self.delivery() {
+            delivery.serialize_members(self.has_next(), &mut response)?;
         }
         if extensions {
             response.serialize_field("extensions", &self.extensions)?;
@@ -226,29 +321,164 @@ impl Response {
         }
     }
 
+    /// Create a response after the first one to an operation. It has no `data`, but what
+    /// came of the parts of the operation since the response before it. `has_next` is
+    /// whether there is another one after it.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn from_delivery(delivery: Delivery, has_next: bool) -> Self {
+        Self {
+            seldom: Some(Box::new(Apart(Box::new(Seldom {
+                condition: Condition::default(),
+                placed: Some(Placed {
+                    place: Place::Later,
+                    has_next,
+                    delivery,
+                }),
+            })))),
+            ..Default::default()
+        }
+    }
+
+    /// Makes it the first response to an operation with parts that come later, which are
+    /// the `pending` ones of the delivery. `has_next` is whether there is another response
+    /// after it. This is for an [`Executor`](crate::Executor) of your own: a schema does so
+    /// itself.
+    ///
+    /// ```
+    /// use graphql_turbo::{delivery::*, *};
+    ///
+    /// let part = PartId::new(0);
+    /// let mut delivery = Delivery::default();
+    /// delivery.pending.push(PendingPart::new(part, Vec::new()));
+    /// let first = Response::new(value!({ "name": "Ada" })).with_delivery(delivery, true);
+    ///
+    /// let mut delivery = Delivery::default();
+    /// let works = PartContent::data(value!({ "works": 3 }));
+    /// delivery.incremental.push(DeliveredPart::new(part, works));
+    /// delivery.completed.push(CompletedPart::new(part));
+    /// let last = Response::from_delivery(delivery, false);
+    ///
+    /// assert_eq!(
+    ///     first.to_json(),
+    ///     br#"{"data":{"name":"Ada"},"pending":[{"id":"0","path":[]}],"hasNext":true}"#
+    /// );
+    /// assert!(first.has_next() && !last.has_next());
+    /// ```
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn with_delivery(mut self, delivery: Delivery, has_next: bool) -> Self {
+        self.seldom_mut().placed = Some(Placed {
+            place: Place::First,
+            has_next,
+            delivery,
+        });
+        self
+    }
+
+    /// Whether the operation has another response after this one, with what `@defer` and
+    /// `@stream` left for later. The events of a subscription do not say whether there is
+    /// another one.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn has_next(&self) -> bool {
+        self.placed().is_some_and(|placed| placed.has_next)
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    #[inline]
+    fn placed(&self) -> Option<&Placed> {
+        self.seldom.as_ref()?.0.get().placed.as_ref()
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn placed_mut(&mut self) -> Option<&mut Placed> {
+        self.seldom.as_mut()?.0.get_mut().placed.as_mut()
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn seldom_mut(&mut self) -> &mut Seldom {
+        self.seldom.get_or_insert_default().0.get_mut()
+    }
+
+    /// Takes something of what few responses have. If that was all, it is a response like
+    /// most.
+    #[cfg(feature = "incremental-delivery")]
+    fn take_seldom<R>(&mut self, take: impl FnOnce(&mut Seldom) -> R) -> Option<R> {
+        let seldom = self.seldom.as_mut()?.0.get_mut();
+        let taken = take(seldom);
+        if !seldom.condition.is_asked() && seldom.placed.is_none() {
+            self.seldom = None;
+        }
+        Some(taken)
+    }
+
+    /// The same for the first response, once the extensions are done with it. If there is
+    /// nothing for parts to be in, or if none `are_left`, it is the only one.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn keeps_parts(&mut self, are_left: bool) -> bool {
+        let goes_on = self.has_next();
+        if self.data.is_null() || goes_on && !are_left {
+            self.take_seldom(|seldom| seldom.placed.take());
+            return false;
+        }
+        goes_on
+    }
+
+    /// What it says of the parts of the operation that `@defer` and `@stream` leave for
+    /// later. `None` if this is the only response to the operation, which an extension can
+    /// also tell in [`execute`](crate::extensions::Extension::execute).
+    ///
+    /// It is written, and left out when a response is deserialized.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn delivery(&self) -> Option<&Delivery> {
+        self.placed().map(|placed| &placed.delivery)
+    }
+
+    /// The same, to change it.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn delivery_mut(&mut self) -> Option<&mut Delivery> {
+        self.placed_mut().map(|placed| &mut placed.delivery)
+    }
+
+    /// All errors in it. With the feature `incremental-delivery` these are those of `errors`,
+    /// and then those of the parts that it has.
+    pub fn all_errors(&self) -> impl Iterator<Item = &ServerError> {
+        #[cfg(feature = "incremental-delivery")]
+        let parts = self.delivery().into_iter().flat_map(Delivery::errors);
+        #[cfg(not(feature = "incremental-delivery"))]
+        let parts = std::iter::empty();
+        self.errors.iter().chain(parts)
+    }
+
     /// Refuses a request that was executed, for the first of the errors.
     pub(crate) fn refuse_executed(&mut self) {
         self.data = Value::Null;
         self.outcome = Outcome::Refused(refusal_code(&self.errors));
     }
 
-    /// The response to a request that is refused with a status of its own.
-    pub(crate) fn refused_with(status: http::StatusCode, error: ServerError) -> Self {
+    /// The response to what HTTP does not let the server take. Its status is that of
+    /// the code of the error, whatever format the response has.
+    pub(crate) fn refused_with(error: ServerError) -> Self {
         let mut response = Self::from_request_errors(vec![error]);
-        response.outcome = Outcome::NotTaken(status);
+        response.outcome = Outcome::NotTaken(response.errors[0].code);
         response
     }
 
     /// The response to a mutation or a subscription that came with `GET`.
     pub(crate) fn needs_post() -> Self {
-        let mut response = Self::refused_with(
-            http::StatusCode::METHOD_NOT_ALLOWED,
-            ServerError::coded(
-                ErrorCode::MethodNotAllowed,
-                "Only queries can be sent with the HTTP method GET.",
-                None,
-            ),
-        );
+        let mut response = Self::refused_with(ServerError::coded(
+            ErrorCode::MethodNotAllowed,
+            "Only queries can be sent with the HTTP method GET.",
+            None,
+        ));
         response
             .http_headers
             .insert(http::header::ALLOW, http::HeaderValue::from_static("POST"));
@@ -262,9 +492,21 @@ impl Response {
         match self.outcome {
             Outcome::Executed => false,
             Outcome::Refused(_) | Outcome::NotTaken(_) => {
-                !self.errors.is_empty() && self.data == Value::Null
+                !self.errors.is_empty() && self.data.is_null()
             }
         }
+    }
+
+    /// Whether it has `data`, which may be `null`.
+    #[inline]
+    fn has_data(&self) -> bool {
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(placed) = self.placed()
+            && placed.place == Place::Later
+        {
+            return false;
+        }
+        !self.is_request_error()
     }
 
     /// The status of the HTTP response to send this with.
@@ -280,11 +522,13 @@ impl Response {
     /// it does not have, are no failure but the start of an exchange: the client
     /// sends the request again with its query. These have 200 as well.
     ///
-    /// Only [`ResponseFormat::LegacyJson`] has 200 instead of 400, 422 and 500.
+    /// Only [`ResponseFormat::LegacyJson`] has 200 instead of 400, 422 and 500, for a
+    /// GraphQL request that was read. What is no such request, is past a limit of the
+    /// transport or came with the wrong method has its status in each format.
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         match self.outcome {
-            Outcome::NotTaken(status) => status,
+            Outcome::NotTaken(code) => status_of(code),
             Outcome::Refused(code) if self.is_request_error() => status_for(code, self.format),
             Outcome::Refused(_) | Outcome::Executed => http::StatusCode::OK,
         }
@@ -351,10 +595,34 @@ impl Response {
         }
     }
 
+    /// Sets what decides whether the client has the response already.
+    #[inline]
+    pub(crate) fn set_condition(&mut self, condition: Condition) {
+        #[cfg(not(feature = "incremental-delivery"))]
+        {
+            self.condition = condition;
+        }
+        // Few requests have one.
+        #[cfg(feature = "incremental-delivery")]
+        if condition.is_asked() {
+            self.seldom_mut().condition = condition;
+        } else if self.seldom.is_some() {
+            self.take_condition();
+        }
+    }
+
+    fn take_condition(&mut self) -> Condition {
+        #[cfg(not(feature = "incremental-delivery"))]
+        return std::mem::take(&mut self.condition);
+        #[cfg(feature = "incremental-delivery")]
+        self.take_seldom(|seldom| std::mem::take(&mut seldom.condition))
+            .unwrap_or_default()
+    }
+
     /// The headers that the resolvers set, and the condition of the request, which
     /// restricts who may keep the response.
     fn take_head(&mut self) -> (HeaderMap, Condition) {
-        let condition = std::mem::take(&mut self.condition);
+        let condition = self.take_condition();
         if self.is_ok() {
             condition.restrict(&mut self.cache_control);
         }
@@ -395,8 +663,8 @@ impl Response {
 
     /// Writes the response after what `out` has already.
     pub(crate) fn append_json(&self, out: &mut Vec<u8>) {
-        self.start_json(out);
-        if !self.is_request_error() {
+        self.start_json(out, self.data.json_size_hint());
+        if self.has_data() {
             self.data.write_json(out);
         }
         self.end_json(out);
@@ -409,21 +677,40 @@ impl Response {
         self.into_json_between(Vec::new(), b"")
     }
 
+    /// The response as an event of the multipart protocol for subscriptions: it is the
+    /// `payload`. What says that the request was not taken at all is an error of the
+    /// transport, and there is no payload then.
+    pub(crate) fn into_event_text(self) -> Vec<u8> {
+        if self.is_transport_error() {
+            let mut out = b"{\"payload\":null,\"errors\":".to_vec();
+            json::write_list(&mut out, &self.errors, |out, error| error.write_json(out));
+            self.end_json(&mut out);
+            return out;
+        }
+        self.into_json_between(b"{\"payload\":".to_vec(), b"}")
+    }
+
+    /// Whether the request was refused by its transport, and not by GraphQL.
+    pub(crate) fn is_transport_error(&self) -> bool {
+        matches!(self.outcome, Outcome::NotTaken(_)) && self.is_request_error()
+    }
+
     /// The same between `before` and `end`.
     pub(crate) fn into_json_between(mut self, mut before: Vec<u8>, end: &[u8]) -> Vec<u8> {
-        if self.is_request_error() {
+        if !self.has_data() {
             self.append_json(&mut before);
             before.extend_from_slice(end);
             return before;
         }
         let data = std::mem::take(&mut self.data);
         // Most have nothing else in them, and then there is one text.
-        if before.is_empty() && end.is_empty() && self.is_ok() && self.extensions.is_empty() {
+        let ends_with_data = self.ends_with_data();
+        if before.is_empty() && end.is_empty() && self.is_ok() && ends_with_data {
             return data.into_json_between(Cow::Borrowed(b"{\"data\":"), b"}");
         }
-        self.start_json(&mut before);
+        self.start_json(&mut before, 0);
         let mut after = Vec::new();
-        let after = match (self.extensions.is_empty(), end) {
+        let after = match (ends_with_data, end) {
             (true, b"") => &b"}"[..],
             (true, b"}") => b"}}",
             _ => {
@@ -450,9 +737,9 @@ impl Response {
 
     fn write_pieces(&self, pieces: &mut JsonPieces<'_>) {
         let mut around = Vec::new();
-        self.start_json(&mut around);
+        self.start_json(&mut around, 0);
         pieces.raw(&around);
-        if !self.is_request_error() {
+        if self.has_data() {
             pieces.value(&self.data);
         }
         around.clear();
@@ -464,13 +751,29 @@ impl Response {
     /// it is.
     #[must_use]
     pub fn json_size_hint(&self) -> usize {
-        self.data.json_size_hint()
+        let size = self.data.json_size_hint();
+        #[cfg(feature = "incremental-delivery")]
+        let size = size + self.delivery().map_or(0, Delivery::json_size_hint);
+        size
     }
 
-    /// Writes what comes before the data, if there is any.
-    fn start_json(&self, out: &mut Vec<u8>) {
+    /// Whether nothing comes after the data as JSON.
+    #[inline]
+    fn ends_with_data(&self) -> bool {
+        #[cfg(feature = "incremental-delivery")]
+        if self.delivery().is_some() {
+            return false;
+        }
+        self.extensions.is_empty()
+    }
+
+    /// Writes what comes before the data, if there is any. With errors, it makes room for
+    /// them and for `more` bytes after them.
+    fn start_json(&self, out: &mut Vec<u8>, more: usize) {
         out.push(b'{');
         if !self.errors.is_empty() {
+            let errors: usize = self.errors.iter().map(room_for).sum();
+            out.reserve(errors + more + 64);
             out.extend_from_slice(b"\"errors\":");
             json::write_list(out, &self.errors, |out, error| error.write_json(out));
             if self.is_request_error() {
@@ -478,11 +781,23 @@ impl Response {
             }
             out.push(b',');
         }
+        #[cfg(feature = "incremental-delivery")]
+        if !self.has_data() {
+            return;
+        }
         out.extend_from_slice(b"\"data\":");
     }
 
     /// Writes what comes after the data.
     fn end_json(&self, out: &mut Vec<u8>) {
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(delivery) = self.delivery() {
+            // Other errors have a comma after them already.
+            if self.has_data() || self.is_request_error() {
+                out.push(b',');
+            }
+            delivery.write_members(self.has_next(), out);
+        }
         if !self.extensions.is_empty() {
             out.extend_from_slice(b",\"extensions\":");
             json::write_object(out, &self.extensions);
@@ -490,9 +805,15 @@ impl Response {
         out.push(b'}');
     }
 
-    /// Returns `true` if the response is ok.
+    /// Returns `true` if the response is ok: there is none of [`Self::all_errors`].
     #[inline]
     pub fn is_ok(&self) -> bool {
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(seldom) = &self.seldom
+            && !seldom.0.get().is_ok()
+        {
+            return false;
+        }
         self.errors.is_empty()
     }
 
@@ -502,16 +823,33 @@ impl Response {
         !self.is_ok()
     }
 
-    /// Extract the error from the response. Only if the `error` field is empty
-    /// will this return `Ok`.
+    /// Extract the error from the response. Only if there is none of
+    /// [`Self::all_errors`] will this return `Ok`.
     #[inline]
-    pub fn into_result(self) -> Result<Self, Vec<ServerError>> {
+    pub fn into_result(
+        #[cfg_attr(not(feature = "incremental-delivery"), expect(unused_mut))] mut self,
+    ) -> Result<Self, Vec<ServerError>> {
         if self.is_err() {
+            #[cfg(feature = "incremental-delivery")]
+            if let Some(seldom) = &mut self.seldom
+                && let Some(placed) = &mut seldom.0.get_mut().placed
+            {
+                let parts = placed.delivery.error_lists();
+                parts.for_each(|errors| self.errors.append(errors));
+            }
             Err(self.errors)
         } else {
             Ok(self)
         }
     }
+}
+
+/// How much room to make for an error as JSON: the numbers in it may have a few digits. More
+/// is made if that is not enough.
+fn room_for(error: &ServerError) -> usize {
+    const CODE: usize = r#","extensions":{"code":""}"#.len();
+    let code = error.code.map_or(0, |code| CODE + code.as_str().len());
+    length_of(error) + code + 4 * (error.locations().len() + error.path().len())
 }
 
 /// Response for batchable queries
@@ -617,7 +955,8 @@ impl BatchResponse {
     /// The HTTP response to send this with: the status, the headers and the body.
     ///
     /// It has the content type, `Cache-Control` and `Vary`. The headers that the
-    /// resolvers set take the place of the first two, and add to the third. If the
+    /// resolvers set take the place of the first two, and add to the third. A
+    /// response with errors keeps its own `Cache-Control` in any case. If the
     /// request was a [conditional](crate::Request#method.conditional) one, it can
     /// be `304 Not Modified`.
     #[must_use]
@@ -728,6 +1067,91 @@ impl From<Vec<Response>> for BatchResponse {
 mod tests {
     use super::*;
     use crate::{ErrorExtensionValues, PathSegment, Pos};
+
+    /// A response that was refused is JSON too if it says something of parts.
+    #[cfg(feature = "incremental-delivery")]
+    #[test]
+    fn a_refusal_that_says_something_of_parts() {
+        let error = || vec![ServerError::new("no", None)];
+        let mut first = Response::from_request_errors(error());
+        first = first.with_delivery(Delivery::default(), false);
+        let mut later = Response::from_delivery(Delivery::default(), false);
+        later.errors = error();
+        for response in [first, later] {
+            let text = String::from_utf8(response.to_json()).unwrap();
+            assert_eq!(text, r#"{"errors":[{"message":"no"}],"hasNext":false}"#);
+            assert_eq!(serde_json::to_string(&response).unwrap(), text);
+        }
+    }
+
+    /// It has nothing for what few responses have: neither a larger response, nor anything
+    /// left once that is taken away.
+    #[cfg(feature = "incremental-delivery")]
+    #[test]
+    fn most_responses_have_nothing_of_parts() {
+        assert_eq!(size_of::<Option<Box<Apart>>>(), size_of::<Condition>());
+
+        let plain = || Response::new(Value::Boolean(true));
+        let options = crate::http::RequestOptions::default().conditional_get(true);
+        let asked = || Condition::new(&mut std::iter::empty(), &options);
+        assert!(asked().is_asked());
+
+        let mut response = plain();
+        response.set_condition(Condition::default());
+        assert!(response.seldom.is_none());
+
+        // One does not take the other with it.
+        response.set_condition(asked());
+        response = response.with_delivery(Delivery::default(), true);
+        assert!(!response.keeps_parts(false));
+        assert!(response.delivery().is_none() && response != plain());
+        assert!(response.take_condition().is_asked());
+        assert_eq!(response, plain());
+        assert!(response.seldom.is_none());
+
+        response = response.with_delivery(Delivery::default(), true);
+        response.set_condition(Condition::default());
+        assert!(response.has_next());
+        assert!(!response.keeps_parts(false));
+        assert!(response.seldom.is_none());
+    }
+
+    /// Nor does an event have any of it.
+    #[cfg(feature = "incremental-delivery")]
+    #[test]
+    fn an_event_has_nothing_of_parts() {
+        use futures_util::{FutureExt, StreamExt};
+
+        struct Query;
+
+        #[crate::Object(internal)]
+        impl Query {
+            async fn value(&self) -> i32 {
+                1
+            }
+        }
+
+        struct Events;
+
+        #[crate::Subscription(internal)]
+        impl Events {
+            async fn values(&self) -> impl futures_util::Stream<Item = i32> {
+                futures_util::stream::iter(0..3)
+            }
+        }
+
+        let schema = crate::Schema::new(Query, crate::EmptyMutation, Events).unwrap();
+        let events = schema.execute_stream("subscription { values }");
+        let events = events.collect::<Vec<_>>().now_or_never().unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.is_ok() && event.seldom.is_none())
+        );
+        let response = schema.execute("{ value }").now_or_never().unwrap();
+        assert!(response.is_ok() && response.seldom.is_none());
+    }
 
     #[test]
     fn test_batch_response_single() {

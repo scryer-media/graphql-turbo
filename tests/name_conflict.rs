@@ -157,6 +157,152 @@ fn merged_object_root() {
     );
 }
 
+/// What tells two types apart is the type, and not how it is written.
+#[test]
+fn types_that_are_written_the_same() {
+    mod a {
+        #[derive(Default)]
+        pub struct Item;
+        #[derive(Default)]
+        pub struct Same;
+    }
+    mod b {
+        #[derive(Default)]
+        pub struct Item;
+        #[derive(Default)]
+        pub struct Same;
+    }
+
+    #[Object]
+    impl a::Item {
+        async fn left(&self) -> i32 {
+            1
+        }
+    }
+
+    #[Object]
+    impl b::Item {
+        async fn right(&self) -> i32 {
+            2
+        }
+    }
+
+    // Two that look the same are still two.
+    #[Object(name = "SameA")]
+    impl a::Same {
+        async fn n(&self) -> i32 {
+            1
+        }
+    }
+
+    #[Object(name = "SameB")]
+    impl b::Same {
+        async fn n(&self) -> i32 {
+            2
+        }
+    }
+
+    #[derive(SimpleObject, Default)]
+    struct Items {
+        a: a::Item,
+        b: b::Item,
+    }
+
+    #[derive(SimpleObject, Default)]
+    struct Named {
+        a: a::Same,
+        b: b::Same,
+        again: a::Same,
+    }
+
+    let items = || Schema::build(Items::default(), EmptyMutation, EmptySubscription);
+    assert_duplicate(items().finish(), "Item");
+    let schema = Schema::new(Named::default(), EmptyMutation, EmptySubscription).unwrap();
+    let sdl = schema.sdl();
+    assert!(
+        sdl.contains("a: SameA!") && sdl.contains("b: SameB!"),
+        "{sdl}"
+    );
+    let ignored = Schema::build_with_ignore_name_conflicts(
+        Items::default(),
+        EmptyMutation,
+        EmptySubscription,
+        ["Item"],
+    );
+    assert!(ignored.finish().is_ok());
+}
+
+/// The module and the name of types in two functions are the same.
+#[test]
+fn types_in_functions() {
+    fn object() -> impl ObjectType + 'static {
+        #[derive(SimpleObject, Default)]
+        struct Item {
+            left: i32,
+        }
+        #[derive(SimpleObject, Default)]
+        struct One {
+            item: Item,
+        }
+        One::default()
+    }
+
+    fn other_object() -> impl ObjectType + 'static {
+        #[derive(SimpleObject, Default)]
+        struct Item {
+            right: i32,
+        }
+        #[derive(SimpleObject, Default)]
+        struct Two {
+            other: Item,
+        }
+        Two::default()
+    }
+
+    fn choice() -> impl ObjectType + 'static {
+        #[derive(Enum, Eq, PartialEq, Copy, Clone)]
+        enum Choice {
+            A,
+        }
+        #[derive(SimpleObject)]
+        struct Three {
+            choice: Choice,
+        }
+        Three { choice: Choice::A }
+    }
+
+    fn other_choice() -> impl ObjectType + 'static {
+        #[derive(Enum, Eq, PartialEq, Copy, Clone)]
+        enum Choice {
+            B,
+        }
+        #[derive(SimpleObject)]
+        struct Four {
+            other: Choice,
+        }
+        Four { other: Choice::B }
+    }
+
+    #[derive(MergedObject)]
+    #[graphql(name = "Query")]
+    struct Both<A: ObjectType, B: ObjectType>(A, B);
+
+    fn duplicate(query: impl ObjectType + 'static) -> String {
+        let schema = Schema::new(query, EmptyMutation, EmptySubscription);
+        match schema.map(|_| ()).unwrap_err() {
+            SchemaError::DuplicateType {
+                name,
+                rust_types: Some(_),
+            } => name,
+            error => panic!("{error}"),
+        }
+    }
+
+    assert_eq!(duplicate(Both(object(), other_object())), "Item");
+    assert_eq!(duplicate(Both(choice(), other_choice())), "Choice");
+    assert!(Schema::new(Both(object(), choice()), EmptyMutation, EmptySubscription).is_ok());
+}
+
 /// A scalar of the application that has the name of one of the library.
 #[test]
 fn scalar() {
@@ -473,4 +619,134 @@ fn directive() {
     let builder = build().directive(nothing).directive(nothing);
     assert_eq!(error(builder), duplicate("@nothing"));
     assert_eq!(error(build().directive(other_skip)), duplicate("@skip"));
+}
+
+#[test]
+fn directives_of_the_library() {
+    struct Nothing;
+
+    impl CustomDirective for Nothing {}
+
+    #[Directive(name = "include", location = "Field")]
+    fn include() -> impl CustomDirective {
+        Nothing
+    }
+
+    #[Directive(name = "deprecated", location = "Field")]
+    fn deprecated() -> impl CustomDirective {
+        Nothing
+    }
+
+    #[Directive(name = "specifiedBy", location = "Field")]
+    fn specified_by() -> impl CustomDirective {
+        Nothing
+    }
+
+    #[Directive(name = "oneOf", location = "Field")]
+    fn one_of() -> impl CustomDirective {
+        Nothing
+    }
+
+    // Directives of the schema with the names of others.
+    #[TypeDirective(name = "skip", location = "Object")]
+    fn skip_type() {}
+
+    #[TypeDirective(location = "Object")]
+    fn note() {}
+
+    #[Directive(name = "note", location = "Field")]
+    fn other_note() -> impl CustomDirective {
+        Nothing
+    }
+
+    mod other {
+        use graphql_turbo::*;
+
+        #[TypeDirective(location = "FieldDefinition")]
+        pub fn note() {}
+    }
+
+    #[derive(SimpleObject)]
+    struct Query {
+        a: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(name = "Query", directive = skip_type::apply())]
+    struct Skipped {
+        a: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(name = "Query", directive = note::apply())]
+    struct Noted {
+        a: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(name = "Query", directive = note::apply())]
+    struct NotedTwice {
+        #[graphql(directive = other::note::apply())]
+        a: i32,
+    }
+
+    fn build<Q: ObjectType + 'static>(
+        query: Q,
+    ) -> SchemaBuilder<Q, EmptyMutation, EmptySubscription> {
+        Schema::build(query, EmptyMutation, EmptySubscription)
+    }
+
+    fn error<Q: ObjectType + 'static>(
+        builder: SchemaBuilder<Q, EmptyMutation, EmptySubscription>,
+    ) -> SchemaError {
+        builder.finish().map(|_| ()).unwrap_err()
+    }
+
+    let duplicate = |at: &str| SchemaError::Duplicate { at: at.into() };
+    let query = || build(Query { a: 1 });
+    assert_eq!(error(query().directive(include)), duplicate("@include"));
+    assert_eq!(
+        error(query().directive(deprecated)),
+        duplicate("@deprecated")
+    );
+    assert_eq!(
+        error(query().directive(specified_by)),
+        duplicate("@specifiedBy")
+    );
+    assert_eq!(error(query().directive(one_of)), duplicate("@oneOf"));
+    assert!(build(Noted { a: 1 }).finish().is_ok());
+    assert_eq!(
+        error(build(Noted { a: 1 }).directive(other_note)),
+        duplicate("@note")
+    );
+    assert_eq!(error(build(Skipped { a: 1 })), duplicate("@skip"));
+    assert_eq!(error(build(NotedTwice { a: 1 })), duplicate("@note"));
+
+    #[cfg(feature = "dynamic-schema")]
+    {
+        use graphql_turbo::dynamic::{self, FieldFuture, TypeRef};
+
+        let builder = || {
+            let field = dynamic::Field::new("a", TypeRef::named("Int"), |_| {
+                FieldFuture::from_value(None)
+            });
+            dynamic::Schema::build("Query", None, None)
+                .register(dynamic::Object::new("Query").field(field))
+        };
+        let error = |builder: dynamic::SchemaBuilder| builder.finish().map(|_| ()).unwrap_err();
+        assert_eq!(error(builder().directive(include)), duplicate("@include"));
+        assert_eq!(
+            error(builder().directive(deprecated)),
+            duplicate("@deprecated")
+        );
+        assert_eq!(
+            error(builder().directive(specified_by)),
+            duplicate("@specifiedBy")
+        );
+        assert_eq!(error(builder().directive(one_of)), duplicate("@oneOf"));
+        assert_eq!(
+            error(builder().type_directive(note).directive(other_note)),
+            duplicate("@note")
+        );
+    }
 }

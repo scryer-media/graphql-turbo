@@ -10,6 +10,10 @@ title: 自定义指令
 
 唯一的位置是 `Field`。
 
+一个操作以同一个响应名称选择两次的字段只解析一次，因此两处的指令必须相同：名称、参数和顺序都相同。否则该操作会被拒绝。`@skip` 和 `@include` 可以不同。
+
+用在订阅字段上时，指令对每个事件各执行一次。此时返回流的 Resolver 已经被调用，因此要阻止订阅启动，请使用[守卫](field_guard.md)。
+
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
@@ -100,6 +104,8 @@ type SimpleValue @testDirective(scope: "simple object type", input: 1, opt: 3) {
 
 directive @testDirective(scope: String!, input: Int!, opt: Int) on FIELD_DEFINITION | OBJECT
 ```
+
+两个宏的参数都接受 `validator`、`process_with` 和 `secret`，与[解析器](input_value_validators.md)的参数相同。可执行指令在每个请求中运行它们。类型系统指令在应用指令的地方运行它们，被拒绝的值是 `finish()` 的错误。
 
 一个指令在同一处只能出现一次。如果宏中有 `repeatable`，它就可以出现多次；否则第二个指令是 `finish()` 的错误。
 

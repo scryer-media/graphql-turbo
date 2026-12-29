@@ -6,7 +6,10 @@
 
 #![cfg(feature = "resolvers")]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use futures_util::{FutureExt, future::BoxFuture};
 use graphql_turbo::*;
@@ -429,4 +432,171 @@ async fn spreads_that_multiply_are_gone_into_once() {
     let response = schema.execute(query).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(told.lock().unwrap()[0], "Titled Movie");
+}
+
+struct Rows;
+
+#[Object]
+impl Rows {
+    async fn rows(&self, count: usize) -> Vec<Row> {
+        (0..count).map(|_| Row).collect()
+    }
+}
+
+struct Row;
+
+#[Object]
+impl Row {
+    /// The aliases of all that `x` is selected as, in the ways to ask.
+    async fn child(&self, ctx: &Context<'_>) -> Option<Studio> {
+        let alias = |field: SelectionField<'_>| field.alias().unwrap_or(field.name()).to_owned();
+        let ahead = ctx.look_ahead();
+        assert!(ahead.field("title").exists());
+        let found = ahead.field("title").selection_fields();
+        let field = ctx.field();
+        let listed = field.selection_set();
+        let told = [
+            found.into_iter().map(alias).collect::<Vec<_>>().join(" "),
+            listed.map(alias).collect::<Vec<_>>().join(" "),
+        ];
+        *ctx.data_unchecked::<Told>().lock().unwrap() = told.to_vec();
+        None
+    }
+}
+
+/// There are 2^14 ways to the last fragment. A field in it is there once, and before
+/// what comes after the first spread that leads to it.
+#[tokio::test]
+async fn a_field_is_told_once_for_all_spreads_that_lead_to_it() {
+    let told = Told::default();
+    let schema = Schema::build(Rows, EmptyMutation, EmptySubscription)
+        .data(told.clone())
+        .limit_selections(250_000)
+        .finish()
+        .unwrap();
+    let mut query =
+        "{ rows(count: 2) { child { a: title ...F0 ... { ...F0 } b: title } } }".to_owned();
+    for n in 0..14 {
+        let next = n + 1;
+        query += &format!(" fragment F{n} on Studio {{ ...F{next} f{n}: title ...F{next} }}");
+    }
+    query += " fragment F14 on Studio { a: title title }";
+    let response = schema.execute(query).await;
+    assert_eq!(response.errors, []);
+    // The same alias twice is two fields of the document.
+    let between = (0..14).rev().map(|n| format!("f{n} "));
+    let expected = format!("a a title {}b", between.collect::<String>());
+    assert_eq!(*told.lock().unwrap(), [expected.clone(), expected]);
+}
+
+/// Two fields that spread the same fragment have its fields once together.
+#[tokio::test]
+async fn a_fragment_of_several_fields_is_told_once() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn titles(&self, ctx: &Context<'_>) -> Vec<Titled> {
+            let studio = ctx.look_ahead().field("studio");
+            assert_eq!(studio.selection_fields().len(), 2);
+            let titles = studio.field("title").selection_fields();
+            assert_eq!(titles.len(), 2);
+            assert_eq!(titles[0].alias(), None);
+            assert_eq!(titles[1].alias(), Some("b"));
+            vec![]
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = "{ titles { studio { ...F } more: studio { ...F b: title } } } \
+                 fragment F on Studio { title }";
+    assert_eq!(schema.execute(query).await.errors, []);
+}
+
+/// Each row reads the whole selection, which has a lot of fields for a response that
+/// has none of them.
+#[tokio::test]
+async fn what_is_looked_at_has_a_limit() {
+    struct Counting;
+
+    static ROWS: AtomicUsize = AtomicUsize::new(0);
+
+    struct Row;
+
+    #[Object(name = "CountedRow")]
+    impl Row {
+        async fn ahead(&self, ctx: &Context<'_>) -> Option<Studio> {
+            ROWS.fetch_add(1, Ordering::Relaxed);
+            assert!(!ctx.look_ahead().field("nothing").exists());
+            None
+        }
+
+        async fn listed(&self, ctx: &Context<'_>) -> Option<Studio> {
+            ROWS.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(ctx.field().selection_set().count(), 1000);
+            None
+        }
+
+        async fn walked(&self, ctx: &Context<'_>) -> Option<Studio> {
+            ROWS.fetch_add(1, Ordering::Relaxed);
+            let field = ctx.field();
+            let fragment = field.selections().next();
+            let Some(Selected::Fragment(fragment)) = fragment else {
+                panic!("no fragment");
+            };
+            assert_eq!(fragment.selections().count(), 1000);
+            None
+        }
+
+        async fn types(&self, ctx: &Context<'_>) -> Option<Studio> {
+            ROWS.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(ctx.look_ahead().type_conditions(), ["Studio"]);
+            None
+        }
+    }
+
+    #[Object]
+    impl Counting {
+        async fn rows(&self, count: usize) -> Vec<Row> {
+            (0..count).map(|_| Row).collect()
+        }
+    }
+
+    // The rest of the response is far shorter.
+    let schema = Schema::build(Counting, EmptyMutation, EmptySubscription)
+        .limit_response_bytes(500_000)
+        .finish()
+        .unwrap();
+    let titles = (0..1000).map(|at| format!("t{at}: title "));
+    let titles = titles.collect::<String>();
+    for field in ["ahead", "listed", "walked", "types"] {
+        let query = |count: usize| {
+            format!(
+                "{{ rows(count: {count}) {{ {field} {{ ...F }} }} }} \
+                 fragment F on Studio {{ {titles} }}"
+            )
+        };
+        assert_eq!(schema.execute(query(1000)).await.errors, [], "{field}");
+        assert_eq!(ROWS.swap(0, Ordering::Relaxed), 1000);
+
+        // 1,500 of them, after the 2^20 that do not count.
+        let response = schema.execute(query(5000)).await;
+        let error = serde_json::to_value(&response.errors[0]).unwrap();
+        assert_eq!(
+            error["extensions"],
+            serde_json::json!({"code": "TOO_MANY_LOOKAHEAD_SELECTIONS", "limit": 500_000}),
+            "{field}"
+        );
+        let rows = ROWS.swap(0, Ordering::Relaxed);
+        assert!((1400..=1700).contains(&rows), "{field}: {rows}");
+    }
+
+    // A response that is too long by itself is that, whatever was looked at.
+    let query = format!(
+        "{{ rows(count: 1200) {{ {}: __typename listed {{ ...F }} }} }} \
+         fragment F on Studio {{ {titles} }}",
+        "n".repeat(500)
+    );
+    let error = schema.execute(query).await.errors.swap_remove(0);
+    assert_eq!(error.code, Some(ErrorCode::ResponseTooLarge));
 }

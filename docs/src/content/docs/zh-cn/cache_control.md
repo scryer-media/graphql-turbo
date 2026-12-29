@@ -57,6 +57,8 @@ impl Query {
 - 返回对象、接口或联合的字段：字段自己的缓存时间，或者该对象的缓存时间；
 - 根对象中返回标量或枚举的字段：字段自己的缓存时间，或者根对象的缓存时间。
 
+接口的字段使用实现该接口的所有对象中最严格的策略：对象自身的策略以及该字段的策略。接口或联合上的 `__typename` 也是如此。`... on Post` 中的选择只使用 `Post` 的策略。
+
 如果其中某个字段没有缓存时间，该头是 `no-store`。其他标量与所在的对象缓存时间相同。子图的 `_entities` 字段使用所请求实体的缓存时间。
 
 `SchemaBuilder::default_max_age` 为需要缓存时间但没有设置的字段设置秒数：
@@ -72,7 +74,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
-如果模式中没有任何关于缓存的内容，就没有这个头。带有错误的响应是 `no-store`。
+如果模式中没有任何关于缓存的内容，就没有这个头。带有错误的响应是 `no-store`，无论解析函数设置了什么头。
 
 ## 条件请求
 
@@ -85,7 +87,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 <div class="wire back"><span>服务端 · 304 · 复用已存正文</span></div>
 </figure>
 
-`"v1"` 代表服务端生成的标签。如果响应有变化，服务端会发送新正文和新标签。要使用条件请求，请启用 `persisted-queries` 特性并设置 `RequestOptions::conditional_get`。
+`"v1"` 代表服务端生成的标签。如果响应有变化，服务端会发送新正文和新标签。要使用条件请求，请设置 `RequestOptions::conditional_get`。
 
 ```rust
 # extern crate graphql_turbo;

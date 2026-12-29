@@ -13,6 +13,8 @@ mod options;
 mod query;
 mod response;
 #[cfg(feature = "ws")]
+mod socket;
+#[cfg(feature = "ws")]
 mod subscription;
 
 /// The version of `axum` whose types this crate has in its signatures.
@@ -23,4 +25,4 @@ pub use options::GraphQLOptions;
 pub use query::GraphQL;
 pub use response::GraphQLResponse;
 #[cfg(feature = "ws")]
-pub use subscription::{GraphQLProtocol, GraphQLSubscription, GraphQLWebSocket};
+pub use subscription::GraphQLSubscription;

@@ -3,38 +3,58 @@
 
 //! Runs requests against a schema.
 
-use std::sync::Arc;
+use std::{
+    pin::{Pin, pin},
+    sync::Arc,
+    task::{Context, Poll, ready},
+};
 
 use futures_util::{
     future::{BoxFuture, FutureExt},
     stream::{BoxStream, FuturesOrdered, StreamExt},
 };
 
-use super::{Checks, ErrorMapper, Schema, SchemaInner};
+use super::{
+    Checks, ErrorMapper, IntrospectionMode, Kind, Schema, SchemaEnvInner, SchemaInner,
+    executor_methods,
+};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
+#[cfg(feature = "dynamic-schema")]
+use crate::validation::ValidationMode;
 use crate::{
-    AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, ErrorCode,
-    ErrorExtensionValues, Executor, IntrospectionMode, ObjectType, QueryEnv, QueryPathSegment,
-    Request, Response, ServerError, ServerResult, SubscriptionType, Value, Variables,
+    BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, ErrorCode,
+    ErrorExtensionValues, Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response,
+    ServerError, ServerResult, SubscriptionType, Value, Variables,
+    budget::{Answer, Batch, Counters, Peers, Requested, Step, ValueMeter, Values},
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
-    document_cache::{Passed, Prepared, PreparedOperation, selected_operation},
+    document_cache::{
+        KnownDocument, LiveDocuments, Passed, Prepared, PreparedOperation, selected_operation,
+    },
     executor::DynExecutor,
-    extensions::Extensions,
+    extensions::{Extensions, LimitsUsed},
     http::ResponseFormat,
-    int_width::{OwnRules, OwnRulesStream},
+    int_width::{InputRules, OwnRules, OwnRulesStream},
     parser::{
-        Positioned, parse_query,
+        Positioned,
         types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
     },
     persisted_queries::{Lookup, Origin, PersistedQueryError},
     registry::Registry,
-    request::share_limits,
-    resolver_utils::{Root, Viewed, resolve_object},
+    request::{parsed_before, read_document, share_limits},
+    resolver_utils::{Root, View, resolve_object},
     response_stream::ResponseStream,
-    spent::{Answer, Spent, Values},
     subscription::{Begun, Responses, run_subscription},
-    validation::{Input, check_rules, is_valid_input_value},
+    types::introspection_only,
+    validation::{
+        Asked, Definitions, InForce, Input, InputCheck, LimitMode, Limits, Misfits, check_rules,
+        is_valid_input_value,
+    },
+};
+#[cfg(feature = "dynamic-schema")]
+use crate::{
+    dynamic::{Named, root_value},
+    subscription::RootSubscription,
 };
 
 impl<Query, Mutation, Subscription> Schema<Query, Mutation, Subscription>
@@ -43,30 +63,6 @@ where
     Mutation: ObjectType + 'static,
     Subscription: SubscriptionType + 'static,
 {
-    /// Replace the queries that a schema with
-    /// [`PersistedQueries::Allowlist`](crate::persisted_queries::PersistedQueries::Allowlist) runs.
-    /// Requests that run already go on.
-    ///
-    /// Each query is parsed and checked against the schema here, and not again
-    /// when it runs.
-    ///
-    /// # Errors
-    ///
-    /// Fails if one of the operations is not valid, and names all of these. Then
-    /// the queries of the call before are still the ones that run.
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
-    pub fn load_persisted_queries(
-        &self,
-        manifest: PersistedQueryManifest,
-    ) -> Result<(), LoadError> {
-        let schema = &self.0;
-        schema
-            .checks
-            .persisted
-            .load(manifest, &schema.env.registry, &schema.checks)
-    }
-
     /// Execute a GraphQL query.
     pub fn execute(&self, request: impl Into<Request>) -> BoxFuture<'_, Response> {
         self.0.execute(request.into())
@@ -98,30 +94,7 @@ where
     Mutation: ObjectType + 'static,
     Subscription: SubscriptionType + 'static,
 {
-    fn execute(&self, request: Request) -> impl Future<Output = Response> + Send {
-        self.0.execute(request)
-    }
-
-    fn execute_batch(
-        &self,
-        batch_request: BatchRequest,
-    ) -> impl Future<Output = BatchResponse> + Send {
-        self.0.execute_batch(batch_request)
-    }
-
-    fn execute_stream(
-        &self,
-        request: Request,
-        session_data: Option<Arc<Data>>,
-    ) -> BoxStream<'static, Response> {
-        self.0
-            .clone()
-            .start_stream(request, session_data.unwrap_or_default())
-    }
-
-    fn into_any(self) -> AnyExecutor {
-        AnyExecutor(self.0)
-    }
+    executor_methods!();
 }
 
 impl DynExecutor for SchemaInner {
@@ -140,66 +113,98 @@ impl DynExecutor for SchemaInner {
     ) -> BoxStream<'static, Response> {
         self.start_stream(request, session_data.unwrap_or_default())
     }
+
+    fn limit_mode(&self) -> LimitMode {
+        self.checks.limit_mode
+    }
 }
 
 impl SchemaInner {
+    #[cfg(feature = "persisted-queries")]
+    pub(crate) fn load_persisted_queries(
+        &self,
+        manifest: PersistedQueryManifest,
+    ) -> Result<(), LoadError> {
+        let checks = &self.checks;
+        // No request marks a list, so it is held to what the schema says.
+        let in_force = checks.in_force(&self.env, None);
+        checks.persisted.load(manifest, in_force)
+    }
+
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
         Extensions::new(&self.extensions, self.env.clone(), session_data)
     }
 
-    fn introspection_only(&self, env: &QueryEnv) -> bool {
-        self.env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
-            || env.introspection_mode == IntrospectionMode::IntrospectionOnly
+    /// The object that a query or a mutation begins with. Fails with the operation if there
+    /// is none for it.
+    #[inline]
+    fn root<'a>(&'a self, env: &'a QueryEnv) -> Result<(Root, View<'a>), OperationType> {
+        let registry = &self.env.registry;
+        let root = match env.prepared.operation.node.ty {
+            OperationType::Query => Root::Query,
+            // An extension can let one pass that the checks do not.
+            ty @ OperationType::Mutation if registry.mutation_type.is_none() => return Err(ty),
+            OperationType::Mutation => Root::Mutation,
+            ty @ OperationType::Subscription => return Err(ty),
+        };
+        let view = match &self.kind {
+            Kind::Rust(objects) => match root {
+                Root::Query => objects.query.viewed(),
+                Root::Mutation => objects.mutation.viewed(),
+            },
+            #[cfg(feature = "dynamic-schema")]
+            Kind::Dynamic => {
+                let name = match root {
+                    Root::Query => Some(&registry.query_type),
+                    Root::Mutation => registry.mutation_type.as_ref(),
+                };
+                let object = self.env.types.root(name, root_value(env));
+                object.map_or(View::null(), View::named)
+            }
+        };
+        Ok((root, view))
     }
 
-    async fn execute_once(&self, env: &QueryEnv, execute_data: Option<&Data>) -> Response {
-        // execute
-        let ctx = ContextBase {
+    /// What the fields of that object are resolved in.
+    #[inline]
+    fn root_context<'a>(
+        &'a self,
+        env: &'a QueryEnv,
+        execute_data: Option<&'a Data>,
+    ) -> ContextSelectionSet<'a> {
+        ContextBase {
             path_node: None,
             is_for_introspection: false,
             item: &env.prepared.operation.node.selection_set,
             schema_env: &self.env,
             query_env: env,
             execute_data,
-        };
-
-        let (root, which): (&dyn Viewed, _) = match &env.prepared.operation.node.ty {
-            OperationType::Query => (&*self.objects.query, Root::Query),
-            OperationType::Mutation if self.introspection_only(env) => {
-                (&EmptyMutation, Root::Mutation)
-            }
-            OperationType::Mutation => (&*self.objects.mutation, Root::Mutation),
-            OperationType::Subscription => return no_stream(),
-        };
-        let view = root.viewed();
-        let res = match view.as_object() {
-            Some(object) => resolve_object(&ctx, object, Some(which)).await,
-            None => Err(ServerError::coded(
-                ErrorCode::InternalServerError,
-                "A root is not an object.",
-                None,
-            )),
-        };
-
-        let mut resp = match res {
-            Ok(value) => Response::new(value),
-            Err(err) => Response::from_errors(vec![err]),
         }
-        .http_headers(env.take_http_headers());
+    }
 
-        env.finish(&self.env, &mut resp);
-        resp
+    async fn execute_once(&self, env: &QueryEnv, execute_data: Option<&Data>) -> Response {
+        let (root, view) = match self.root(env) {
+            Ok(root) => root,
+            Err(ty) => return no_root(ty),
+        };
+        let ctx = self.root_context(env, execute_data);
+        let res = match view.as_object() {
+            Some(object) => resolve_object(&ctx, object, Some(root)).await,
+            None => Err(no_object()),
+        };
+        env.response_of(res).http_headers(env.take_http_headers())
     }
 
     // The futures below are boxed here, not where they are awaited: the crate
     // that turns a future into a `dyn Future` is the one that compiles it.
 
-    fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
+    pub(crate) fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
+        request.take_one_response();
         let format = request.response_format;
         let condition = std::mem::take(&mut request.condition);
-        let complete = move |response| {
-            let mut response = complete(response, format, self.error_mapper.as_ref());
-            response.condition = condition;
+        let complete = move |mut response| {
+            complete(&mut response, format, self.error_mapper.as_ref());
+            response.set_condition(condition);
             response
         };
         // Two boxes and not one, or the future of a request with hooks would have
@@ -239,9 +244,19 @@ impl SchemaInner {
             // None of the schema's are asked: there is none that is enabled.
             let extensions = extensions
                 .unwrap_or_else(|| Extensions::new(&[], self.env.clone(), Default::default()));
-            prepare_request(extensions, &mut request, &self.env.registry, &self.checks).await
+            prepare_request(extensions, &mut request, &self.env, &self.checks, false).await
         };
-        prepare.then(move |prepared| async move {
+        Steps::new(prepare, move |prepared| self.execute_prepared(prepared))
+    }
+
+    /// The response to a query or a mutation, or to what is refused.
+    // Not an `async fn`, which has its arguments twice: as they came, and as variables.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` holds its arguments twice"
+    )]
+    fn execute_prepared(&self, prepared: PreparedRequest) -> impl Future<Output = Response> + Send {
+        async move {
             let (env, cache_control) = match prepared {
                 Ok(prepared) => prepared,
                 Err(refusal) => return refusal.into_response(),
@@ -260,10 +275,13 @@ impl SchemaInner {
             env.extensions
                 .execute(env.prepared.name.as_deref(), execute)
                 .await
-        })
+        }
     }
 
-    fn execute_batch(&self, batch_request: BatchRequest) -> BoxFuture<'_, BatchResponse> {
+    pub(crate) fn execute_batch(
+        &self,
+        batch_request: BatchRequest,
+    ) -> BoxFuture<'_, BatchResponse> {
         Box::pin(async move {
             match batch_request {
                 BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
@@ -277,7 +295,7 @@ impl SchemaInner {
         })
     }
 
-    fn start_stream(
+    pub(crate) fn start_stream(
         self: Arc<Self>,
         request: Request,
         session_data: Arc<Data>,
@@ -287,9 +305,9 @@ impl SchemaInner {
         let extensions = self.create_extensions(session_data);
 
         let stream = self.clone().responses(extensions.clone(), request);
-        OwnRulesStream::new(extensions.subscribe(stream))
-            .map(move |response| complete(response, format, self.error_mapper.as_ref()))
-            .boxed()
+        let complete =
+            move |response: &mut _| complete(response, format, self.error_mapper.as_ref());
+        Box::pin(OwnRulesStream::new(extensions.subscribe(stream), complete))
     }
 
     /// The responses to a request, before the hooks around all of them.
@@ -299,48 +317,250 @@ impl SchemaInner {
         mut request: Request,
     ) -> BoxStream<'static, Response> {
         let begin = async move {
-            let prepared =
-                prepare_request(extensions, &mut request, &self.env.registry, &self.checks);
-            let (env, cache_control) = match prepared.await {
-                Ok(prepared) => prepared,
-                Err(refusal) => return Begun::Answered(refusal.into_response()),
+            let (env, checks) = (&self.env, &self.checks);
+            let prepared = prepare_request(extensions, &mut request, env, checks, true);
+            let env = match prepared.await {
+                #[cfg(feature = "incremental-delivery")]
+                Ok((env, cache_control)) if env.later().is_some() => {
+                    let responses = ResponseStream::new(self.deliver(env, cache_control));
+                    return Begun::Subscribed(responses.boxed());
+                }
+                Ok((env, _)) if env.prepared.operation.node.ty == OperationType::Subscription => {
+                    env
+                }
+                prepared => {
+                    // Only here can a query be one of a WebSocket connection.
+                    let env = prepared.as_ref().ok().map(|(env, _)| env.clone());
+                    let mut answering = env.as_ref().map(|env| (env, env.answering()));
+                    let response = pin!(self.execute_prepared(prepared));
+                    let response = match &mut answering {
+                        Some((env, answering)) => answering.run(*env, response).await,
+                        None => response.await,
+                    };
+                    return Begun::Answered(response);
+                }
             };
 
-            if env.prepared.operation.node.ty != OperationType::Subscription {
-                let (env, schema) = (&env, &self);
-                let execute = move |execute_data: Option<Data>| async move {
-                    schema
-                        .execute_once(env, execute_data.as_ref())
-                        .await
-                        .cache_control(cache_control)
-                };
-                let response = env
-                    .extensions
-                    .execute(env.prepared.name.as_deref(), execute);
-                return Begun::Answered(response.await.cache_control(cache_control));
+            // As with a mutation.
+            let has_root = self.env.registry.subscription_type.is_some();
+            if introspection_only(&self.env, &env) || !has_root {
+                return Begun::Answered(not_configured(OperationType::Subscription));
             }
-
-            if self.introspection_only(&env) || self.objects.subscription.is_empty() {
-                let err = ServerError::coded(
-                    ErrorCode::OperationNotSupported,
-                    "Schema is not configured for subscription.",
-                    None,
-                );
-                return Begun::Answered(Response::from_request_errors(vec![err]));
-            }
-            Begun::Subscribed(
-                ResponseStream::new(async move {
-                    run_subscription(&self.env, &env, &*self.objects.subscription).await;
-                })
-                .boxed(),
-            )
+            Begun::Subscribed(ResponseStream::new(self.subscribe(env)).boxed())
         };
         Responses::Beginning(Box::pin(begin)).boxed()
     }
+
+    /// Runs a query or a mutation with `@defer` or `@stream`. There may turn out to be
+    /// only one response.
+    #[cfg(feature = "incremental-delivery")]
+    async fn deliver(self: Arc<Self>, env: QueryEnv, cache_control: CacheControl) {
+        use std::{future::poll_fn, pin::pin, sync::OnceLock};
+
+        use crate::{resolver_utils::stage::Staged, response_stream::send};
+
+        let env = &env;
+        let Some(outbox) = env.later() else {
+            return;
+        };
+        // Set before the future is polled that reads it, and there for as long.
+        let execute_data = OnceLock::<Data>::new();
+        let future = pin!(async {
+            let (root, view) = self.root(env).map_err(|_| no_object())?;
+            let object = view.as_object().ok_or_else(no_object)?;
+            let ctx = self.root_context(env, execute_data.get());
+            resolve_object(&ctx, object, Some(root)).await
+        });
+        let mut left = None;
+        let response = {
+            let (future, left) = (Staged::new(future), &mut left);
+            let execute = async |data: Option<Data>| {
+                if let Some(data) = data {
+                    // There was none.
+                    let _ = execute_data.set(data);
+                }
+                if let Err(ty) = self.root(env) {
+                    return no_root(ty);
+                }
+                let (result, rest) = future.first(env).await;
+                let mut response = env
+                    .response_of(result)
+                    .http_headers(env.take_http_headers())
+                    .cache_control(cache_control);
+                // Without data there is nothing for the rest to be in.
+                let mut rest = rest.filter(|_| !response.data.is_null());
+                if rest.is_some() {
+                    // Here, so that an extension sees whether it is the only response.
+                    *left =
+                        poll_fn(|cx| Poll::Ready(rest.take().and_then(|it| it.announce(cx)))).await;
+                    if let Some((delivery, has_next)) = outbox.take(env, left.is_some()) {
+                        response = response.with_delivery(delivery, has_next);
+                    }
+                }
+                if !response.has_next() {
+                    *left = None;
+                }
+                env.tell_used(left.is_some());
+                response
+            };
+            env.extensions
+                .execute(env.prepared.name.as_deref(), execute)
+                .await
+        };
+        let mut response = response;
+        // An extension may have given another one, which the parts do not belong to.
+        let mut goes_on = response.keeps_parts(left.is_some());
+        if !goes_on && left.take().is_some() {
+            env.tell_used(false);
+        }
+        send(response).await;
+        while goes_on {
+            let next = poll_fn(|cx| {
+                let Some(running) = &mut left else {
+                    return Poll::Ready(None);
+                };
+                if running.poll_rest(cx).is_ready() {
+                    left = None;
+                }
+                match outbox.take(env, left.is_some()) {
+                    None if left.is_some() => Poll::Pending,
+                    next => Poll::Ready(next.map(|(it, more)| Response::from_delivery(it, more))),
+                }
+            });
+            let Some(response) = next.await else {
+                return;
+            };
+            goes_on = response.has_next();
+            if !goes_on {
+                env.tell_used(false);
+            }
+            env.extensions.delivered(&response);
+            send(response).await;
+        }
+    }
+
+    /// What a subscription needs until it ends, which may be for days. So it holds what
+    /// the request came to, and not the request.
+    // As above, not an `async fn`.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` holds its arguments twice"
+    )]
+    fn subscribe(self: Arc<Self>, env: QueryEnv) -> impl Future<Output = ()> + Send {
+        async move {
+            match &self.kind {
+                Kind::Rust(objects) => {
+                    run_subscription(&self.env, &env, &*objects.subscription).await;
+                }
+                #[cfg(feature = "dynamic-schema")]
+                Kind::Dynamic => {
+                    let root: &dyn RootSubscription<Named> = &self.env.types;
+                    run_subscription(&self.env, &env, root).await;
+                }
+            }
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// Two futures, the second of which is made from what the first one gives, and takes
+    /// its place.
+    ///
+    /// It is made there, once the first one is gone. With the futures of a library for each
+    /// step, it is up to how a program is compiled whether it is moved there instead, which
+    /// is more than some requests take for a field.
+    #[project = StepsProject]
+    enum Steps<A, B, F> {
+        First {
+            #[pin]
+            future: A,
+            next: F,
+        },
+        Second {
+            #[pin]
+            future: B,
+        },
+        Between,
+    }
+}
+
+impl<A, B, F> Steps<A, B, F>
+where
+    A: Future,
+    F: Fn(A::Output) -> B + Copy,
+{
+    fn new(future: A, next: F) -> Self {
+        Self::First { future, next }
+    }
+}
+
+impl<A, B, F> Future for Steps<A, B, F>
+where
+    A: Future,
+    B: Future<Output = Response>,
+    F: Fn(A::Output) -> B + Copy,
+{
+    type Output = Response;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
+        if let StepsProject::First { future, next } = self.as_mut().project() {
+            let output = ready!(future.poll(cx));
+            let next = *next;
+            self.set(Self::Between);
+            self.set(Self::Second {
+                future: next(output),
+            });
+        }
+        match self.project() {
+            StepsProject::Second { future } => future.poll(cx),
+            // Only if something has polled it again after a panic in between.
+            StepsProject::First { .. } | StepsProject::Between => {
+                Poll::Ready(Response::from_request_errors(vec![ServerError::coded(
+                    ErrorCode::InternalServerError,
+                    "The request ended before there was a response.",
+                    None,
+                )]))
+            }
+        }
+    }
+}
+
+/// The error of a root that the schema was not to be finished with.
+#[cold]
+pub(crate) fn no_object() -> ServerError {
+    ServerError::coded(
+        ErrorCode::InternalServerError,
+        "A root is not an object.",
+        None,
+    )
+}
+
+/// The response to a query or a mutation that has no root, and to a subscription where there
+/// can only be one response.
+#[cold]
+fn no_root(operation: OperationType) -> Response {
+    match operation {
+        OperationType::Subscription => no_stream(),
+        OperationType::Query | OperationType::Mutation => not_configured(operation),
+    }
+}
+
+/// The response to an operation that the schema has no root for.
+// Out of the futures that every request polls, as is the one below.
+#[cold]
+#[inline(never)]
+fn not_configured(operation: OperationType) -> Response {
+    Response::from_request_errors(vec![ServerError::coded(
+        ErrorCode::OperationNotSupported,
+        format!("Schema is not configured for {operation}."),
+        None,
+    )])
 }
 
 /// The response to a subscription where there can only be one response.
-pub(crate) fn no_stream() -> Response {
+#[cold]
+#[inline(never)]
+fn no_stream() -> Response {
     Response::from_request_errors(vec![ServerError::coded(
         ErrorCode::OperationNotSupported,
         "Subscriptions are not supported on this transport.",
@@ -348,32 +568,50 @@ pub(crate) fn no_stream() -> Response {
     )])
 }
 
-/// The last thing that is done with a response before a transport gets it.
+/// The last thing that is done with a response before a transport gets it. It is done
+/// in place: a response is large to move, and this is for each event.
 #[inline]
-pub(crate) fn complete(
-    mut response: Response,
-    format: ResponseFormat,
-    error_mapper: Option<&ErrorMapper>,
-) -> Response {
+fn complete(response: &mut Response, format: ResponseFormat, error_mapper: Option<&ErrorMapper>) {
     if let Some(error_mapper) = error_mapper {
-        response.errors = response.errors.into_iter().map(error_mapper).collect();
+        map_errors(response, error_mapper);
     }
-    response.format(format)
+    response.format = format;
 }
 
+/// Lets the schema change each error, those of parts as well.
+fn map_errors(response: &mut Response, error_mapper: &ErrorMapper) {
+    let map = |errors: &mut Vec<ServerError>| {
+        let mapped = std::mem::take(errors).into_iter().map(error_mapper);
+        *errors = mapped.collect();
+    };
+    map(&mut response.errors);
+    #[cfg(feature = "incremental-delivery")]
+    if let Some(delivery) = response.delivery_mut() {
+        delivery.error_lists().for_each(map);
+    }
+}
+
+/// What is needed to execute a request, and how long its response may be cached.
+type PreparedRequest = Result<(QueryEnv, CacheControl), Refusal>;
+
 /// Why a request is not executed.
-pub(crate) enum Refusal {
+enum Refusal {
     Errors(Vec<ServerError>),
     /// It is no query, and came with `GET`.
     NeedsPost,
+    /// It is a subscription, and came from a client that takes the parts of one answer.
+    #[cfg(feature = "incremental-delivery")]
+    NeedsEvents,
     PersistedQuery(PersistedQueryError),
 }
 
 impl Refusal {
-    pub(crate) fn into_response(self) -> Response {
+    fn into_response(self) -> Response {
         match self {
             Self::Errors(errors) => Response::from_request_errors(errors),
             Self::NeedsPost => Response::needs_post(),
+            #[cfg(feature = "incremental-delivery")]
+            Self::NeedsEvents => no_stream(),
             Self::PersistedQuery(error) => error.into_response(),
         }
     }
@@ -398,12 +636,19 @@ impl From<ServerError> for Refusal {
 /// its value again.
 fn check_variables(
     registry: &Registry,
+    rules: InputRules,
     document: &ExecutableDocument,
     definitions: &[Positioned<VariableDefinition>],
     variables: &Variables,
     values: Values<'_>,
 ) -> ServerResult<()> {
-    for definition in definitions {
+    let first = Definitions::new(definitions);
+    for (at, definition) in definitions.iter().enumerate() {
+        // The first one with a name is the one that counts, and any further one is an
+        // error of the document. The value may be long, so it is checked once.
+        if first.find(&definition.node.name.node) != Some(at) {
+            continue;
+        }
         let VariableDefinition {
             name,
             var_type,
@@ -452,7 +697,12 @@ fn check_variables(
                     segment: QueryPathSegment::Name(name),
                 };
                 let input = Input::Variable(value);
-                match is_valid_input_value(registry, None, values, ty, Some(named), input, root) {
+                let check = InputCheck {
+                    registry,
+                    rules,
+                    values,
+                };
+                match is_valid_input_value(&check, None, ty, Some(named), input, root) {
                     Some(mut invalid) => {
                         if registry.is_secret_variable(document, name) {
                             invalid.hide_value();
@@ -479,18 +729,45 @@ fn check_variables(
 }
 
 impl Request {
+    fn batch(&self) -> Option<&Batch> {
+        self.peers.as_deref()?.batch()
+    }
+
     /// Has a step count the input values it reads, with those of the batch if the
-    /// request is in one.
-    fn count_values<T>(&self, checks: &Checks, step: impl FnOnce(Values<'_>) -> T) -> T {
-        let own = Spent::default();
-        let batch = self.batch.as_deref();
-        let spent = batch.map_or(&own, |batch| &batch.spent);
-        let (batched, single) = match batch {
-            Some(_) => (Some(&self.variables), None),
-            None => (None, Some(&self.variables)),
+    /// request is in one. `own_items` is how many its document has: those of a batch have
+    /// noted theirs.
+    ///
+    /// Inlined, as each step has one caller, which LLVM does not see when the two are in
+    /// different codegen units.
+    #[inline]
+    fn count_values<T>(
+        &self,
+        step: Step,
+        own_items: u32,
+        limits: &Limits,
+        read: impl FnOnce(Values<'_>) -> T,
+    ) -> T {
+        let own = (Counters::default(), Requested::default());
+        let values = match self.batch() {
+            Some(batch) => batch.value_meter(&own.0),
+            None => {
+                own.1.set_own_values(own_items);
+                ValueMeter::new(&own.0, &own.1)
+            }
         };
-        spent.add_own_values(self.query_bytes, batched);
-        step(Values::new(spent, checks.limits.input_values, single))
+        read(values.step_values(step, limits.input_values, &self.variables))
+    }
+}
+
+/// How a request says which limits it is held to, if it does: in its data, or else in that
+/// of its session. The requests of a batch use up the limits together, so for them
+/// [`share_limits`] settled it: an extension can hold one of them to those of the schema,
+/// and not free it of them.
+fn marked(request: &Request, extensions: &Extensions) -> Option<LimitMode> {
+    let own = extensions.limit_mode();
+    match request.batch() {
+        Some(batch) if own != Some(LimitMode::Strict) => batch.limit_mode,
+        _ => own,
     }
 }
 
@@ -506,19 +783,87 @@ fn call<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Whether the document of a request is that of its text.
+#[derive(Clone, Copy)]
+enum Text {
+    OfRequest,
+    /// The document may be shared with the subscriptions that run.
+    OfStream,
+    /// It came with the request.
+    Parsed,
+    #[cfg(feature = "persisted-queries")]
+    OfHash,
+}
+
+/// A document that was parsed for this request, and what the rules found in it once they ran.
+struct Parsed {
+    document: Arc<ExecutableDocument>,
+    items: usize,
+    found: Option<(Misfits, usize)>,
+}
+
+impl Parsed {
+    /// Nothing if the rules did not run, as an extension may also answer without them.
+    fn passed(self, mode: LimitMode) -> Option<Passed> {
+        let (misfits, compared) = self.found?;
+        Some(Passed {
+            document: self.document,
+            misfits,
+            mode,
+            items: self.items,
+            compared,
+        })
+    }
+}
+
+/// Has a subscription share the document of its text with the others that run. Not inlined, as
+/// most requests are no subscriptions.
+#[inline(never)]
+fn share_document(
+    checks: &Checks,
+    request: &Request,
+    document: &ExecutableDocument,
+    known: Option<Arc<KnownDocument>>,
+    parsed: Option<Box<Parsed>>,
+    mode: LimitMode,
+) -> Option<Arc<KnownDocument>> {
+    // Only of a document that is the one of the text.
+    if known.is_none() && parsed.is_none() {
+        return None;
+    }
+    let operation = selected_operation(document, request.operation_name.as_deref());
+    let runs_on =
+        operation.is_some_and(|operation| operation.node.ty == OperationType::Subscription);
+    let known = known.or_else(|| {
+        let passed = parsed?.passed(mode)?;
+        match &checks.documents {
+            Some(documents) => Some(documents.insert(request.query.clone(), passed)),
+            None => runs_on.then(|| Arc::new(KnownDocument::new(passed))),
+        }
+    })?;
+    // One that is known may have been checked with another mode, and an extension may have
+    // answered without running the rules.
+    if !runs_on || LiveDocuments::has(&known) || !known.has_passed(mode) {
+        return Some(known);
+    }
+    let known = checks.live.share(&request.query, known);
+    // What another subscription brought first has the same text.
+    known.set_passed(mode);
+    Some(known)
+}
+
 /// The future of a request has room for this one in it, so it holds little: there is
 /// only a pointer to what an extension or a store does.
-pub(crate) async fn prepare_request(
+async fn prepare_request(
     mut extensions: Extensions,
     request: &mut Request,
-    registry: &Registry,
+    schema_env: &SchemaEnvInner,
     checks: &Checks,
-) -> Result<(QueryEnv, CacheControl), Refusal> {
+    is_stream: bool,
+) -> PreparedRequest {
     if !extensions.is_empty() {
         extensions.prepare_request(request).await?;
     }
-    // Later the cache may have the text.
-    request.query_bytes = u32::try_from(request.query.len()).unwrap_or(u32::MAX);
     let origin = match checks.persisted.origin(
         request,
         // Taken again below, as it would stay in the future otherwise.
@@ -539,83 +884,170 @@ pub(crate) async fn prepare_request(
         return Err(err.into());
     }
     extensions.attach_query_data(SharedData::from(std::mem::take(&mut request.data)));
+    // Nothing changes it from here on, also not while a subscription goes on. It is the mode
+    // alone, as this future has room for all that is there while it waits.
+    let mode = checks
+        .in_force(schema_env, marked(request, &extensions))
+        .mode;
+
+    // Boxed, as hardly any request has it.
+    let mut used = extensions
+        .want_limits_used()
+        .then(|| Box::new(LimitsUsed::new(mode)));
 
     // A document that is there already says nothing about the query text.
     let documents = checks
         .documents
         .as_ref()
         .filter(|_| request.parsed_query.is_none());
+    let text = match origin {
+        Origin::Text if request.parsed_query.is_some() => Text::Parsed,
+        Origin::Text if is_stream => Text::OfStream,
+        Origin::Text => Text::OfRequest,
+        // What a client names by its hash is shared by the cache.
+        #[cfg(feature = "persisted-queries")]
+        _ => Text::OfHash,
+    };
     let known = match &origin {
-        Origin::Text => documents.and_then(|documents| documents.get(&request.query)),
+        Origin::Text => {
+            let known = documents.and_then(|documents| documents.get(&request.query));
+            match text {
+                Text::OfStream if known.is_none() => checks.live.get(&request.query),
+                _ => known,
+            }
+        }
         #[cfg(feature = "persisted-queries")]
         Origin::Known(known) => Some(known.clone()),
         #[cfg(feature = "persisted-queries")]
         Origin::New { .. } => None,
     };
-    // What to remember if this one turns out valid.
-    let mut parsed = None;
+    // What to remember if this one turns out valid. Boxed, as only a few requests with a
+    // cache of documents have it.
+    let mut parsed: Option<Box<Parsed>> = None;
 
+    // Unless the parser says that nothing in the document comes later, it is looked for.
+    #[cfg(feature = "incremental-delivery")]
+    let mut may_have_later = true;
+
+    let fit = |items| u32::try_from(items).unwrap_or(u32::MAX);
+    // How many items the document has, which is as many as were counted when it was parsed.
+    let mut own_items = 0;
     let parsed_query = request.parsed_query.take();
-    let was_parsed = parsed_query.is_some();
     let parse = || {
+        let limits = InForce::new(schema_env, mode).limits;
         if let Some(known) = &known {
-            return Ok(known.document.clone());
+            let text = matches!(origin, Origin::Text).then_some(&*request.query);
+            own_items = fit(known.items);
+            return parsed_before(&known.document, known.items, limits, text);
         }
-        let document = match parsed_query {
-            Some(document) => document,
-            None => Arc::new(parse_query(&request.query)?),
-        };
-        if documents.is_some() {
-            parsed = Some(document.clone());
+        if let Some(ahead) = parsed_query {
+            own_items = fit(ahead.items);
+            // The server may give one that has more than a client may send.
+            if ahead.is_from_server {
+                return Ok(ahead.document);
+            }
+            return parsed_before(&ahead.document, ahead.items, limits, Some(&request.query));
+        }
+        let read = read_document(&request.query, limits, request.batch())?;
+        #[cfg(feature = "incremental-delivery")]
+        {
+            // An extension may put another document in its place.
+            may_have_later = read.has_later || !extensions.is_empty();
+        }
+        own_items = fit(read.items);
+        let (document, items) = (Arc::new(read.document), read.items);
+        if documents.is_some() || matches!(text, Text::OfStream) || used.is_some() {
+            parsed = Some(Box::new(Parsed {
+                document: document.clone(),
+                items,
+                found: None,
+            }));
         }
         Ok(document)
     };
     let document = if extensions.is_empty() {
         call(parse)?
     } else {
-        extensions
+        let (document, is_parsed) = extensions
             .parse_query(&request.query, &request.variables, parse)
-            .await?
+            .await?;
+        // Nobody counted one that an extension has from elsewhere.
+        if !is_parsed {
+            own_items = fit(document.count_items());
+        }
+        document
     };
+    if let Some(batch) = request.batch() {
+        batch.add_own_values(own_items, &request.variables);
+    }
 
     // An extension may have put another document in its place. That one says
     // nothing about the query text, and nothing is known about it.
     let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
-    let parsed = parsed.filter(|parsed| Arc::ptr_eq(parsed, &document));
+    let mut parsed = parsed.filter(|parsed| Arc::ptr_eq(&parsed.document, &document));
+    if let Some(used) = &mut used {
+        let known = known.as_ref().map(|known| known.items);
+        used.items = known.or(parsed.as_ref().map(|parsed| parsed.items));
+        if documents.is_none() && !matches!(text, Text::OfStream) {
+            parsed = None;
+        }
+    }
 
     // Boxed, as most requests have no such error.
     let variables_checked = call(|| {
         let operation = selected_operation(&document, request.operation_name.as_deref());
         let definitions =
             operation.map_or(&[][..], |operation| &operation.node.variable_definitions);
+        let limits = InForce::new(schema_env, mode).limits;
         request
-            .count_values(checks, |values| {
-                check_variables(registry, &document, definitions, &request.variables, values)
+            .count_values(Step::Variables, own_items, limits, |values| {
+                if definitions.is_empty() {
+                    return Ok(());
+                }
+                let (registry, rules) = (&schema_env.registry, limits.input);
+                let variables = &request.variables;
+                let checked =
+                    check_variables(registry, rules, &document, definitions, variables, values);
+                if let Some(used) = &mut used {
+                    used.note(values);
+                }
+                checked
             })
             .map_err(Box::new)
     });
 
     // check rules
-    // What to look for in the variables of one that passed.
-    let mut passed = None;
+    #[cfg(feature = "dynamic-schema")]
+    let mut is_checked = false;
     let validate = || {
-        let result = request.count_values(checks, |values| {
-            check_rules(
-                registry,
-                &document,
+        let in_force = InForce::new(schema_env, mode);
+        let result = request.count_values(Step::Validation, own_items, in_force.limits, |values| {
+            let asked = Asked {
+                document: &document,
+                operation_name: request.operation_name.as_deref(),
                 // Wrong ones say nothing about the document, whose errors go first.
-                variables_checked.is_ok().then_some(&request.variables),
-                request.operation_name.as_deref(),
-                checks,
-                known.as_deref(),
-                values,
-            )
+                variables: variables_checked.is_ok().then_some(&request.variables),
+                known: known.as_deref(),
+            };
+            let measured = used.as_mut().map(|used| &mut used.measured);
+            let result = check_rules(in_force, asked, checks, values, measured);
+            if let Some(used) = &mut used {
+                used.note(values);
+            }
+            result
         });
-        passed = result.as_ref().ok().map(|checked| checked.misfits);
-        if passed.is_some()
+        if let Some(parsed) = &mut parsed {
+            let checked = result.as_ref().ok();
+            parsed.found = checked.map(|checked| (checked.misfits, checked.compared));
+        }
+        if result.is_ok()
             && let Err(err) = &variables_checked
         {
             return Err(vec![(**err).clone()]);
+        }
+        #[cfg(feature = "dynamic-schema")]
+        {
+            is_checked = result.is_ok() && matches!(checks.validation_mode, ValidationMode::Strict);
         }
         result.map(|checked| checked.costs)
     };
@@ -624,33 +1056,36 @@ pub(crate) async fn prepare_request(
     } else {
         extensions.validation(validate).await
     }?;
-    if let Some(batch) = &request.batch {
-        batch.add_selections(costs.selections, checks.limits.selections)?;
+    if let Some(batch) = request.batch() {
+        batch.add_selections(costs.selections, InForce::new(schema_env, mode).limits)?;
     }
     let cache_control = costs.cache_control;
+    if let Some(used) = &mut used {
+        used.costs = costs;
+    }
     let has_many_fields = costs.selections > MANY_FIELDS;
     // Only of a document that is known to be the one of the text.
-    let is_text = matches!(origin, Origin::Text)
-        && !was_parsed
+    let is_text = matches!(text, Text::OfRequest | Text::OfStream)
         && (known.is_some() || parsed.is_some() || extensions.is_empty());
     let known_schema = if is_text {
         let (query, last) = (&request.query, &checks.introspection);
-        call(|| last.find(query, &document, registry))
+        call(|| last.find(query, &document, &schema_env.registry))
     } else {
         None
     };
+    let known = match text {
+        Text::OfStream => {
+            let parsed = parsed.take();
+            share_document(checks, request, &document, known, parsed, mode)
+        }
+        _ => known,
+    };
     let mut keep = None;
     let known = if known.is_none()
-            && let Some(documents) = documents
-            && let Some(parsed) = parsed
-            // An extension may also have answered without running the rules.
-            && let Some(misfits) = passed
+        && let Some(documents) = documents
+        && let Some(passed) = parsed.and_then(|parsed| parsed.passed(mode))
     {
         let query = std::mem::take(&mut request.query);
-        let passed = Passed {
-            document: parsed,
-            misfits,
-        };
         let (known, store) =
             checks
                 .persisted
@@ -666,34 +1101,95 @@ pub(crate) async fn prepare_request(
 
     variables_checked.map_err(|err| *err)?;
     let operation_name = request.operation_name.as_deref();
-    let prepared = match known {
+    #[cfg_attr(not(feature = "incremental-delivery"), expect(unused_mut))]
+    let mut prepared = match known {
         Some(known) => known.prepare(operation_name, &request.variables),
         None => PreparedOperation::new(
             Arc::unwrap_or_clone(document),
             operation_name,
             Some(&request.variables),
+            #[cfg(feature = "incremental-delivery")]
+            may_have_later,
         )
         .map(Prepared::once),
     }?;
     if request.queries_only && prepared.operation.node.ty != OperationType::Query {
         return Err(Refusal::NeedsPost);
     }
+    #[cfg(feature = "incremental-delivery")]
+    if prepared.operation.node.ty == OperationType::Subscription
+        && (request.accept_parts || request.subscribed.is_some())
+    {
+        match request.subscribed.take() {
+            Some(subscribed) => subscribed.tell(),
+            None => return Err(Refusal::NeedsEvents),
+        }
+    }
+    if let Some(room) = request.peers.as_deref().and_then(Peers::room)
+        && let Some(operation) = prepared.shared()
+    {
+        room.share(operation);
+    }
 
-    let answer = Answer::default();
-    let batch = request.batch.as_deref();
-    let spent = batch.map_or(&answer.spent, |batch| &batch.spent);
-    let batched = batch.is_some().then_some(&request.variables);
-    spent.add_own_values(request.query_bytes, batched);
+    #[cfg(feature = "incremental-delivery")]
+    let mut later = None;
+    #[cfg(feature = "incremental-delivery")]
+    if prepared.has_later() {
+        // An event is one response.
+        if prepared.operation.node.ty == OperationType::Subscription {
+            let err = ServerError::coded(
+                ErrorCode::OperationNotSupported,
+                "A subscription cannot have `@defer` or `@stream`.",
+                Some(prepared.operation.pos),
+            );
+            return Err(err.into());
+        }
+        prepared.check_counts(&request.variables)?;
+        if request.accept_parts {
+            later = Some(Box::default());
+        } else {
+            prepared = prepared.in_one();
+        }
+    }
+
+    let (answer, requested) = (Answer::default(), Requested::default());
+    requested.set_own_values(own_items);
+    #[cfg(feature = "dynamic-schema")]
+    let is_unchecked = !is_checked && !schema_env.types.is_empty();
+    #[cfg(not(feature = "dynamic-schema"))]
+    let is_unchecked = false;
+    // Looked at first, so that a request without any of it does not make one.
+    let has_seldom = known_schema.is_some()
+        || !request.uploads.is_empty()
+        || request.introspection_mode != IntrospectionMode::default()
+        || has_many_fields
+        || is_unchecked
+        || used.is_some();
+    #[cfg(feature = "incremental-delivery")]
+    let has_seldom = has_seldom || later.is_some();
+    let seldom = has_seldom.then(|| {
+        Box::new(Seldom {
+            known_schema,
+            uploads: std::mem::take(&mut request.uploads),
+            introspection_mode: request.introspection_mode,
+            has_many_fields,
+            #[cfg(feature = "dynamic-schema")]
+            is_unchecked,
+            limits_used: used,
+            #[cfg(feature = "incremental-delivery")]
+            later,
+        })
+    });
     let env = QueryEnvInner {
         extensions,
         variables: std::mem::take(&mut request.variables),
         prepared,
-        seldom: Seldom::new(known_schema, std::mem::take(&mut request.uploads)),
+        seldom,
         http_headers: Default::default(),
-        introspection_mode: request.introspection_mode,
-        has_many_fields,
+        limits: schema_env.limits_of(mode).clone(),
         answer,
-        batch: request.batch.take(),
+        requested,
+        peers: request.peers.take(),
     };
     Ok((QueryEnv::new(env), cache_control))
 }

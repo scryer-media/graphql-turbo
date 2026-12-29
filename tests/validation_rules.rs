@@ -172,9 +172,9 @@ impl CustomDirectiveFactory for Marker {
         use __DirectiveLocation::*;
         let everywhere = self.0 == "everywhere";
         let mut a = MetaInputValue::new("a", "Int!");
-        a.is_secret = false;
+        a.set_is_secret(false);
         let mut b = MetaInputValue::new("b", "[Command!]");
-        b.default_value = Some("[SIT]".into());
+        b.set_default_value(Some("[SIT]".into()));
         registry.add_directive(MetaDirective {
             name: self.0.into(),
             description: None,
@@ -501,7 +501,7 @@ async fn values_of_correct_type() {
         ("{ takes(int: 1, float: 1.5, string: \"a\", boolean: true, id: \"a\") }", &[]),
         ("{ takes(int: -2147483648, float: 1, id: 1) }", &[]),
         ("{ takes(int: null, command: null, ints: null, find: null, by: null) }", &[]),
-        ("{ takes(int: 1.0) }", &["1:9 Invalid value for argument \"int\", expected type \"Int\""]),
+        ("{ takes(int: 1.0) }", &["1:9 Invalid value for argument \"int\", expected type \"Int\": Only integers of up to 64 bits are accepted."]),
         ("{ takes(int: \"1\") }", &["1:9 Invalid value for argument \"int\", expected type \"Int\""]),
         ("{ takes(int: ONE) }", &["1:9 Invalid value for argument \"int\", expected type \"Int\""]),
         ("{ takes(int: [1]) }", &["1:9 Invalid value for argument \"int\", expected type \"Int\""]),
@@ -608,11 +608,11 @@ async fn one_of() {
         ("query A($a: String! = \"a\") { takes(by: {name: $a}) }", &[]),
         (
             "{ takes(by: {}) }",
-            &["1:9 Invalid value for argument \"by\", Oneof input objects requires have exactly one field"],
+            &["1:9 Invalid value for argument \"by\", Oneof input objects require exactly one field"],
         ),
         (
             "{ takes(by: {id: 1, name: \"a\"}) }",
-            &["1:9 Invalid value for argument \"by\", Oneof input objects requires have exactly one field"],
+            &["1:9 Invalid value for argument \"by\", Oneof input objects require exactly one field"],
         ),
         (
             "{ takes(by: {id: null}) }",

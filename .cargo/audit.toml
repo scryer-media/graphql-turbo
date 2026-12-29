@@ -1,0 +1,8 @@
+[advisories]
+ignore = [
+  # h2 0.3.27, which actix-http 3 uses for its feature `http2`. The advisory is fixed in h2 0.4.16,
+  # and the line of 0.3 has no later release. This crate does not turn that feature on: it is in
+  # the lock file for the tests, the examples of the book and the Apollo harness, which serve
+  # HTTP/2 with actix-web. To be removed when actix-http uses h2 0.4.
+  "RUSTSEC-2026-0258",
+]

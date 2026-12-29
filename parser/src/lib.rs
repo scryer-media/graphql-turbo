@@ -19,11 +19,29 @@
 pub use graphql_turbo_value::{ConstValue, Name, Value};
 
 pub use error::{Error, ErrorPositions, Expected, Result, SyntaxError};
-pub use parse::{parse_const_value, parse_query, parse_schema};
+pub use parse::{
+    ItemBudget, MAX_NESTED_SELECTIONS, parse_const_value, parse_query, parse_query_within,
+    parse_schema,
+};
 pub use pos::{Pos, Positioned};
+pub use stack::STACK_GROWS;
 
 pub mod types;
 
 mod error;
 mod parse;
 mod pos;
+mod stack;
+
+/// What `graphql-turbo` and the macros of this crate use of it. It is no part of the API
+/// and may change with every release.
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod __private {
+    #[cfg(all(feature = "grow-stack", not(target_family = "wasm")))]
+    pub use crate::stack::grown;
+
+    pub mod plan {
+        pub use crate::types::plan::*;
+    }
+}

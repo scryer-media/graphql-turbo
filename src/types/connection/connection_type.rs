@@ -13,7 +13,7 @@ use crate::{
         edge::Edge,
     },
     registry::{
-        MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, list_name,
+        Identity, MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, list_name,
         non_null_name,
     },
     resolver_utils::{ContainerType, ObjectName, ObjectTable, Output, View},
@@ -263,7 +263,7 @@ fn create_type_info(
         let mut fields = Default::default();
         let mut field = |name, ty, description: &'static str, sure| {
             let field = add_field(&mut fields, name, ty);
-            field.description = Some(description.into());
+            field.set_description(Some(description.into()));
             field.sure = sure;
         };
         field(
@@ -286,15 +286,21 @@ fn create_type_info(
                 node.is_sure(),
             );
         }
-        let more = registry.merged_fields(&[additional_fields]).0;
-        registry.join_fields(&mut fields, more.into_iter().collect());
+        let more = registry.fields_of(additional_fields);
+        registry.join_fields(&mut fields, more);
         ObjectBuilder::new(name.clone(), fields)
             .description(description())
             .shareable(true)
             .rust_typename(rust_typename)
             .build()
     };
-    registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
+    registry.create_type(
+        &mut create,
+        name.clone(),
+        rust_typename,
+        MetaTypeId::Object,
+        Identity::Named,
+    );
     non_null_name(&name)
 }
 

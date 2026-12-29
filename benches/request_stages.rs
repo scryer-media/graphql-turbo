@@ -4,7 +4,7 @@
 //! What each stage of a request takes: time, and memory from the allocator.
 //!
 //! ```sh
-//! cargo bench --bench request_stages --features chrono,dataloader,tokio
+//! cargo bench --bench request_stages --features jiff
 //! ```
 //!
 //! With `sonic-rs` among the features, JSON is read with that. With

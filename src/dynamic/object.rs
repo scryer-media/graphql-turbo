@@ -2,15 +2,21 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use super::{
-    Directive, directive::to_meta_directive_invocation, field::compute_complexity, insert,
+    Directive,
+    checks::Guards,
+    directive::to_meta_directive_invocation,
+    field_parts::{Registered, register_fields},
+    insert,
+    seam::ObjectKey,
 };
 use crate::hash::{IndexMap, IndexSet};
 use crate::{
     CacheControl,
     dynamic::{Field, SchemaError},
     registry::Text,
-    registry::{MetaField, MetaType, Registry, SchemaCoordinate},
+    registry::{ObjectBuilder, Registry},
 };
+use std::mem::take;
 
 /// A GraphQL object type
 ///
@@ -45,6 +51,8 @@ use crate::{
 #[derive(Debug)]
 pub struct Object {
     pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
+    /// Stands for the type in the plans of a query.
+    pub(super) key: ObjectKey,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) fields: IndexMap<Text, Field>,
@@ -63,6 +71,8 @@ pub struct Object {
     pub(crate) directives: Vec<Directive>,
     cache_control: CacheControl,
     requires_scopes: Vec<Text>,
+    /// Those that are for each of the fields, and for the resolver of the entities.
+    pub(super) guards: Guards,
 }
 
 impl Object {
@@ -71,6 +81,7 @@ impl Object {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             visible: None,
+            key: ObjectKey::next(),
             name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
@@ -87,6 +98,7 @@ impl Object {
             directives: Vec::new(),
             cache_control: CacheControl::default(),
             requires_scopes: Vec::new(),
+            guards: Guards::default(),
         }
     }
 
@@ -98,12 +110,14 @@ impl Object {
     impl_set_interface_object!();
     impl_set_tags!();
     impl_directive!();
+    impl_set_requires_scopes!();
     impl_set_cache_control!();
+    impl_guard_of_fields!();
 
-    /// Add an field to the object
+    /// Add a field to the object
     #[inline]
     pub fn field(mut self, field: Field) -> Self {
-        let name = field.name.clone();
+        let name = field.parts.name.clone();
         insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
@@ -173,89 +187,36 @@ impl Object {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
-        if let Some(name) = &self.duplicate {
-            return Err(SchemaError::Duplicate {
-                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
-            });
-        }
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         if let Some(interface) = &self.duplicate_interface {
             return Err(SchemaError::DuplicateInterface {
                 at: self.name.to_string(),
                 interface: interface.to_string(),
             });
         }
-        let mut fields = IndexMap::default();
-
-        for field in self.fields.values() {
-            if let Some(argument) = &field.duplicate {
-                return Err(SchemaError::Duplicate {
-                    at: SchemaCoordinate::Type(&self.name)
-                        .member(&field.name)
-                        .argument(argument)
-                        .to_string(),
-                });
-            }
-            let mut args = IndexMap::default();
-
-            for argument in field.arguments.values() {
-                args.insert(argument.name.clone(), argument.to_meta_input_value());
-            }
-
-            fields.insert(
-                field.name.clone(),
-                MetaField {
-                    name: field.name.clone(),
-                    description: field.description.clone(),
-                    args,
-                    ty: Text::Owned(field.ty.to_string()),
-                    type_index: Default::default(),
-                    deprecation: field.deprecation.clone(),
-                    cache_control: field.cache_control,
-                    external: field.external,
-                    requires: field.requires.clone(),
-                    provides: field.provides.clone(),
-                    visible: field.visible,
-                    shareable: field.shareable,
-                    inaccessible: field.inaccessible,
-                    tags: field.tags.clone(),
-                    override_from: field.override_from.clone(),
-                    compute_complexity: None,
-                    dynamic_complexity: compute_complexity(
-                        field.complexity.as_ref(),
-                        &field.arguments,
-                    ),
-                    directive_invocations: to_meta_directive_invocation(field.directives.clone()),
-                    requires_scopes: field.requires_scopes.clone(),
-                    sure: false,
-                },
-            );
-        }
+        let fields = self.fields.values_mut().map(|field| Registered {
+            parts: &mut field.parts,
+            complexity: field.complexity.as_ref(),
+            cache_control: field.cache_control,
+        });
+        let fields = register_fields(&self.name, self.duplicate.as_ref(), fields)?;
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Object {
-                name: self.name.clone(),
-                description: self.description.clone(),
-                fields,
-                cache_control: self.cache_control,
-                extends: self.extends,
-                shareable: self.shareable,
-                resolvable: self.resolvable,
-                keys: if !self.keys.is_empty() {
-                    Some(self.keys.clone())
-                } else {
-                    None
-                },
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                interface_object: self.interface_object,
-                tags: self.tags.clone(),
-                is_subscription: false,
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
-                requires_scopes: self.requires_scopes.clone(),
-            },
+            ObjectBuilder::new(self.name.clone(), fields)
+                .description(self.description.take())
+                .cache_control(self.cache_control)
+                .extends(self.extends)
+                .shareable(self.shareable)
+                .resolvable(self.resolvable)
+                .keys(take(&mut self.keys))
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .interface_object(self.interface_object)
+                .tags(take(&mut self.tags))
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .requires_scopes(take(&mut self.requires_scopes))
+                .build(),
         );
 
         for interface in &self.implements {

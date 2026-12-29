@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+use crate::Name;
 #[cfg(feature = "json")]
 use crate::escape;
 
 /// Bytes a [`Key`] keeps in itself.
 const SHORT: usize = 30;
+
+/// How much there is around the name.
+const AROUND: usize = r#","":"#.len();
 
 /// The JSON before the value of a field: a comma, the key and a colon. The first
 /// field of an object has the brace that opens the object in place of the comma.
@@ -14,9 +18,19 @@ const SHORT: usize = 30;
 /// copy has a length the compiler knows.
 pub struct Key(Text);
 
+// Without JSON there is nothing that reads them.
+#[cfg_attr(not(feature = "json"), allow(dead_code))]
 enum Text {
-    Short { len: u8, text: [u8; SHORT] },
-    Long(Box<[u8]>),
+    Short {
+        len: u8,
+        text: [u8; SHORT],
+    },
+    /// The name in the document, which is not copied: there is a key for each place
+    /// that a fragment is used in.
+    Long {
+        name: Name,
+        first: bool,
+    },
 }
 
 impl Key {
@@ -26,9 +40,8 @@ impl Key {
     /// The JSON for a name, which has nothing in it that JSON escapes. `first`
     /// tells whether the field is the first one of its object.
     #[must_use]
-    pub fn new(name: &str, first: bool) -> Self {
+    pub fn new(name: &Name, first: bool) -> Self {
         let before = if first { b'{' } else { b',' };
-        const AROUND: usize = r#","":"#.len();
         let mut text = [0; SHORT];
         if let Some((start, rest)) = text.split_first_chunk_mut::<2>()
             && let Some((middle, rest)) = rest.split_at_mut_checked(name.len())
@@ -40,28 +53,27 @@ impl Key {
             *end = *b"\":";
             return Self(Text::Short { len, text });
         }
-        let mut json = Vec::with_capacity(name.len() + AROUND);
-        json.extend_from_slice(&[before, b'"']);
-        json.extend_from_slice(name.as_bytes());
-        json.extend_from_slice(b"\":");
-        Self(Text::Long(json.into()))
+        let name = name.clone();
+        Self(Text::Long { name, first })
     }
 
-    /// The bytes it has beside itself.
+    /// How long the JSON is.
     #[must_use]
-    pub fn heap_size(&self) -> usize {
+    pub fn json_len(&self) -> usize {
         match &self.0 {
-            Text::Short { .. } => 0,
-            Text::Long(json) => json.len(),
+            Text::Short { len, .. } => usize::from(*len),
+            Text::Long { name, .. } => name.len() + AROUND,
         }
     }
 
-    /// The JSON, with the comma or the brace first.
+    /// The JSON as the first bytes of a block, if it is short enough.
+    #[cfg(feature = "json")]
+    #[inline(always)]
     #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
+    pub fn block(&self) -> Option<(&[u8; Self::ROOM], usize)> {
         match &self.0 {
-            Text::Short { len, text } => text.get(..usize::from(*len)).unwrap_or(text),
-            Text::Long(json) => json,
+            Text::Short { len, text } => Some((text, usize::from(*len))),
+            Text::Long { .. } => None,
         }
     }
 
@@ -71,21 +83,42 @@ impl Key {
     pub fn write(&self, out: &mut Vec<u8>) {
         match &self.0 {
             Text::Short { len, text } => escape::append_start(out, text, usize::from(*len)),
-            Text::Long(json) => out.extend_from_slice(json),
+            Text::Long { name, first } => write_long(out, name, *first),
         }
     }
 }
 
+#[cfg(feature = "json")]
+#[inline(never)]
+fn write_long(out: &mut Vec<u8>, name: &Name, first: bool) {
+    out.reserve(name.len() + AROUND);
+    out.extend_from_slice(if first { b"{\"" } else { b",\"" });
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(b"\":");
+}
+
 #[cfg(all(test, feature = "json"))]
 mod tests {
-    use super::Key;
+    use super::{Key, Text};
+    use crate::Name;
+
+    #[test]
+    fn a_long_name_is_not_copied() {
+        let name = Name::new("n".repeat(27));
+        let Text::Long { name: kept, .. } = Key::new(&name, true).0 else {
+            panic!("a long one");
+        };
+        assert_eq!(kept.as_ptr(), name.as_ptr());
+    }
 
     #[test]
     fn keys_of_any_length() {
         for len in 1..70 {
-            let name = "n".repeat(len);
+            let name = Name::new("n".repeat(len));
             let mut out = Vec::new();
-            Key::new(&name, true).write(&mut out);
+            let key = Key::new(&name, true);
+            key.write(&mut out);
+            assert_eq!(out.len(), key.json_len());
             out.push(b'1');
             Key::new(&name, false).write(&mut out);
             assert_eq!(

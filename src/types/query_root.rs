@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#[cfg(feature = "dynamic-schema")]
+use crate::resolver_utils::finish;
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::later::stay_values;
 use crate::{
-    Any, Context, ContextBase, ErrorCode, ServerError, ServerResult, SimpleObject, Value,
+    Any, Context, ErrorCode, SchemaEnv, ServerError, ServerResult, SimpleObject, Value,
+    budget::side_by_side::{Child, Order, Siblings, SideBySide, resolve_values},
+    context::QueryEnv,
     introspection::KnownSchema,
     model::{__Schema, __Type},
+    parser::__private::plan::QueryField,
     registry::SDLExportOptions,
-    resolver_utils::{ObjectRef, find_entity_params, resolve_entity, resolve_output},
+    resolver_utils::{ObjectRef, Told, find_entity_params, resolve_entity, resolve_output},
     schema::IntrospectionMode,
 };
 
@@ -17,24 +24,31 @@ struct Service {
     sdl: String,
 }
 
-pub(crate) fn introspection_only<T>(ctx: &ContextBase<'_, T>) -> bool {
-    ctx.schema_env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
-        || ctx.query_env.introspection_mode == IntrospectionMode::IntrospectionOnly
+/// Whether a request may only ask for the schema, so that nothing of the application
+/// runs for it.
+pub(crate) fn introspection_only(schema: &SchemaEnv, request: &QueryEnv) -> bool {
+    schema.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
+        || request.introspection_mode() == IntrospectionMode::IntrospectionOnly
 }
 
 /// The error of a field that asks for the schema, if that is not allowed.
-pub(crate) fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
+fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
     if ctx.schema_env.registry.introspection_mode == IntrospectionMode::Disabled
-        || ctx.query_env.introspection_mode == IntrospectionMode::Disabled
+        || ctx.query_env.introspection_mode() == IntrospectionMode::Disabled
     {
-        let error = ServerError::coded(
-            ErrorCode::IntrospectionDisabled,
-            "Introspection is disabled.",
-            Some(ctx.item.pos),
-        );
-        return Err(ctx.set_error_path(error));
+        return Err(introspection_disabled(ctx));
     }
     Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn introspection_disabled(ctx: &Context<'_>) -> ServerError {
+    ctx.set_error_path(ServerError::coded(
+        ErrorCode::IntrospectionDisabled,
+        "Introspection is disabled.",
+        Some(ctx.item.pos),
+    ))
 }
 
 /// Finds the entity of a representation, or gives null and an error for it. The
@@ -62,7 +76,7 @@ async fn find_entity(
 }
 
 /// Resolves `__schema`.
-pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
+async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     check_introspection(ctx)?;
     let known = ctx.query_env.known_schema();
     // It is that of the operation itself. A field may return the root again, and then
@@ -70,7 +84,10 @@ pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     // every time.
     let is_first = ctx.path_node.is_some_and(|node| node.parent.is_none());
     let known = known.filter(|_| is_first && !ctx.query_env.extensions.has_resolve_hooks());
-    let errors = ctx.query_env.spent().errors();
+    // Some of it may not be in the value.
+    #[cfg(feature = "incremental-delivery")]
+    let known = known.filter(|_| ctx.query_env.later().is_none());
+    let errors = ctx.query_env.counters().errors();
     if let Some(value) = known.and_then(KnownSchema::value) {
         return Ok(value);
     }
@@ -81,75 +98,92 @@ pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     let value = resolve_output(&schema, &ctx_obj, ctx.item, None).await?;
     // An error is not in the value. With `ValidationMode::Fast` there may be some.
     if let Some(known) = known
-        && ctx.query_env.spent().errors() == errors
+        && ctx.query_env.counters().errors() == errors
     {
         known.keep(&value);
     }
     Ok(value)
 }
 
-/// Resolves one of the fields that every query object has. `None` for any other.
-pub(crate) async fn resolve_meta_field(
-    root: ObjectRef<'_>,
-    ctx: &Context<'_>,
-) -> ServerResult<Option<Value>> {
-    if ctx.item.node.name.node == "__schema" {
-        return resolve_schema(ctx).await.map(Some);
-    } else if ctx.item.node.name.node == "__type" {
-        if let Err(error) = check_introspection(ctx) {
-            ctx.add_error_for_null(error)?;
-            return Ok(Some(Value::Null));
-        }
-        let (_, type_name) = ctx.param_value::<String>("name", None)?;
-        let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-        ctx_obj.is_for_introspection = true;
-        let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
-        return resolve_output(
-            &ctx.schema_env
-                .registry
-                .types
-                .get(type_name.as_str())
-                .filter(|_| visible_types.contains(type_name.as_str()))
-                .map(|ty| __Type::new_simple(&ctx.schema_env.registry, &visible_types, ty)),
-            &ctx_obj,
-            ctx.item,
-            None,
-        )
-        .await
-        .map(Some);
-    } else if !matches!(ctx.item.node.name.node.as_str(), "_entities" | "_service") {
-        return Ok(None);
+/// Resolves `__type`.
+async fn resolve_type(ctx: &Context<'_>) -> ServerResult<Value> {
+    if let Err(error) = check_introspection(ctx) {
+        ctx.add_error_for_null(error)?;
+        return Ok(Value::Null);
     }
+    ctx.query_env.begin_values();
+    let (_, type_name) = ctx.param_value::<String>("name", None)?;
+    let _held = ctx.query_env.hold_values();
+    let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+    ctx_obj.is_for_introspection = true;
+    let registry = &ctx.schema_env.registry;
+    let visible_types = registry.find_visible_types(ctx);
+    let ty = registry
+        .types
+        .get(type_name.as_str())
+        .filter(|_| visible_types.contains(type_name.as_str()))
+        .map(|ty| __Type::new_simple(registry, &visible_types, ty));
+    resolve_output(&ty, &ctx_obj, ctx.item, None).await
+}
 
-    if introspection_only(ctx) {
-        return Ok(None);
-    }
+/// Resolves `_service`.
+async fn resolve_service(ctx: &Context<'_>) -> ServerResult<Value> {
+    let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+    ctx_obj.is_for_introspection = true;
+    let options = SDLExportOptions::new().federation().compose_directive();
+    let service = Service {
+        sdl: ctx.schema_env.registry.export_sdl(options),
+    };
+    resolve_output(&service, &ctx_obj, ctx.item, None).await
+}
 
-    if ctx.schema_env.registry.enable_federation || ctx.schema_env.registry.has_entities() {
-        if ctx.item.node.name.node == "_entities" {
+/// Resolves one of the fields that every query object has, of which `root` is one.
+pub(crate) async fn resolve_query_field<'a>(
+    root: ObjectRef<'a>,
+    ctx: &'a Context<'a>,
+    field: QueryField,
+    told: Option<&'a Told<'a>>,
+) -> ServerResult<Value> {
+    match field {
+        QueryField::Schema => resolve_schema(ctx).await,
+        QueryField::Type => resolve_type(ctx).await,
+        QueryField::Service => resolve_service(ctx).await,
+        QueryField::Entities => {
+            // Only a dynamic schema has a resolver whose answer has items to tell of.
+            #[cfg(not(feature = "dynamic-schema"))]
+            let _ = told;
+            ctx.query_env.begin_values();
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
-            let find = representations.iter().enumerate();
-            let find = find.map(|(idx, item)| find_entity(root, ctx.with_index(idx), &item.0));
-            let res = futures_util::future::try_join_all(find).await?;
-            return Ok(Some(Value::List(res)));
-        } else if ctx.item.node.name.node == "_service" {
-            let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-            ctx_obj.is_for_introspection = true;
-            return resolve_output(
-                &Service {
-                    sdl: ctx
-                        .schema_env
-                        .registry
-                        .export_sdl(SDLExportOptions::new().federation().compose_directive()),
-                },
-                &ctx_obj,
-                ctx.item,
-                None,
-            )
-            .await
-            .map(Some);
+            // They are here until all entities are.
+            let _held = ctx.query_env.hold_values();
+            #[cfg(feature = "dynamic-schema")]
+            if let Some(guard) = root.guard_entities(ctx) {
+                guard.wait(ctx).await?;
+            }
+            #[cfg(feature = "dynamic-schema")]
+            let representations = match root.find_entities(ctx, representations) {
+                Ok(call) => return finish(call.wait(ctx).await?, ctx, told).await,
+                Err(representations) => representations,
+            };
+            let find = &mut |at: usize| {
+                let Some(item) = representations.get(at) else {
+                    return Ok(Child::Done(Value::Null));
+                };
+                let entity = find_entity(root, ctx.with_index(at), &item.0);
+                Ok(Child::Waits(Box::pin(entity)))
+            };
+            let requested = ctx.query_env.requested();
+            let len = representations.len();
+            let level = SideBySide::new(requested, Siblings::Items, Order::Together);
+            let entities = resolve_values(level, ctx.query_env, len, find).await?;
+            let values = entities.values.into_iter().map(Option::unwrap_or_default);
+            let value = Value::List(values.collect());
+            #[cfg(feature = "incremental-delivery")]
+            if !entities.kept.is_empty() {
+                let left = stay_values(ctx.query_env, value, entities.kept);
+                return Ok(Box::pin(left).await);
+            }
+            Ok(value)
         }
     }
-
-    Ok(None)
 }

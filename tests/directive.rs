@@ -264,7 +264,7 @@ pub async fn an_argument_of_a_directive_is_processed_and_checked() {
 
     #[Directive(location = "Field")]
     fn suffix(
-        #[graphql(process_with = "trim", validator(max_length = 2))] text: String,
+        #[graphql(default = " d", process_with = "trim", validator(max_length = 2))] text: String,
     ) -> impl CustomDirective {
         Suffix(text)
     }
@@ -286,6 +286,12 @@ pub async fn an_argument_of_a_directive_is_processed_and_checked() {
     assert_eq!(
         response.into_result().unwrap().data,
         value!({ "value": "abc" })
+    );
+    // A default is not processed.
+    let response = schema.execute("{ value @suffix }").await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "value": "a d" })
     );
     let errors = schema
         .execute(r#"{ value @suffix(text: " bcd") }"#)
@@ -464,5 +470,34 @@ pub async fn a_resolver_runs_in_the_scope_of_a_directive() {
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({ "inner": { "tenant": 1, "other": 2 } })
+    );
+}
+
+#[cfg(not(feature = "incremental-delivery"))]
+#[tokio::test]
+pub async fn there_are_no_incremental_directives() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn values(&self) -> Vec<i32> {
+            vec![1]
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    for (query, name) in [
+        ("{ values @stream }", "stream"),
+        ("{ ... @defer { values } }", "defer"),
+    ] {
+        let errors = schema.execute(query).await.into_result().unwrap_err();
+        assert_eq!(errors[0].message, format!("Unknown directive \"{name}\""));
+    }
+    let response = schema.execute("{ __schema { directives { name } } }").await;
+    let text = response.data.to_string();
+    assert!(text.contains("\"skip\""));
+    assert!(
+        !text.contains("defer") && !text.contains("stream"),
+        "{text}"
     );
 }

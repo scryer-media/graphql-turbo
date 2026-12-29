@@ -55,17 +55,27 @@ pub use extensions::Extensions;
 use hash::IndexMap;
 #[doc(hidden)]
 pub use indexmap;
-#[doc(hidden)]
-pub use key::Key;
 pub use number::{Number, ParseNumberError};
-#[cfg(feature = "json")]
-#[doc(hidden)]
-pub use rendered::Mark;
 #[cfg(feature = "json")]
 pub use rendered::{JsonPieces, JsonWriter, Rendered};
 use serde_core::{Deserialize, Deserializer, Serialize, Serializer};
 pub use serializer::{SerializerError, to_value};
 pub use variables::Variables;
+
+/// What the other crates of the library use of this one. It is no part of the API and may
+/// change with every release.
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(feature = "json")]
+    pub use crate::{
+        escape::{Spot, TextRow},
+        rendered::Mark,
+    };
+    pub use crate::{
+        hash::private::{map, map_for, seeded, set},
+        key::Key,
+    };
+}
 
 /// A GraphQL name.
 ///
@@ -176,6 +186,10 @@ impl<'de> Deserialize<'de> for Name {
 /// Attempting to serialize `Upload` will fail, and `Enum` and `Upload` cannot
 /// be deserialized.
 ///
+/// An enum equals the string of its name, and `Rendered` equals the value that its JSON
+/// stands for. JSON has no binaries, so a `Binary` only equals another one, and not the
+/// list of numbers that it is written as.
+///
 /// [Reference](https://spec.graphql.org/June2018/#Value).
 #[derive(Clone, Debug, Default, Eq)]
 pub enum ConstValue {
@@ -237,11 +251,8 @@ impl PartialEq for ConstValue {
             }
             #[cfg(feature = "json")]
             (ConstValue::Rendered(a), ConstValue::Rendered(b)) => a == b,
-            // Compared as JSON, which has no enums or binaries.
             #[cfg(feature = "json")]
-            (ConstValue::Rendered(a), b) | (b, ConstValue::Rendered(a)) => {
-                *a == Rendered::from_value(b)
-            }
+            (ConstValue::Rendered(a), b) | (b, ConstValue::Rendered(a)) => a.stands_for(b),
             _ => false,
         }
     }
@@ -374,6 +385,17 @@ impl From<IndexMap<Name, ConstValue>> for ConstValue {
 }
 
 impl ConstValue {
+    /// Whether it is `null`, also as JSON text. This takes no longer for a long value.
+    #[must_use]
+    pub fn is_null(&self) -> bool {
+        match self {
+            Self::Null => true,
+            #[cfg(feature = "json")]
+            Self::Rendered(rendered) => rendered.stands_for(&Self::Null),
+            _ => false,
+        }
+    }
+
     /// The float as a value, or `None` when it is infinite or not a number.
     #[inline]
     #[must_use]

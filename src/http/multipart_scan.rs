@@ -228,13 +228,18 @@ mod tests {
 
     /// Every kernel that this processor can run.
     fn kernels() -> Vec<(&'static str, Find)> {
-        let mut kernels: Vec<(&'static str, Find)> =
-            vec![("chosen", find), ("scalar", scalar_find)];
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        kernels.push(("neon", neon::find));
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        kernels.push(("sse2", sse2::find));
-        kernels
+        let kernels: &[(&'static str, Find)] = &[
+            ("chosen", find),
+            ("scalar", scalar_find),
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            ("neon", neon::find),
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            ("sse2", sse2::find),
+        ];
+        // The tests are for these more than for the others, so not without them.
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        assert!(kernels.len() > 2, "built without the code for vectors");
+        kernels.to_vec()
     }
 
     /// Bodies that make as many places as possible look like a match.
@@ -257,10 +262,22 @@ mod tests {
         ]
     }
 
-    /// Miri takes long for each, so it is given one of so many.
-    const EACH: usize = if cfg!(miri) { 31 } else { 1 };
+    /// Lengths and places to try: all of them, or for Miri, which takes long for each, those
+    /// at the edges that are given.
+    fn tried(all: std::ops::RangeInclusive<usize>, edges: &[usize]) -> Vec<usize> {
+        if cfg!(miri) {
+            edges
+                .iter()
+                .copied()
+                .filter(|at| all.contains(at))
+                .collect()
+        } else {
+            all.collect()
+        }
+    }
 
     #[test]
+    #[cfg_attr(miri, ignore = "it runs no unsafe code")]
     fn test_scalar() {
         assert_eq!(scalar_find(b"", b"ab"), None);
         assert_eq!(scalar_find(b"a", b"ab"), None);
@@ -273,12 +290,24 @@ mod tests {
     /// one and two steps, and none at all.
     #[test]
     fn test_kernels_agree() {
+        // From here on there is a whole step to look at, and 64 bytes later a second.
+        const ONE: usize = NEEDLE.len() - 1 + 64;
+        // With the needle in it and without.
+        const EDGES: &[usize] = &[0, 63, 64, ONE - 1, ONE, ONE + 1, ONE + 64, ONE + 65];
+
+        // What is read does not depend on the bytes, so Miri has two of the fillings: one
+        // that nothing is found in, and one where all has to be compared.
+        let each = if cfg!(miri) { 6 } else { 1 };
         // The slice starts at another alignment each time.
         let mut buffer = Vec::new();
-        for filling in fillings() {
-            for len in (0..=2 * 64 + NEEDLE.len() + 2).step_by(EACH).chain([300]) {
+        for filling in fillings().into_iter().step_by(each) {
+            for len in tried(0..=2 * 64 + NEEDLE.len() + 2, EDGES)
+                .into_iter()
+                .chain([300])
+            {
                 let body: Vec<u8> = filling.iter().copied().cycle().take(len).collect();
-                for at in (0..=len).step_by(EACH).map(Some).chain([None]) {
+                let places = tried(0..=len, &[0, 1, 63, 64, len.saturating_sub(1), len]);
+                for at in places.into_iter().map(Some).chain([None]) {
                     buffer.clear();
                     let shift = len % 7;
                     buffer.resize(shift, 0);
@@ -302,7 +331,7 @@ mod tests {
     #[test]
     fn test_needles_of_every_length() {
         for (name, find) in kernels() {
-            for len in (0..=130).step_by(EACH) {
+            for len in tried(0..=130, &[0, 1, 2, 64, 65, 130]) {
                 let needle: Vec<u8> = (0..len).map(|at| b'a' + (at % 23) as u8).collect();
                 assert_eq!(find(&needle, &needle), Some(0), "{name} {len}");
                 for before in [0, 1, 15, 16, 63, 64, 65, 127, 128, 200] {

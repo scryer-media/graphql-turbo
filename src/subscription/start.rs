@@ -4,7 +4,6 @@
 //! How a subscription begins, and the streams it then has.
 
 use std::{
-    borrow::Cow,
     future::Future,
     pin::Pin,
     task::{self, Poll},
@@ -18,43 +17,100 @@ use futures_util::{
 
 use super::SubscriptionType;
 use crate::{
-    Context, Error, OutputType, Response, ServerError,
+    Context, ContextSelectionSet, Error, OutputType, Positioned, Response, ServerError,
+    ServerResult, Value,
     base::{EventStream, ResolverError},
-    resolver_utils::{Assured, AssuredThen, Output, Returned, Sent},
+    parser::types::Field,
+    resolver_utils::{Assured, AssuredThen, Call, Output, Returned, Sent, Told, resolve_returned},
+    schema::no_object,
 };
 
-pub(super) type Messages<'a> = Pin<Box<dyn Stream<Item = Message<'a>> + Send + 'a>>;
+/// The events of a field.
+pub(crate) type Messages<'a, V> = Pin<Box<dyn Stream<Item = Message<V>> + Send + 'a>>;
 
-pub(super) struct Message<'a> {
+pub(crate) struct Message<V> {
     /// Whether it is an error of the stream, which ends with it.
-    pub(super) is_last: bool,
-    pub(super) value: Returned<'a>,
+    pub(crate) is_last: bool,
+    pub(crate) value: V,
+}
+
+/// What the events of a schema are. It is known where a subscription starts, so nothing
+/// asks for it at an event.
+pub(crate) trait EventKind: 'static {
+    type Event<'a>: Send + Sync;
+
+    /// Resolves an event with the selection set of its field.
+    fn resolve<'a>(
+        event: &'a Self::Event<'_>,
+        ctx: &'a ContextSelectionSet<'_>,
+        field: &'a Positioned<Field>,
+        told: &'a Told<'_>,
+    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a;
+}
+
+/// The events of a schema of Rust types, which know how to resolve themselves.
+pub(crate) enum Typed {}
+
+impl EventKind for Typed {
+    type Event<'a> = Returned<'a>;
+
+    #[inline]
+    fn resolve<'a>(
+        event: &'a Self::Event<'_>,
+        ctx: &'a ContextSelectionSet<'_>,
+        field: &'a Positioned<Field>,
+        told: &'a Told<'_>,
+    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+        resolve_returned(event, ctx, field, Some(told))
+    }
 }
 
 /// What became of subscribing to a field. The code the macros generate makes
 /// these.
 #[doc(hidden)]
 #[must_use]
-pub struct Subscribed<'a>(pub(super) Start<'a>);
+pub struct Subscribed<'a>(pub(super) Start<'a, Typed>);
 
-pub(super) enum Start<'a> {
+pub(crate) enum Start<'a, K: EventKind> {
     /// There is no such field.
     Unknown,
     /// Something was wrong with an argument.
     Failed(Box<ServerError>),
-    Later(Pin<Box<dyn Future<Output = Result<Messages<'a>, Error>> + Send + 'a>>),
+    Later(BoxFuture<'a, Result<Messages<'a, K::Event<'a>>, NotStarted>>),
+}
+
+/// Why there is no stream.
+#[doc(hidden)]
+pub enum NotStarted {
+    /// The guard or the resolver says so. It is about the field.
+    Refused(Error),
+    /// The same for an error that has its place: an argument could not be read, or the
+    /// guard of the type refuses.
+    Argument(Box<ServerError>),
+}
+
+impl NotStarted {
+    /// An argument could not be read.
+    pub fn fail<S>(err: ServerError) -> Result<S, Self> {
+        Self::stop(Box::new(err))
+    }
+
+    /// The same for an error that is boxed already.
+    pub const fn stop<S>(err: Box<ServerError>) -> Result<S, Self> {
+        Err(Self::Argument(err))
+    }
+}
+
+impl From<Error> for NotStarted {
+    fn from(err: Error) -> Self {
+        Self::Refused(err)
+    }
 }
 
 impl<'a> Subscribed<'a> {
     /// There is no such field.
     pub const fn none() -> Self {
         Self(Start::Unknown)
-    }
-
-    /// Whether there is no such field.
-    #[must_use]
-    pub const fn is_none(&self) -> bool {
-        matches!(self.0, Start::Unknown)
     }
 
     /// An argument could not be read.
@@ -68,7 +124,7 @@ impl<'a> Subscribed<'a> {
     }
 }
 
-fn messages<'a, S>(stream: S) -> Messages<'a>
+fn messages<'a, S>(stream: S) -> Messages<'a, Returned<'a>>
 where
     S: Stream + Send + 'a,
     S::Item: OutputType + 'a,
@@ -108,7 +164,24 @@ where
         both_are,
         |result: Result<S, E>, stream_is| match result {
             Ok(stream) => Ok(messages(Assured::new(stream, stream_is))),
-            Err(err) => Err(err.into()),
+            Err(err) => Err(NotStarted::Refused(err.into())),
+        },
+    )))))
+}
+
+/// The field has a guard. Its arguments are read once that agrees, so the future does it.
+#[doc(hidden)]
+pub fn subscribe_guarded<'a, S, F>(both_are: (Sent<F>, Sent<S>), future: F) -> Subscribed<'a>
+where
+    S: EventStream + 'a,
+    S::Item: OutputType + 'a,
+    F: Future<Output = Result<S, NotStarted>> + 'a,
+{
+    Subscribed(Start::Later(Box::into_pin(Box::new(AssuredThen::new(
+        future,
+        both_are,
+        |result: Result<S, NotStarted>, stream_is| {
+            result.map(|stream| messages(Assured::new(stream, stream_is)))
         },
     )))))
 }
@@ -148,25 +221,43 @@ impl Stream for Responses {
     }
 }
 
-/// A subscription object, without its type. A schema holds its root as this.
-pub(crate) trait RootSubscription: Send + Sync {
-    fn type_name(&self) -> Cow<'static, str>;
-
-    fn is_empty(&self) -> bool;
-
-    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a>;
+/// The root of the subscriptions, without its type. Its name is in the registry.
+pub(crate) trait RootSubscription<K: EventKind>: Send + Sync {
+    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Start<'a, K>;
 }
 
-impl<T: SubscriptionType> RootSubscription for T {
-    fn type_name(&self) -> Cow<'static, str> {
-        T::type_name()
+impl<T: SubscriptionType> RootSubscription<Typed> for T {
+    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Start<'a, Typed> {
+        let Some(slot) = T::FIELDS.slot(ctx.item.node.name.node.as_str()) else {
+            return Start::Unknown;
+        };
+        if !T::FIELDS.is_guarded(slot) {
+            return SubscriptionType::subscribe(self, slot, ctx).0;
+        }
+        let subscribe = move || SubscriptionType::subscribe(self, slot, ctx);
+        after_guard(
+            SubscriptionType::guard(self, slot, ctx),
+            Box::new(subscribe),
+            ctx,
+        )
     }
+}
 
-    fn is_empty(&self) -> bool {
-        T::is_empty()
-    }
-
-    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a> {
-        SubscriptionType::subscribe(self, ctx)
-    }
+/// Subscribes once the guard of the type agrees. Before that no argument is read, and the
+/// guard of the field is not asked.
+fn after_guard<'a>(
+    guard: Call<'a>,
+    subscribe: Box<dyn FnOnce() -> Subscribed<'a> + Send + 'a>,
+    ctx: &'a Context<'a>,
+) -> Start<'a, Typed> {
+    Start::Later(Box::pin(async move {
+        if let Err(err) = guard.wait(ctx).await {
+            return NotStarted::fail(err);
+        }
+        match subscribe().0 {
+            Start::Later(future) => future.await,
+            Start::Failed(err) => NotStarted::stop(err),
+            Start::Unknown => NotStarted::fail(no_object()),
+        }
+    }))
 }
