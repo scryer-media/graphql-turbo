@@ -389,7 +389,7 @@ impl<'a> Streamed<'a> {
             return None;
         }
         // As for an object, see `WriteScope::plan_with_room`.
-        if !(env.has_room_for_parts(1) && env.requested().has_room_for(0, &env.limits)) {
+        if !(env.room_for_parts() > 0 && env.requested().has_room_for(0, &env.limits)) {
             return None;
         }
         *items = all.first(initial);

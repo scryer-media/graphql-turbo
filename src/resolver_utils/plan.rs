@@ -39,7 +39,7 @@ use crate::{
         types::Directive,
     },
     resolver_utils::{
-        deferred::{Asked, From, Known, applied, split},
+        deferred::{Asked, From, Known, applied, split, too_deep},
         outbox::memory_at_least,
     },
 };
@@ -285,7 +285,13 @@ impl<'a> WriteScope<'a> {
                 let plan = of_all.plans.get_or_build(table, || {
                     is_there = false;
                     self.query_env.prepared.grew(Plans::PLACE);
-                    let plan = self.build(of_all, name, object);
+                    let plan = self.build(
+                        of_all,
+                        name,
+                        object,
+                        #[cfg(feature = "incremental-delivery")]
+                        Later::MOST_IN_EACH_OTHER,
+                    );
                     plan.map(|plan| Made::Shared(Arc::new(plan)))
                 })?;
                 if let Made::Shared(plan) = plan {
@@ -295,7 +301,14 @@ impl<'a> WriteScope<'a> {
                     return Ok(Made::Shared(plan.clone()));
                 }
             }
-            self.build(selection_set, name, object).map(Made::Here)
+            let plan = self.build(
+                selection_set,
+                name,
+                object,
+                #[cfg(feature = "incremental-delivery")]
+                Later::MOST_IN_EACH_OTHER,
+            );
+            plan.map(Made::Here)
         });
         plan.map(|plan| &**plan)
     }
@@ -334,7 +347,8 @@ impl<'a> WriteScope<'a> {
         applies.then_some(&fragment.selection_set.node)
     }
 
-    /// Kept out of line: it runs once per type and selection set.
+    /// Kept out of line: it runs once per type and selection set. With `room`, for groups that
+    /// are at most so deep in each other.
     #[cold]
     #[inline(never)]
     fn build(
@@ -342,6 +356,7 @@ impl<'a> WriteScope<'a> {
         selection_set: &SelectionSet,
         type_name: &str,
         object: ObjectRef<'_>,
+        #[cfg(feature = "incremental-delivery")] room: usize,
     ) -> ServerResult<Plan> {
         #[cfg(feature = "incremental-delivery")]
         let origins = match selection_set.plans.origins() {
@@ -380,7 +395,7 @@ impl<'a> WriteScope<'a> {
         #[cfg(feature = "incremental-delivery")]
         if !selected.known.is_empty() {
             let here = origins.map_or(&[][..], |(here, _)| here);
-            return self.build_groups(here, selected, type_name, object);
+            return self.build_groups((here, room), selected, type_name, object);
         }
         let count = selected.fields.len();
         self.count_planned(Selected::Fields, count.max(1))?;
@@ -430,8 +445,8 @@ impl<'a> WriteScope<'a> {
     /// The plan for `count` objects like this one, which has something left for later. Each
     /// that goes on keeps memory until all of it is sent, and cannot wait for room, as what
     /// it is in waits for its text. So once the request has as much as it may, the client
-    /// gets the fields at once, which it has to be ready for. The same is so if they would be
-    /// in too many others.
+    /// gets the fields at once, which it has to be ready for. The same is so for those that
+    /// would be in too many others.
     #[cfg(feature = "incremental-delivery")]
     #[cold]
     #[inline(never)]
@@ -445,14 +460,24 @@ impl<'a> WriteScope<'a> {
             return Ok(plan);
         };
         let bytes = count.saturating_mul(memory_at_least(later.groups.len(), later.labels.len()));
-        if self.query_env.has_room_for_parts(later.depth)
-            && self.requested().has_room_for(bytes, self.limits())
-        {
-            return Ok(plan);
-        }
-        later.at_once(|| {
-            self.query_env.prepared.grew(size_of::<Plan>());
-            self.build_at_once(selection_set, &plan.type_name, object)
+        let room = if self.requested().has_room_for(bytes, self.limits()) {
+            let room = self.query_env.room_for_parts();
+            if later.depth <= room {
+                return Ok(plan);
+            }
+            room
+        } else {
+            0
+        };
+        later.with_room(room, || {
+            self.query_env
+                .prepared
+                .grew(size_of::<Plan>() + Later::PLACES);
+            if room == 0 {
+                self.build_at_once(selection_set, &plan.type_name, object)
+            } else {
+                self.build(selection_set, &plan.type_name, object, room)
+            }
         })
     }
 
@@ -502,13 +527,15 @@ impl<'a> WriteScope<'a> {
     #[cfg(feature = "incremental-delivery")]
     fn build_groups(
         self,
-        here: &[Origin],
+        (here, room): (&[Origin], usize),
         selected: Fields<'_>,
         type_name: &str,
         object: ObjectRef<'_>,
     ) -> ServerResult<Plan> {
         let Fields {
-            fields, mut known, ..
+            mut fields,
+            mut known,
+            ..
         } = selected;
         // Those that a fragment asks for were counted when they were found.
         let at_once = fields.iter().filter(|field| field.asked.is_at_once());
@@ -516,7 +543,14 @@ impl<'a> WriteScope<'a> {
         let pieces = fields.iter().map(|field| field.asked.size());
         let prepared = &self.query_env.prepared;
         prepared.grew(pieces.sum::<usize>() + known.size());
-        let here: Vec<_> = here.iter().map(|it| known.number_of(it)).collect();
+        let mut here: Vec<_> = here.iter().map(|it| known.number_of(it)).collect();
+        here.sort_unstable();
+        let asked = fields.iter().map(|field| &field.asked);
+        if let Some(instead) = too_deep(asked, &here, &known, room) {
+            for field in &mut fields {
+                field.asked.replace(&instead);
+            }
+        }
         let (at_once, sets) = split(fields, here, &known, |field| &field.asked);
 
         let plan = |set: &[u32], fields: Vec<Picked<'_>>, later: Later| {

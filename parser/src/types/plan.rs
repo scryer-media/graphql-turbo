@@ -151,12 +151,23 @@ pub struct Later {
     pub groups: Vec<Group>,
     /// How many of the groups are in each other at most.
     pub depth: usize,
-    /// See [`Later::at_once`].
-    at_once: OnceLock<Box<Plan>>,
+    /// See [`Later::with_room`]: for no room, and for each that is less than all.
+    with_less: OnceLock<Box<[OnceLock<Box<Plan>>; Self::MOST_IN_EACH_OTHER]>>,
 }
 
 #[cfg(feature = "incremental-delivery")]
 impl Later {
+    /// How many parts of an answer are in each other at most: groups of fields and streams.
+    /// Each is polled by the one that it is in, so they are on the stack together, with the
+    /// fields between them. `limit_nested_selections` lets a query have many more of them. A
+    /// client has to be ready for fields that come sooner than it asked, so none is an error.
+    ///
+    /// Without optimizations each takes up to 18 KiB of the stack.
+    pub const MOST_IN_EACH_OTHER: usize = 16;
+
+    /// The memory for the places of [`with_room`](Self::with_room).
+    pub const PLACES: usize = size_of::<[OnceLock<Box<Plan>>; Self::MOST_IN_EACH_OTHER]>();
+
     /// With the plans of the groups.
     #[must_use]
     pub fn new(labels: Vec<Option<Arc<str>>>, groups: Vec<Group>) -> Self {
@@ -168,25 +179,33 @@ impl Later {
             depth: inside.max().unwrap_or(0),
             labels,
             groups,
-            at_once: OnceLock::new(),
+            with_less: OnceLock::new(),
         }
     }
 
-    /// The plan of the same object with nothing left for later, made with `build` the
-    /// first time.
+    /// The plan of the same object with groups that are at most `room` deep in each other,
+    /// made with `build` the first time. That is less than
+    /// [`MOST_IN_EACH_OTHER`](Self::MOST_IN_EACH_OTHER). Without any, nothing is left for
+    /// later.
     ///
     /// # Errors
     ///
     /// Fails if `build` does, and keeps nothing.
-    pub fn at_once<E>(&self, build: impl FnOnce() -> Result<Plan, E>) -> Result<&Plan, E> {
-        if let Some(plan) = self.at_once.get() {
+    pub fn with_room<E>(
+        &self,
+        room: usize,
+        build: impl FnOnce() -> Result<Plan, E>,
+    ) -> Result<&Plan, E> {
+        let plans = self.with_less.get_or_init(Box::default);
+        let place = &plans[room.min(Self::MOST_IN_EACH_OTHER - 1)];
+        if let Some(plan) = place.get() {
             return Ok(plan);
         }
         #[cfg_attr(not(feature = "grow-stack"), allow(unused_mut))]
         let mut plan = build()?;
         #[cfg(feature = "grow-stack")]
         plan.find_nests();
-        Ok(self.at_once.get_or_init(|| Box::new(plan)))
+        Ok(place.get_or_init(|| Box::new(plan)))
     }
 }
 

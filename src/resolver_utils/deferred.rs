@@ -201,6 +201,13 @@ impl Asked {
         }
     }
 
+    /// Puts other fragments in the place of these, by their numbers.
+    pub(super) fn replace(&mut self, instead: &[u32]) {
+        for (_, from) in &mut self.0 {
+            *from = from.map(|number| instead[number as usize]);
+        }
+    }
+
     /// About how much the plans keep of it.
     pub(super) fn size(&self) -> usize {
         2 * size_of_val(&*self.0)
@@ -234,6 +241,47 @@ impl Asked {
     }
 }
 
+/// The fragments whose groups would be deeper in each other than `room`, each with the one
+/// around it that has the last group with room. What it asks for is from that then, as if it
+/// did not have the directive. `None` if there is none.
+///
+/// This goes over the fields once more, and only for an object with more fragments than that.
+pub(super) fn too_deep<'f>(
+    fields: impl Iterator<Item = &'f Asked>,
+    here: &[u32],
+    known: &Known<'_>,
+    room: usize,
+) -> Option<Vec<u32>> {
+    if known.all.len() <= room {
+        return None;
+    }
+    let mut covers = Covers::new(known);
+    let mut has_group = vec![false; known.all.len()];
+    for asked in fields {
+        let set = covers.set_of(asked, known).filter(|set| *set != here);
+        if let Some([only]) = set.as_deref() {
+            has_group[*only as usize] = true;
+        }
+    }
+    // For each fragment, how deep the nearest group is that it has or is in, and whose it is.
+    let mut nearest = Vec::<(usize, u32)>::with_capacity(known.all.len());
+    let mut instead: Vec<u32> = (0..).take(known.all.len()).collect();
+    let mut is_any = false;
+    for (number, (_, around)) in (0..).zip(&known.all) {
+        let around = around.map_or((0, number), |around| nearest[around as usize]);
+        nearest.push(match (has_group[number as usize], around) {
+            (false, around) => around,
+            (true, (depth, last)) if depth >= room => {
+                instead[number as usize] = last;
+                is_any = true;
+                around
+            }
+            (true, (depth, _)) => (depth + 1, number),
+        });
+    }
+    is_any.then_some(instead)
+}
+
 /// The groups of an object.
 pub(super) struct Sets<T> {
     /// The fragments that the object is resolved for.
@@ -245,19 +293,14 @@ pub(super) struct Sets<T> {
 }
 
 /// Parts the fields that are there at once from those in groups. The object is resolved for
-/// the fragments in `here`, if not for more.
+/// the fragments in `here`, if not for more. They are in order.
 pub(super) fn split<T>(
     fields: Vec<T>,
-    mut here: Vec<u32>,
+    here: Vec<u32>,
     known: &Known<'_>,
     asked: impl Fn(&T) -> &Asked,
 ) -> (Vec<T>, Sets<T>) {
-    here.sort_unstable();
-    let mut covers = Covers {
-        round: 0,
-        covered: vec![0; known.all.len()],
-        passed: vec![0; known.all.len()],
-    };
+    let mut covers = Covers::new(known);
     let mut at_once = Vec::with_capacity(fields.len());
     let mut groups = Vec::<(Vec<u32>, Vec<T>)>::new();
     let mut places = HashMap::<Vec<u32>, usize>::default();
@@ -310,6 +353,14 @@ struct Covers {
 }
 
 impl Covers {
+    fn new(known: &Known<'_>) -> Self {
+        Self {
+            round: 0,
+            covered: vec![0; known.all.len()],
+            passed: vec![0; known.all.len()],
+        }
+    }
+
     /// The fragments that a field is for, `None` if it is asked for at once.
     fn set_of(&mut self, asked: &Asked, known: &Known<'_>) -> Option<Vec<u32>> {
         if asked.0.is_empty() {

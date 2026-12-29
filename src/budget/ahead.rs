@@ -108,9 +108,12 @@ mod tests {
         });
         let all: Vec<_> = all.collect::<Vec<_>>().await.concat();
         let took = all.iter().filter(|data| **data != Value::Null);
-        let took: Vec<_> = took
-            .map(|data| data.clone().into_json().unwrap().to_string())
-            .collect();
-        assert_eq!(took, [r#"{"a":true}"#, r#"{"b":true}"#, r#"{"c":false}"#]);
+        let took: Vec<_> = took.cloned().collect();
+        let expected = [
+            value!({ "a": true }),
+            value!({ "b": true }),
+            value!({ "c": false }),
+        ];
+        assert_eq!(took, expected);
     }
 }

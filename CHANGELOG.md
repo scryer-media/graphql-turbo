@@ -720,7 +720,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `execute_batch` and the responses over WebSockets. `Response::is_ok` is false if a
   part in the response has an error, and `Response::into_result` gives the errors of the
   response and then those of its parts, as `Response::all_errors` does. For an operation
-  with more than one response, `Extension::execute` lasts until the first one, the new
+  with more than one response, `Extension::execute` lasts until the first one, whose
+  `delivery` says there that more come, the new
   `Extension::delivered` is called with each of the others, and `Extension::limits_used` is
   called once, when the last part is done. `LimitReport` and `ApolloTracing` cover the first
   response, and `Logger` and `Tracing` tell the errors of all. Introspection and
@@ -745,7 +746,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   label may have 1,024 bytes, or as many as `SchemaBuilder::limit_label_bytes` says.
   Objects and lists with something left take memory until all of it is sent. While what
   waits in a request takes 96 MiB, the directives do nothing for the next ones: the client
-  gets their fields and items at once.
+  gets their fields and items at once, as if the directives were not there. Those that it was
+  told of before still come later, and once some of them are sent the directives work again.
+  Parts can be 16 deep in each other, fragments with `@defer` and lists with `@stream` taken
+  together. What is deeper is not left for later: it comes with the last part that it is in,
+  and the client is not told of it apart. Neither bound is an error, and the data is the same.
 - With the feature `incremental-delivery`, the services `GraphQL` of axum and actix-web, and
   `http::Exchange::execute` for other servers, answer a query or a mutation in the parts of a
   `multipart/mixed` body if the client prefers `multipart/mixed;incrementalSpec=v0.2` in its

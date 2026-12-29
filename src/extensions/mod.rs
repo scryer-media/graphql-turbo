@@ -678,9 +678,10 @@ pub trait Extension: Sync + Send + 'static {
 
     /// Called at execute query.
     ///
-    /// It lasts until there is a response. With the feature `incremental-delivery` that is the
-    /// first one, and what `@defer` and `@stream` leave for later is resolved after it. An
-    /// extension is told of the others with `delivered`.
+    /// It lasts until there is a response. With the feature `incremental-delivery` that can be
+    /// the first of several, without what `@defer` and `@stream` leave for later. Its
+    /// `delivery` says so, for an extension that keeps or counts whole answers. The extension
+    /// is told of the others with `delivered`.
     fn execute<'a>(
         &'a self,
         ctx: &'a ExtensionContext<'_>,

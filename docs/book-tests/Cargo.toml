@@ -15,6 +15,7 @@ graphql-turbo = { path = "../..", features = [
     "default",
     "dynamic-schema",
     "graphiql",
+    "incremental-delivery",
     "jiff",
     "log",
     "persisted-queries",

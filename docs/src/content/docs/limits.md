@@ -30,6 +30,7 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_waiting` | 2,048 | 2,048 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. So it does while the objects among them take 128 MiB. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). The operations of a WebSocket connection [share it](websockets.md#limits). |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | The bytes that the text of one [`Bytes`](custom_scalars.md#bytes) stands for. |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | The digits of one [`BigInt` or `BigDecimal`](custom_scalars.md#numbers-of-any-size). |
+| `limit_label_bytes` | 1,024 | none | `BAD_USER_INPUT` | The bytes of the `label` of one `@defer` or `@stream`, with the feature `incremental-delivery`. It is sent for each object or list with something left, and those count for `limit_response_bytes`. |
 
 The defaults are chosen to keep what the library holds for one request near 256 MiB. What your resolvers return or hold themselves comes on top. For larger exports or longer lists of input, raise the limit that the request reaches, and test how much memory it takes.
 
@@ -132,6 +133,15 @@ assert!(schema.execute(trusted).await.is_ok());
 ```
 
 The mode is for the limits in the table above. `limit_waiting` is what its setter says in both, as it refuses nothing, and so are the [limits of a request over HTTP](#requests-over-http) and of a connection. Set those apart from this if a body has to be larger.
+
+## Parts that come later
+
+These are for [`@defer` and `@stream`](query_and_mutation.md#parts-that-come-later), which need the feature `incremental-delivery`. The limits above are for all parts of an answer together. A part that goes beyond `limit_response_bytes` or `limit_execution_errors` is completed with the error and without data, and what the client has stays valid. For that, 256 bytes of `limit_response_bytes` are kept for each part that is not complete.
+
+Two more bounds have no setting. They refuse nothing, and the client gets the same data without an error, only earlier:
+
+- **Memory.** What is left for later is held until it is sent. While what waits in a request takes 96 MiB, which is three quarters of the 128 MiB of `limit_waiting`, nothing more is left for later. The next objects have the fields of their fragments with `@defer` at once, and the next lists all of their items. The client is not told of a part for them. The parts that it was told of before still come, and once enough of them are sent the directives work again.
+- **Parts in each other.** A part can have further parts in it, to a depth of 16, with fragments and lists taken together. What is deeper comes with the last part that it is in, and the client is not told of it apart. So 17 fragments with `@defer` in each other give 16 parts, and the last of them has the fields of two. It makes no difference whether they are in one object or in objects in each other.
 
 ## What a request uses
 

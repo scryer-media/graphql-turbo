@@ -330,15 +330,14 @@ mod in_parts {
     /// Each with a field of its own, so that it is a part of the one around it.
     #[test]
     fn fragments_in_each_other() {
-        // An object has all of its fragments in parts, or none.
-        for (times, parts) in [(PARTS, PARTS), (PARTS + 1, 0), (MOST.1 - 1, 0)] {
+        for times in [PARTS, PARTS + 1, MOST.1 - 1] {
             for last in ["now", "later"] {
                 let mut query = format!("a{times}: {last}");
                 for at in (0..times).rev() {
                     query = format!("a{at}: {last} ... @defer {{ {query} }}");
                 }
                 let sent = send(KIB, format!("{{ {query} }}"), false);
-                assert_eq!(sent, (parts + 1, parts), "{times}");
+                assert_eq!(sent, (PARTS + 1, PARTS), "{times}");
             }
         }
     }
@@ -361,7 +360,7 @@ mod in_parts {
             } else {
                 times
             };
-            let expected = times.min(PARTS / each) * each;
+            let expected = (times * each).min(PARTS);
             let mut outer = outer.replace("AROUND", if directives { "@around" } else { "" });
             if each == 1 && directives && !outer.contains("@stream") {
                 outer = outer.replace("@around", "@around @around");

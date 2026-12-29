@@ -110,6 +110,87 @@ impl Query {
 
 `join_all`, `for_each_concurrent` and `then` of `futures_util`, and a `for` loop, have no such limit. A stream of values that are not borrowed, such as `stream::iter(self.ids.clone())` or `stream::iter(0..self.ids.len())`, has none either.
 
+## Parts that come later
+
+With the feature `incremental-delivery`, a client can have what is slow after the rest. `@defer` on a fragment leaves its fields for later, and `@stream` on a list its items after the first `initialCount`:
+
+```graphql
+query {
+  book(id: 1) {
+    title
+    ... @defer(label: "reviews") {
+      reviews { text }
+    }
+    chapters @stream(initialCount: 2) { title }
+  }
+}
+```
+
+Your resolvers do not change, and no attribute is needed. This is for schemas of Rust types and for [those made at run time](dynamic_schema.md) alike. The directives follow a draft of the specification, which can still change.
+
+The integrations send the parts over HTTP to a client that [asks for them](http_requests.md). Apollo Client does so if you give it the handler for this draft:
+
+```js
+import { ApolloClient, HttpLink, InMemoryCache } from "@apollo/client";
+import { GraphQL17Alpha9Handler } from "@apollo/client/incremental";
+
+const client = new ApolloClient({
+  cache: new InMemoryCache(),
+  link: new HttpLink({ uri: "/graphql" }),
+  incrementalHandler: new GraphQL17Alpha9Handler(),
+});
+```
+
+For each entry with data, this handler goes through all parts that are not complete. With many of them the client is slow: about 39,000 fragments with `@defer` that are open at once took it 22 to 35 seconds of processor time. The items of a list with `@stream` do not cost this. So prefer `@stream` for a long list to `@defer` in each of its items, and keep the number of deferred fragments small.
+
+In a program, `Request::accept_parts` and `Schema::execute_stream` give a response for each part, and `Response::delivery` says what is in it:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate futures_util;
+# extern crate tokio;
+use futures_util::StreamExt;
+use graphql_turbo::{delivery::PartContent, *};
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn name(&self) -> &str {
+        "Ada"
+    }
+
+    async fn works(&self) -> Vec<&str> {
+        vec!["Notes", "Letters"]
+    }
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let query = "{ name ... @defer(label: \"works\") { works } }";
+let request = Request::new(query).accept_parts();
+let responses: Vec<_> = schema.execute_stream(request).collect().await;
+
+assert_eq!(responses[0].data, value!({ "name": "Ada" }));
+let first = responses[0].delivery().unwrap();
+assert_eq!(first.pending[0].label.as_deref(), Some("works"));
+
+let last = responses[1].delivery().unwrap();
+let works = value!({ "works": ["Notes", "Letters"] });
+assert_eq!(last.incremental[0].content, PartContent::data(works));
+assert!(!last.has_next);
+# }
+```
+
+Without `accept_parts`, and with `Schema::execute`, the one response has all of the data.
+
+- A part with an error in a field that cannot be null has no data. The rest of the response stays as it is. An error in a field that can be null comes with the part.
+- A `label` is sent back as it was written. Each has to be a string in the document, not a variable, and be there once. [`limit_label_bytes`](limits.md) bounds its length.
+- Neither directive can be at the root of a mutation, or run in a subscription. `if: false` turns one off.
+- `@defer` does nothing for a field that the client also asks for outside of the fragment: it comes with the first response.
+- The server can send at once what it was asked to leave for later. [Limits](limits.md#parts-that-come-later) says when it does.
+
 ## File uploads
 
 A mutation takes a file as an argument of the type `Upload`, or several as `Vec<Upload>`. This needs the feature `multipart`, which keeps the files in memory, or `tempfile`, which keeps the files of a request in a temporary file.

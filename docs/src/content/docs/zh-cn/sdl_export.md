@@ -18,11 +18,11 @@ impl Query {
 }
 
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-assert_eq!(
-    schema.sdl(),
-    "type Query {\n\tadd(u: Int!, v: Int!): Int!\n}\n\n"
-);
+let expected = "type Query {\n\tadd(u: Int!, v: Int!): Int!\n}\n\n";
+assert!(schema.sdl().starts_with(expected));
 ```
+
+启用特性 `incremental-delivery` 后，`@defer` 和 `@stream` 的定义写在类型之后。
 
 只有在 `schema { … }` 定义能说明某些内容时才会写出它：有描述，或者操作类型的名称不是 `Query`、`Mutation` 或 `Subscription`。
 

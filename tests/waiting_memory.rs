@@ -201,13 +201,19 @@ fn rows_that_wait_take_a_few_times_their_text() {
 #[test]
 fn a_row_that_waits_takes_little_memory() {
     const ROWS: usize = 10_000;
+    // A row that can have parts holds two words more.
+    let most = if cfg!(feature = "incremental-delivery") {
+        640
+    } else {
+        624
+    };
     for query in [
         "{ rows(len: 10000, turns: ONE) { b } }",
         "{ rows(len: 10000, turns: ONE) { __typename turns b } }",
     ] {
         let (_, peak) = run(16 * KB, query);
         println!("{query}: {} bytes for each row", peak / ROWS);
-        assert!(peak <= 624 * ROWS, "{query}: {} bytes", peak / ROWS);
+        assert!(peak <= most * ROWS, "{query}: {} bytes", peak / ROWS);
     }
 }
 
