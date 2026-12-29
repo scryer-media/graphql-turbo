@@ -352,6 +352,8 @@ fn all(number: u32) -> Limits {
         looked_at: number,
         walk_least: size,
         walk_per_entry: size,
+        #[cfg(feature = "incremental-delivery")]
+        label_bytes: size,
         aliases: Some(size),
         complexity: Some(size),
         depth: Some(size),

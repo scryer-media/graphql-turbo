@@ -778,6 +778,8 @@ mod tests {
         looked_at: u32::MAX,
         walk_least: usize::MAX,
         walk_per_entry: usize::MAX,
+        #[cfg(feature = "incremental-delivery")]
+        label_bytes: usize::MAX,
         aliases: None,
         complexity: None,
         depth: None,
