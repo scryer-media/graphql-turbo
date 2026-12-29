@@ -3,6 +3,8 @@
 
 use std::{collections::BTreeMap, fmt::Write};
 
+#[cfg(feature = "incremental-delivery")]
+use crate::parser::__private::plan::LaterDirective;
 use crate::{
     by_name::sort_by_name,
     registry::{
@@ -170,6 +172,11 @@ impl Registry {
         self.directives.values().for_each(|directive| {
             if BUILTIN_DIRECTIVES.contains(&directive.name.as_ref()) && !options.builtin_directives
             {
+                return;
+            }
+            // Those are of the schema that a gateway has.
+            #[cfg(feature = "incremental-delivery")]
+            if options.federation && LaterDirective::named(&directive.name).is_some() {
                 return;
             }
 

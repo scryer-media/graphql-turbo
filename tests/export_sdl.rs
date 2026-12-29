@@ -4,7 +4,10 @@
 // Only the resolvers read the fields.
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
 
+mod own_sdl;
+
 use graphql_turbo::*;
+use own_sdl::own_sdl;
 
 #[tokio::test]
 async fn test_spaces() {
@@ -46,7 +49,7 @@ async fn test_spaces() {
     );
 
     let expected = include_str!("schemas/test_space_schema.graphql");
-    assert_eq!(sdl, expected);
+    assert_eq!(own_sdl(sdl), expected);
 }
 
 #[test]
@@ -86,14 +89,14 @@ fn the_schema_definition() {
 
     // It says nothing if the roots have their usual names.
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-    assert_eq!(schema.sdl(), "type Query {\n\ta: Int!\n}\n\n");
+    assert_eq!(own_sdl(schema.sdl()), "type Query {\n\ta: Int!\n}\n\n");
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .description("Films")
         .finish()
         .unwrap();
     assert_eq!(
-        schema.sdl(),
+        own_sdl(schema.sdl()),
         "type Query {\n\ta: Int!\n}\n\n\"\"\"\nFilms\n\"\"\"\nschema {\n\tquery: Query\n}\n"
     );
 
