@@ -204,7 +204,7 @@ impl SchemaInner {
         let condition = std::mem::take(&mut request.condition);
         let complete = move |mut response| {
             complete(&mut response, format, self.error_mapper.as_ref());
-            response.condition = condition;
+            response.set_condition(condition);
             response
         };
         // Two boxes and not one, or the future of a request with hooks would have
