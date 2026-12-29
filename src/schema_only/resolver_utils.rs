@@ -18,7 +18,7 @@ mod r#enum;
 mod field_return;
 #[path = "../resolver_utils/input.rs"]
 mod input;
-#[path = "../resolver_utils/layout.rs"]
+#[path = "../resolver_utils/layout/mod.rs"]
 #[allow(unsafe_code)]
 pub(crate) mod layout;
 #[path = "../resolver_utils/scalar.rs"]
