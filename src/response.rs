@@ -188,7 +188,7 @@ impl Serialize for Response {
         let extensions = !self.extensions.is_empty();
         let fields = usize::from(errors) + usize::from(data) + usize::from(extensions);
         #[cfg(feature = "incremental-delivery")]
-        let fields = fields + self.delivery().map_or(0, |it| it.members());
+        let fields = fields + self.delivery().map_or(0, Delivery::members);
         let mut response = serializer.serialize_struct("Response", fields)?;
         if errors {
             response.serialize_field("errors", &self.errors)?;
@@ -642,7 +642,7 @@ impl Response {
     pub fn json_size_hint(&self) -> usize {
         let size = self.data.json_size_hint();
         #[cfg(feature = "incremental-delivery")]
-        let size = size + self.delivery().map_or(0, |it| it.json_size_hint());
+        let size = size + self.delivery().map_or(0, Delivery::json_size_hint);
         size
     }
 

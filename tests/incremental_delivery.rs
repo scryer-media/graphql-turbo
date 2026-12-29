@@ -1101,6 +1101,52 @@ fn items_of_a_stream_have_parts() {
     });
 }
 
+/// The client is told of a list in an item with the item, and gets the two in any order.
+#[test]
+fn items_of_a_stream_have_streams() {
+    let query = "{ nodes(count: 2) @stream { id children @stream(initialCount: 1) { id slow } } }";
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#,
+        );
+        run.waits();
+        // The items before it are not there.
+        run.gates.open("slow21");
+        run.waits();
+        run.gates.open("slow11");
+        run.sends(
+            r#"{"pending":[{"id":"1","path":["nodes",0,"children"]},{"id":"2","path":["nodes",1,"children"]}],"incremental":[{"id":"0","items":[{"id":1,"children":[{"id":11,"slow":"slow11"}]},{"id":2,"children":[{"id":21,"slow":"slow21"}]}]}],"completed":[{"id":"0"}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow22");
+        run.sends(
+            r#"{"incremental":[{"id":"2","items":[{"id":22,"slow":"slow22"}]}],"completed":[{"id":"2"}],"hasNext":true}"#,
+        );
+        run.gates.open("slow12");
+        run.sends(
+            r#"{"incremental":[{"id":"1","items":[{"id":12,"slow":"slow12"}]}],"completed":[{"id":"1"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+    // Items of a list in an item are sent with it if they are there, after it.
+    let query = "{ nodes(count: 2) @stream { slow children @stream { id } } }";
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#,
+        );
+        run.gates.open("slow1");
+        run.sends(
+            r#"{"pending":[{"id":"1","path":["nodes",0,"children"]}],"incremental":[{"id":"0","items":[{"slow":"slow1","children":[]}]},{"id":"1","items":[{"id":11},{"id":12}]}],"completed":[{"id":"1"}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow2");
+        run.sends(
+            r#"{"pending":[{"id":"2","path":["nodes",1,"children"]}],"incremental":[{"id":"0","items":[{"slow":"slow2","children":[]}]},{"id":"2","items":[{"id":21},{"id":22}]}],"completed":[{"id":"0"},{"id":"2"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+}
+
 /// A list in a part, streamed on its own.
 #[test]
 fn a_part_with_a_stream() {

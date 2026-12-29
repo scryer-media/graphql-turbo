@@ -168,8 +168,8 @@ impl<'a> Visitor<'a> for IncrementalDirectives<'a> {
             return;
         };
         // A value of another type is an error of the argument.
-        match directive.node.get_argument("label") {
-            Some(label) => match &label.node {
+        if let Some(label) = directive.node.get_argument("label") {
+            match &label.node {
                 Value::Variable(_) => ctx.report_error(
                     vec![label.pos],
                     format!("The label of \"@{name}\" must not be a variable."),
@@ -184,8 +184,7 @@ impl<'a> Visitor<'a> for IncrementalDirectives<'a> {
                     ctx.report_error(vec![label.pos], "The label is there more than once.")
                 }
                 _ => {}
-            },
-            None => {}
+            }
         }
         if kind == LaterDirective::Stream
             && matches!(ctx.location, __DirectiveLocation::FIELD)

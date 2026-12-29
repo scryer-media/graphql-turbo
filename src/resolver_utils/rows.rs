@@ -31,7 +31,7 @@ use crate::{
         WriteScope,
         container::{FieldFuture, ObjectRef, OfRust, Way, any_part_of, ask_guard, resolve_field},
         fields::{begin_field, end_object, note_size, write_held, write_quick},
-        list::{About, Items},
+        list::{Items, Told as ToldOf},
         output::{Call, Kind, View},
         pinned::{Pinned, pin},
         stage::{Rests, Staged, Stays, ToPoll, Waited},
@@ -224,12 +224,12 @@ struct Place<'a> {
 
 impl<'a> Place<'a> {
     /// Extensions are told of no field that is resolved for many rows.
-    fn about(&self) -> About<'a> {
-        About {
-            told: None,
-            #[cfg(feature = "incremental-delivery")]
-            streamed: self.is_streamed.then_some(&self.base.item.node),
+    fn told(&self) -> Option<&'static ToldOf<'static>> {
+        #[cfg(feature = "incremental-delivery")]
+        if self.is_streamed {
+            return Some(&ToldOf::STREAMED);
         }
+        None
     }
 
     fn scope(&self) -> WriteScope<'a> {
@@ -713,7 +713,7 @@ pub(super) fn resolve_list_rows<'a>(
             let (future, waited) = rows.to_poll();
             let mut column = with_stack!(Pin::new(future).poll(cx));
             if column.is_ready() {
-                waited.is_over();
+                waited.done();
             } else if let Some(waited) = waited.may_have_text(ctx.query_env) {
                 column = early_column(waited, ctx.query_env, &mut stays);
             }
@@ -999,13 +999,12 @@ fn resolve_allowed<'a>(
     })
 }
 
+/// Objects with the errors of their guards.
+type Refused = Vec<(u32, Box<ServerError>)>;
+
 /// The objects that the guard let through, and those it did not with their errors. One whose
 /// field may be `null` has it reported here. `None` if the response is refused.
-fn allowed_of(
-    mut asked: Column,
-    nullable: bool,
-    ctx: &Context<'_>,
-) -> Option<(Vec<u32>, Vec<(u32, Box<ServerError>)>)> {
+fn allowed_of(mut asked: Column, nullable: bool, ctx: &Context<'_>) -> Option<(Vec<u32>, Refused)> {
     let scope = WriteScope::new(ctx);
     let mut allowed = Vec::new();
     let mut refused = Vec::new();
@@ -1212,10 +1211,10 @@ impl<'a> Each<'a> for EachValue<'a> {
     fn start(&self, at: usize) -> BoxValue<'a> {
         let (items, field) = (self.items, self.place.base.item);
         let index = item_of(self.which, at);
-        let (ctx, about) = (self.place.context(at), self.place.about());
+        let (ctx, told) = (self.place.context(at), self.place.told());
         Staged::new(pin(async move {
             let value = items.at(index);
-            resolve_view(&value, &ctx, field, about)
+            resolve_view(&value, &ctx, field, told)
                 .await
                 .map_err(|err| ctx.complete_error_path(err))
         }))
@@ -1531,7 +1530,7 @@ async fn resolve_objects<'a>(
     };
     // Nothing waits for these any more, unless something is left of a column and has them.
     if kept.is_empty() {
-        drop(kept);
+        kept.end();
         objects_at.all = OnceLock::new();
         kept = Rests::new();
     }
@@ -1839,7 +1838,7 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
                 return self.stay(column, kept_columns, kept, of_rows).await;
             }
             #[cfg(not(feature = "incremental-delivery"))]
-            drop(kept_columns);
+            kept_columns.end();
             column
         };
         #[cfg(feature = "incremental-delivery")]

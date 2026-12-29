@@ -34,7 +34,7 @@ use crate::{
             finish_list, part_of, resolve_field,
         },
         layout::{HeldObject, Reader},
-        list::{About, FirstItems, begin_items},
+        list::{FirstItems, begin_items},
         output::{Call, Kind, Returned, Started, View, Waiting, resolver_error},
         pinned::{Lender, Row, TOGETHER_ALL, Together},
         plan::field_path,
@@ -510,7 +510,7 @@ fn poll_left<'a>(
     if let Some(Resolver::Whole(future)) = &mut left {
         let (future, waited) = future.to_poll();
         if let Poll::Ready(value) = Pin::new(future).poll(cx) {
-            waited.is_over();
+            waited.done();
             return write_value(value, out);
         }
         if let Some(waited) = waited.may_have_text(env) {
@@ -616,7 +616,7 @@ impl<'a> Came<'a> {
         let (to_poll, waited) = future.to_poll();
         match Pin::new(to_poll).poll(cx) {
             Poll::Ready(value) => {
-                waited.is_over();
+                waited.done();
                 Ok(Ok(value?.unwrap_or_default()))
             }
             Poll::Pending => match waited.may_have_text(scope.query_env) {
@@ -1061,7 +1061,7 @@ impl<'a> Fields<'a> {
         let (future, waited) = future.to_poll();
         let polled = Pin::new(future).poll(cx);
         if polled.is_ready() {
-            waited.is_over();
+            waited.done();
         } else if let Some(waited) = waited.may_have_text(scope.query_env) {
             return self.fill_early(at, waited, scope);
         }
@@ -1178,7 +1178,7 @@ impl<'a> Fields<'a> {
                 None => Ok(false),
             };
         };
-        waited.is_over();
+        waited.done();
         self.take_in(at, Came::Value(value?.unwrap_or_default()), cx, set)
     }
 
@@ -1904,7 +1904,7 @@ fn write_at_once<'a, F: Form>(
     let mut late = LateFields::default();
     match left.write(cx.waker(), set, &mut out, &mut late)? {
         #[cfg(feature = "incremental-delivery")]
-        Begun::All if set.scope.query_env.later.is_some() => {
+        Begun::All if may_have_text(set.scope.query_env) => {
             stay_at_once(set, contexts, (open, order), (&mut out, &mut late))
         }
         Begun::All => Poll::Ready(set.scope.finish(out)),
@@ -2227,7 +2227,7 @@ fn write_call(
 /// comes to this when there is an error in it.
 #[cold]
 fn settle(returned: Returned<'_>, ctx: &Context<'_>) -> Result<Value, Box<ServerError>> {
-    let mut future = Box::pin(finish(returned, ctx, About::NOTHING));
+    let mut future = Box::pin(finish(returned, ctx, None));
     let polled = future
         .as_mut()
         .poll(&mut std::task::Context::from_waker(Waker::noop()));
@@ -2709,7 +2709,7 @@ fn write_rest(
     let (future, waited) = future.to_poll();
     match Pin::new(future).poll(&mut cx) {
         Poll::Ready(value) => {
-            waited.is_over();
+            waited.done();
             out.put(value.map_err(Box::new)?.unwrap_or_default());
             Ok(())
         }

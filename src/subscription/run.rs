@@ -252,10 +252,7 @@ fn told_of<'a>(ctx: &Context<'a>, parent_type: &str) -> Told<'a> {
     let extensions = &ctx.query_env.extensions;
     let known = AtomicU64::new(0);
     let unwanted = extensions.unwanted(&known, parent_type, &ctx.item.node.name.node, false);
-    Told {
-        ty: field.map_or("", |field| field.ty()),
-        unwanted,
-    }
+    Told::as_one(field.map_or("", |field| field.ty()), unwanted)
 }
 
 /// A field of the root whose messages have a response each.

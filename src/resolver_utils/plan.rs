@@ -48,6 +48,11 @@ use crate::{
 #[cfg(not(feature = "incremental-delivery"))]
 type From = ();
 
+/// Where the fields of a selection set are from: that of the set, and of each of its pieces
+/// up to a place in it.
+#[cfg(feature = "incremental-delivery")]
+type OriginsOf<'a> = (&'a [Origin], &'a [(usize, Option<Origin>)]);
+
 /// An object with fewer fields gains nothing from writing them together.
 const FEW_FIELDS: usize = 4;
 
@@ -490,7 +495,7 @@ impl<'a> WriteScope<'a> {
         count: usize,
         each: usize,
     ) -> Option<HeldMemory<'a>> {
-        self.query_env.later.as_ref()?;
+        self.query_env.later()?;
         let each = each + plan.later.as_deref().map_or(0, memory_at_least);
         Some(self.requested().hold_all(count.saturating_mul(each)))
     }
@@ -500,7 +505,7 @@ impl<'a> WriteScope<'a> {
     fn select_pieces<'s>(
         self,
         selection_set: &'s SelectionSet,
-        origins: Option<(&[Origin], &[(usize, Option<Origin>)])>,
+        origins: Option<OriginsOf<'_>>,
         type_name: &str,
         selected: &mut Fields<'s>,
         spread: &mut UniqueNames<'a>,
