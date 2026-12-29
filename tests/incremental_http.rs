@@ -677,3 +677,80 @@ fn an_executor_without_a_response_is_a_failure_of_the_server() {
     let code = &whole(response)["errors"][0]["extensions"]["code"];
     assert_eq!(code, "INTERNAL_SERVER_ERROR");
 }
+
+/// The timers of a body in parts hold here as they do for a subscription.
+#[cfg(feature = "tokio")]
+mod timers {
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use graphql_turbo::{
+        http::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, MultipartResponseOptions},
+        runtime::{TokioSpawner, TokioTimer},
+    };
+
+    use super::*;
+
+    const HEADER: &str = "\r\nContent-Type: application/json; charset=utf-8\r\n\r\n";
+
+    async fn body(work: &Work, options: MultipartResponseOptions) -> BoxStream<'static, Bytes> {
+        let head = RequestHead {
+            method: "POST",
+            query: "",
+            authority: None,
+            headers: [("accept", ACCEPT), ("content-type", "application/json")],
+        };
+        let query = json!({ "query": "{ id ... @defer { slow } }" }).to_string();
+        let body = || stream::iter([Ok(query.into())]).boxed();
+        let options = RequestOptions::default().multipart_response(options);
+        let request = IncomingRequest::new(&head, options, body).ok().unwrap();
+        let exchange = request.exchange().await.ok().unwrap();
+        let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
+        let response = exchange.execute(schema(work), spawner, timer).await;
+        match response.into_body() {
+            ResponseBody::Stream(pieces) => pieces,
+            ResponseBody::Full(body) => panic!("{}", String::from_utf8_lossy(&body)),
+        }
+    }
+
+    /// The pieces up to the boundary after the next part.
+    async fn part(pieces: &mut BoxStream<'static, Bytes>) -> String {
+        let mut read = Vec::new();
+        while !read.ends_with(b"\r\n---") || read.len() < HEADER.len() {
+            let piece = tokio::time::timeout(DEFAULT_KEEPALIVE_INTERVAL * 2, pieces.next());
+            read.extend(piece.await.expect("nothing comes").expect("the body ended"));
+        }
+        String::from_utf8(read).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_part_comes_while_there_is_nothing_else() {
+        let work = Work::new();
+        let mut pieces = body(&work, MultipartResponseOptions::default()).await;
+        assert!(part(&mut pieces).await.contains(r#""hasNext":true"#));
+        let start = tokio::time::Instant::now();
+        for beats in 1..=3 {
+            assert_eq!(part(&mut pieces).await, format!("{HEADER}{{}}\r\n---"));
+            assert_eq!(start.elapsed(), DEFAULT_KEEPALIVE_INTERVAL * beats);
+        }
+        work.gate.add_permits(1);
+        let last = part(&mut pieces).await;
+        assert!(last.contains(r#""hasNext":false"#), "{last}");
+        assert_eq!(pieces.next().await.unwrap(), "--\r\n");
+        assert_eq!(pieces.next().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_takes_nothing_ends_the_operation() {
+        let work = Work::new();
+        let mut pieces = body(&work, MultipartResponseOptions::default()).await;
+        part(&mut pieces).await;
+        // This asks for the deferred field, and gets a keep-alive that is not taken further.
+        pieces.next().await.unwrap();
+        assert_eq!(work.calls("slow"), 1);
+        assert!(Arc::strong_count(&work.alive) > 1);
+        tokio::time::sleep(DEFAULT_WRITE_TIMEOUT * 2 + Duration::from_millis(1)).await;
+        assert_eq!(Arc::strong_count(&work.alive), 1);
+        assert_eq!(pieces.next().await, None);
+    }
+}

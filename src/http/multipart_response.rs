@@ -18,7 +18,11 @@ use futures_util::{
     task::{FutureObj, Spawn},
 };
 
-use super::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT};
+use super::{
+    DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, ResponseBody,
+    interval::Interval,
+    multipart_subscribe::{Frame, framed},
+};
 use crate::runtime::Timer;
 
 /// How many bytes the server is given at once. It asks for more when it has sent some, so
@@ -91,11 +95,40 @@ impl MultipartResponseOptions {
     }
 }
 
+/// What a body in parts needs beside its parts.
+pub(super) struct Runtime {
+    pub(super) options: MultipartResponseOptions,
+    pub(super) spawner: Box<dyn Spawn + Send>,
+    pub(super) timer: Arc<dyn Timer>,
+}
+
+impl Runtime {
+    /// The body with these parts.
+    pub(super) fn body(
+        self,
+        parts: impl Stream<Item = Bytes> + Send + 'static,
+        frame: &'static Frame,
+    ) -> ResponseBody {
+        let Self {
+            options,
+            spawner,
+            timer,
+        } = self;
+        let interval = options.keepalive_interval;
+        let heartbeat = interval.map(|interval| Interval::new(timer.clone(), interval));
+        let pieces = framed(parts, frame, heartbeat);
+        ResponseBody::Stream(match options.write_timeout {
+            Some(timeout) => with_write_timeout(pieces, timeout, spawner, timer),
+            None => pieces,
+        })
+    }
+}
+
 /// Ends the body if the server does not ask for its next piece in this time.
 ///
 /// A server asks when it has place for more, and does not poll the body before. So the body
 /// cannot notice this itself: a task looks after it, which ends with it.
-pub(super) fn with_write_timeout(
+fn with_write_timeout(
     pieces: BoxStream<'static, Bytes>,
     timeout: Duration,
     spawner: Box<dyn Spawn + Send>,

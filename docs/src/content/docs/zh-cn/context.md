@@ -95,7 +95,7 @@ let app: Router = Router::new()
 
 ## 响应头
 
-`insert_http_header` 和 `append_http_header` 为通过 HTTP 发来的请求设置响应头。它们随[分成多个部分的响应](http_requests.md#分成多个部分的响应)的第一个部分发送，后面的部分不能再添加：
+`insert_http_header` 和 `append_http_header` 为通过 HTTP 发来的请求设置响应头。它们随[分部分的响应](http_requests.md#分部分的响应)的第一个部分发送，后面的部分不能再添加：
 
 ```rust
 # extern crate graphql_turbo;

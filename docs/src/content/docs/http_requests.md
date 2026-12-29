@@ -67,21 +67,18 @@ A resolver sets headers with [`Context::insert_http_header`](context.md#headers)
 
 ## Responses in parts
 
-With the feature `incremental-delivery`, a query or a mutation can have `@defer` and `@stream`. A client that prefers `multipart/mixed;incrementalSpec=v0.2` in its `Accept` header to the types of JSON gets what is there first as the first part of a `multipart/mixed` response, and the rest in further parts. Apollo Client sends this with its `GraphQL17Alpha9Handler`. Every other client has all of the answer in one response, as have the requests of a batch.
+A client can ask for a `multipart/mixed` response in its `Accept` header, and gets it if it prefers that to the types of JSON:
 
-A part is resolved when the client has taken the one before it, and what still runs ends when the client goes away. The status is 200 and `Cache-Control` is `no-store`. A request that is refused, or that leaves nothing for later, has a usual response with its own status and headers.
+- A subscription has each event as a part. The type is `multipart/mixed;boundary=graphql;subscriptionSpec=1.0`.
+- With the feature `incremental-delivery`, a query or a mutation can have `@defer` and `@stream`. What is there first is the first part, and the rest comes in further parts. The type is `multipart/mixed;incrementalSpec=v0.2`, which Apollo Client sends with its `GraphQL17Alpha9Handler`.
 
-The headers are sent with the first part, so what a resolver sets for a later one is not sent. The directives do nothing in a handler that calls `Schema::execute`: use the `GraphQL` service of the integration.
+Every other client has all of the answer to a query in one response, as have the requests of a batch.
 
-## Requests for what has changed
+With `@defer` and `@stream`, a part is resolved when the client has taken the one before it. The status is 200 and `Cache-Control` is `no-store`. A request that is refused, or that leaves nothing for later, has a usual response with its own status and headers. The headers are sent with the first part, so what a resolver sets for a later one is not sent. The directives do nothing in a handler that calls `Schema::execute`: use the `GraphQL` service of the integration.
 
-`conditional_get(true)` gives the response to a `GET` request an `ETag`, and a client that sends the tag back gets `304 Not Modified` with no body if the response is still the same. [Cache control](cache_control.md#requests-for-what-has-changed) has the details.
+What still runs ends when the client goes away. `RequestOptions::multipart_response` takes the `MultipartResponseOptions` for clients that do not say so:
 
-## Responses in parts
-
-A client that prefers `multipart/mixed` in its `Accept` header to the types of JSON gets each event of a subscription as a part of the response. `RequestOptions::multipart_response` takes the `MultipartResponseOptions` for these:
-
-- When nothing was sent for 30 seconds, the client gets a part with `{}`, which it passes over. A server notices that a client is gone when it sends something, at the latest, so this ends a subscription that has no events and no client. `keepalive_interval` sets another interval. A proxy in front of the server has to keep a connection for longer than that.
+- When nothing was sent for 30 seconds, the client gets a part with `{}`, which it passes over. A server notices that a client is gone when it sends something, at the latest, so this ends an operation that has nothing to send and no client. `keepalive_interval` sets another interval. A proxy in front of the server has to keep a connection for longer than that.
 - When the client has taken nothing of what it is sent for 30 seconds, the operation ends, and so does the body, without its last boundary. A slow client that takes some now and then stays. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time. What the server and the system keep for the client counts as taken.
 
 `None` turns either off. With actix-web, also [set `h1_allow_half_closed(false)`](integrations_to_actix_web.md#clients-that-leave).

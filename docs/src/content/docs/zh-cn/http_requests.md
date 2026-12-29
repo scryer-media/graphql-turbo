@@ -65,23 +65,20 @@ let options = RequestOptions::default()
 
 Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`Cache-Control` 来自各字段的[缓存控制](cache_control.md)，对于带有错误的响应则是 `no-store`。
 
-## 分成多个部分的响应
-
-启用特性 `incremental-delivery` 后，查询和变更可以使用 `@defer` 和 `@stream`。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;incrementalSpec=v0.2` 而不是 JSON 类型，先得到的内容就作为 `multipart/mixed` 响应的第一个部分发送，其余内容在后面的部分中发送。Apollo Client 使用 `GraphQL17Alpha9Handler` 时会发送这个头。其他客户端都在一个响应中得到全部内容，批量请求中的各个请求也一样。
-
-客户端取走一个部分之后，才会解析下一个部分；客户端离开时，仍在运行的工作随之结束。状态是 200，`Cache-Control` 是 `no-store`。被拒绝的请求，以及没有留下任何后续内容的请求，得到带有自己的状态和头的普通响应。
-
-响应头随第一个部分发送，因此 resolver 为后面的部分设置的头不会发送。在调用 `Schema::execute` 的处理函数中，这两个指令不起作用：请使用集成的 `GraphQL` 服务。
-
-## 请求有变化的内容
-
-`conditional_get(true)` 使 `GET` 请求的响应带有 `ETag`。客户端发回这个标签时，如果响应仍然相同，就会得到没有正文的 `304 Not Modified`。详见[缓存控制](cache_control.md#条件请求)。
-
 ## 分部分的响应
 
-如果客户端在 `Accept` 头中优先选择 `multipart/mixed` 而不是 JSON 类型，订阅的每个事件就作为响应的一个部分发送。`RequestOptions::multipart_response` 接受用于这种响应的 `MultipartResponseOptions`：
+客户端可以在 `Accept` 头中请求 `multipart/mixed` 响应。如果它比 JSON 类型更优先选择这种响应，就会得到它：
 
-- 如果 30 秒没有发送任何内容，客户端会收到一个内容为 `{}` 的部分，并忽略它。服务端最迟在发送内容时发现客户端已经离开，因此没有事件也没有客户端的订阅会这样结束。`keepalive_interval` 设置其他间隔。服务端前面的代理保持连接的时间必须比这个间隔长。
+- 订阅的每个事件是一个部分。类型是 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0`。
+- 启用特性 `incremental-delivery` 后，查询和变更可以使用 `@defer` 和 `@stream`。先得到的内容是第一个部分，其余内容在后面的部分中发送。类型是 `multipart/mixed;incrementalSpec=v0.2`，Apollo Client 使用 `GraphQL17Alpha9Handler` 时会发送它。
+
+其他客户端都在一个响应中得到查询的全部内容，批量请求中的各个请求也一样。
+
+使用 `@defer` 和 `@stream` 时，客户端取走一个部分之后，才会解析下一个部分。状态是 200，`Cache-Control` 是 `no-store`。被拒绝的请求，以及没有留下任何后续内容的请求，得到带有自己的状态和头的普通响应。响应头随第一个部分发送，因此 resolver 为后面的部分设置的头不会发送。在调用 `Schema::execute` 的处理函数中，这两个指令不起作用：请使用集成的 `GraphQL` 服务。
+
+客户端离开时，仍在运行的工作随之结束。对于不声不响离开的客户端，`RequestOptions::multipart_response` 接受 `MultipartResponseOptions`：
+
+- 如果 30 秒没有发送任何内容，客户端会收到一个内容为 `{}` 的部分，并忽略它。服务端最迟在发送内容时发现客户端已经离开，因此没有内容可发送也没有客户端的操作会这样结束。`keepalive_interval` 设置其他间隔。服务端前面的代理保持连接的时间必须比这个间隔长。
 - 如果客户端 30 秒没有接收发送给它的任何内容，操作就会结束，正文也随之结束，没有最后的边界。不时接收一部分的慢客户端会保留。这样的客户端停止接收后，最多 60 秒就会被发现。`write_timeout` 设置其他时间。服务器和系统为客户端缓存的内容算作已接收。
 
 `None` 关闭其中任何一项。使用 actix-web 时，还应[设置 `h1_allow_half_closed(false)`](integrations_to_actix_web.md#离开的客户端)。

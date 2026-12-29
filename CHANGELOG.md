@@ -726,7 +726,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Accept` header to the types of JSON, as Apollo Client does with
   `GraphQL17Alpha9Handler`. A part is resolved once the one before it is taken. Such a
   response has `Cache-Control: no-store`, and only the headers that were set up to its first
-  part. All other clients, `deferSpec=20220824` among them, and batches have one response.
+  part. `MultipartResponseOptions` holds for these as well: the client passes over a part
+  with `{}`. All other clients, `deferSpec=20220824` among them, and batches have one
+  response.
   `graphql-turbo-axum` and `graphql-turbo-actix-web` have a feature `incremental-delivery`
   that turns on the one of `graphql-turbo`.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.

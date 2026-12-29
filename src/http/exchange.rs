@@ -20,8 +20,8 @@ use super::{
     RequestSource, ResponseFormat,
     accept::{Form, form},
     check_request,
-    multipart_response::with_write_timeout,
-    multipart_subscribe::{MIXED_CONTENT_TYPE, mixed_stream},
+    multipart_response::Runtime,
+    multipart_subscribe::{EVENTS, MIXED_CONTENT_TYPE, events},
     parse_query_string, receive_batch_body,
     request_options::text,
     response_format,
@@ -224,15 +224,16 @@ impl IncomingRequest {
     /// responses as the events of a subscription.
     pub async fn exchange(self) -> Result<Exchange, RequestRefusal> {
         let options = self.options.multipart_response;
-        Ok(Exchange(match self.form {
+        let kind = match self.form {
             Form::Whole => Kind::Json(self.batch().await?),
-            Form::Events => Kind::Mixed(Box::new(self.single().await?), options),
+            Form::Events => Kind::Mixed(Box::new(self.single().await?)),
             #[cfg(feature = "incremental-delivery")]
             Form::Parts => match self.batch().await? {
                 BatchRequest::Single(request) => Kind::Parts(Box::new(request)),
                 batch @ BatchRequest::Batch(_) => Kind::Json(batch),
             },
-        }))
+        };
+        Ok(Exchange { kind, options })
     }
 }
 
@@ -256,12 +257,15 @@ fn into_io(error: ParseRequestError) -> io::Error {
 }
 
 /// An HTTP request that was read, and that has a response once it is executed.
-pub struct Exchange(Kind);
+pub struct Exchange {
+    kind: Kind,
+    options: MultipartResponseOptions,
+}
 
 enum Kind {
     Json(BatchRequest),
     /// See [`Form::Events`].
-    Mixed(Box<Request>, MultipartResponseOptions),
+    Mixed(Box<Request>),
     /// See [`Form::Parts`].
     #[cfg(feature = "incremental-delivery")]
     Parts(Box<Request>),
@@ -270,9 +274,9 @@ enum Kind {
 impl Exchange {
     /// The data of each GraphQL request, for what comes from the HTTP request.
     pub fn data_mut(&mut self) -> impl Iterator<Item = &mut Data> {
-        let (batch, single) = match &mut self.0 {
+        let (batch, single) = match &mut self.kind {
             Kind::Json(batch) => (Some(batch), None),
-            Kind::Mixed(single, _) => (None, Some(&mut **single)),
+            Kind::Mixed(single) => (None, Some(&mut **single)),
             #[cfg(feature = "incremental-delivery")]
             Kind::Parts(single) => (None, Some(&mut **single)),
         };
@@ -302,17 +306,12 @@ impl Exchange {
         timer: impl Timer,
     ) -> impl Future<Output = HttpResponse<ResponseBody>> + Send + 'static {
         let runtime = Runtime {
+            options: self.options,
             spawner: Box::new(spawner),
             timer: Arc::new(timer),
         };
-        execute(self.0, executor.into_any(), runtime)
+        execute(self.kind, executor.into_any(), runtime)
     }
-}
-
-/// What a body in parts needs beside its responses.
-struct Runtime {
-    spawner: Box<dyn Spawn + Send>,
-    timer: Arc<dyn Timer>,
 }
 
 async fn execute(
@@ -323,7 +322,7 @@ async fn execute(
     match request {
         Kind::Json(BatchRequest::Single(request)) => whole(executor.execute(request).await.into()),
         Kind::Json(batch) => whole(executor.execute_batch(batch).await),
-        Kind::Mixed(request, options) if request.queries_only => {
+        Kind::Mixed(request) if request.queries_only => {
             let mut response = executor.execute(*request).await;
             if !response.http_status().is_success() {
                 return whole(response.into());
@@ -333,13 +332,12 @@ async fn execute(
             mixed(
                 stream::once(future::ready(response)).boxed(),
                 headers,
-                &options,
                 runtime,
             )
         }
         #[cfg(feature = "incremental-delivery")]
-        Kind::Parts(request) => super::incremental::answer(*request, executor).await,
-        Kind::Mixed(request, options) => {
+        Kind::Parts(request) => super::incremental::answer(*request, executor, runtime).await,
+        Kind::Mixed(request) => {
             // The protocol is that of subscriptions, whose events have a form of their own.
             #[cfg(feature = "incremental-delivery")]
             let mut request = request;
@@ -355,7 +353,7 @@ async fn execute(
                 (VARY, HeaderValue::from_static("accept")),
             ]);
             let responses = executor.execute_stream(*request, None);
-            mixed(responses, headers, &options, runtime)
+            mixed(responses, headers, runtime)
         }
     }
 }
@@ -367,15 +365,10 @@ pub(super) fn whole(response: BatchResponse) -> HttpResponse<ResponseBody> {
 fn mixed(
     responses: BoxStream<'static, Response>,
     mut headers: HeaderMap,
-    options: &MultipartResponseOptions,
-    Runtime { spawner, timer }: Runtime,
+    runtime: Runtime,
 ) -> HttpResponse<ResponseBody> {
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(MIXED_CONTENT_TYPE));
-    let mut parts = mixed_stream(responses, timer.clone(), options.keepalive_interval);
-    if let Some(timeout) = options.write_timeout {
-        parts = with_write_timeout(parts, timeout, spawner, timer);
-    }
-    let mut response = HttpResponse::new(ResponseBody::Stream(parts));
+    let mut response = HttpResponse::new(runtime.body(events(responses), &EVENTS));
     *response.headers_mut() = headers;
     response
 }

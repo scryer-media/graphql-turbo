@@ -16,9 +16,8 @@ use http::{
 };
 
 use super::{
-    HttpResponse, ResponseBody,
-    exchange::whole,
-    multipart_subscribe::{Frame, framed},
+    HttpResponse, ResponseBody, exchange::whole, multipart_response::Runtime,
+    multipart_subscribe::Frame,
 };
 use crate::{AnyExecutor, CacheControl, ErrorCode, Executor, Request, Response, ServerError};
 
@@ -44,6 +43,7 @@ fn has_next(response: &Response) -> Option<bool> {
 pub(super) async fn answer(
     mut request: Request,
     executor: AnyExecutor,
+    runtime: Runtime,
 ) -> HttpResponse<ResponseBody> {
     let format = request.response_format;
     let condition = std::mem::take(&mut request.condition);
@@ -81,7 +81,7 @@ pub(super) async fn answer(
         rest: Some(responses),
     };
     let bodies = stream::poll_fn(move |cx| parts.poll(cx));
-    let mut response = HttpResponse::new(ResponseBody::Stream(framed(bodies, &PARTS)));
+    let mut response = HttpResponse::new(runtime.body(bodies, &PARTS));
     *response.headers_mut() = headers;
     response
 }

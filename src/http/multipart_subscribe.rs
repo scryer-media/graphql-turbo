@@ -3,14 +3,14 @@
 
 use std::{
     sync::Arc,
-    task::{Context, Poll},
+    task::{Poll, ready},
     time::Duration,
 };
 
 use bytes::Bytes;
 use futures_util::{
     Stream, StreamExt,
-    future::ready,
+    future::ready as now,
     stream::{self, BoxStream},
 };
 
@@ -30,7 +30,7 @@ pub(super) struct Frame {
     pub(super) header: Bytes,
 }
 
-static EVENTS: Frame = Frame {
+pub(super) static EVENTS: Frame = Frame {
     first: Bytes::from_static(b"--graphql"),
     boundary: Bytes::from_static(b"\r\n--graphql"),
     header: Bytes::from_static(b"\r\nContent-Type: application/json\r\n\r\n"),
@@ -59,63 +59,58 @@ pub fn create_multipart_mixed_stream<'a, T>(
 where
     T: Timer,
 {
-    mixed_stream(input.boxed(), Arc::new(timer), Some(heartbeat_interval))
+    let heartbeat = Interval::new(Arc::new(timer), heartbeat_interval);
+    framed(events(input.boxed()), &EVENTS, Some(heartbeat))
 }
 
-/// What a stream has while it waits for a response.
-struct Mixed<'a> {
-    input: BoxStream<'a, Response>,
-    heartbeat: Option<Interval>,
-    /// Whether an error of the transport was sent, after which nothing comes.
-    is_over: bool,
-}
-
-impl Mixed<'_> {
-    /// The body of the next part. A response comes first if there is also a heartbeat.
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
-        if self.is_over {
+/// The bodies of the parts with these responses.
+pub(super) fn events(mut input: BoxStream<'_, Response>) -> impl Stream<Item = Bytes> + Send {
+    // Whether an error of the transport was sent, after which nothing comes.
+    let mut is_over = false;
+    stream::poll_fn(move |cx| {
+        if is_over {
             return Poll::Ready(None);
         }
-        if let Poll::Ready(response) = self.input.poll_next_unpin(cx) {
-            // It starts again when there is something to wait for.
-            if let Some(heartbeat) = &mut self.heartbeat {
-                heartbeat.stop();
-            }
-            return Poll::Ready(response.map(|response| {
-                self.is_over = response.is_transport_error();
-                Bytes::from(response.into_event_text())
-            }));
-        }
-        let Some(heartbeat) = &mut self.heartbeat else {
-            return Poll::Pending;
-        };
-        heartbeat.poll(cx).map(|()| Some(HEARTBEAT.clone()))
-    }
+        let response = ready!(input.poll_next_unpin(cx));
+        Poll::Ready(response.map(|response| {
+            is_over = response.is_transport_error();
+            Bytes::from(response.into_event_text())
+        }))
+    })
 }
 
-pub(super) fn mixed_stream<'a>(
-    input: BoxStream<'a, Response>,
-    timer: Arc<dyn Timer>,
-    heartbeat_interval: Option<Duration>,
-) -> BoxStream<'a, Bytes> {
-    let mut mixed = Mixed {
-        input,
-        heartbeat: heartbeat_interval.map(|interval| Interval::new(timer, interval)),
-        is_over: false,
-    };
-    framed(stream::poll_fn(move |cx| mixed.poll(cx)), &EVENTS)
+/// These bodies, and a heartbeat when there was none for its time. What is ready comes
+/// first.
+fn with_heartbeat(
+    bodies: impl Stream<Item = Bytes> + Send,
+    mut heartbeat: Option<Interval>,
+) -> impl Stream<Item = Bytes> + Send {
+    let mut bodies = Box::pin(bodies);
+    stream::poll_fn(move |cx| {
+        let body = bodies.poll_next_unpin(cx);
+        let Some(heartbeat) = &mut heartbeat else {
+            return body;
+        };
+        if body.is_ready() {
+            // It starts again when there is something to wait for.
+            heartbeat.stop();
+            return body;
+        }
+        heartbeat.poll(cx).map(|()| Some(HEARTBEAT.clone()))
+    })
 }
 
 /// The body with these parts. The next one is only asked for once all of the one before it
-/// was taken.
+/// was taken. The heartbeat is a part with `{}`, which clients pass over.
 pub(super) fn framed<'a>(
     bodies: impl Stream<Item = Bytes> + Send + 'a,
     frame: &'static Frame,
+    heartbeat: Option<Interval>,
 ) -> BoxStream<'a, Bytes> {
     let mut first = Some(frame.first.clone());
-    bodies
+    with_heartbeat(bodies, heartbeat)
         .map(Some)
-        .chain(stream::once(ready(None)))
+        .chain(stream::once(now(None)))
         .flat_map(move |body| {
             let rest = match body {
                 Some(body) => [
@@ -170,7 +165,10 @@ pub fn is_accept_multipart_mixed(accept: &str) -> bool {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use futures_util::{FutureExt, future::pending};
+    use futures_util::{
+        FutureExt,
+        future::{pending, ready},
+    };
 
     use super::*;
     use crate::Value;
