@@ -33,27 +33,19 @@ use crate::{
 };
 
 mod close;
+mod limits;
 mod options;
 mod serve;
 
+use limits::{ConnectionLimit, ConnectionLimits};
+
 pub use close::WsCloseCode;
+pub use limits::{DEFAULT_MAX_OPERATIONS, DEFAULT_MAX_OPERATIONS_SIZE};
 pub use options::{
     AcceptedWebSocket, DEFAULT_MAX_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT, WebSocketOptions,
     WebSocketRefusal,
 };
 pub use serve::{ServeWebSocket, WebSocketConnection, WsClosed, WsFrame, WsTransport};
-
-/// How many operations a connection has at once if nothing else is set, with
-/// [`LimitMode::Strict`].
-pub const DEFAULT_MAX_OPERATIONS: usize = 200;
-
-/// How many it has at least with [`LimitMode::SafeMax`]. An idle subscription takes about
-/// 1.3 KB beside what [`DEFAULT_MAX_OPERATIONS_SIZE`] counts.
-const SAFE_MAX_OPERATIONS: usize = 10_000;
-
-/// About how many bytes the requests of the operations of a connection hold together if
-/// nothing else is set: 64 MiB.
-pub const DEFAULT_MAX_OPERATIONS_SIZE: usize = 64 * 1024 * 1024;
 
 /// How long the id of an operation can be. Each message of it has the id again.
 const MAX_ID: usize = 1_024;
@@ -189,12 +181,6 @@ fn read(message: &[u8], max_values: usize) -> Received {
         Err(Refused::TooManyValues) => Received::TooManyValues,
         Err(Refused::Json(err)) => Received::Invalid(err),
     }
-}
-
-/// Which limit of its operations a connection has reached.
-enum OperationsLimit {
-    Count,
-    Bytes,
 }
 
 /// What a connection has beside the messages of the client. It is compiled once,
@@ -481,7 +467,7 @@ impl Connection {
                     self.operations.remove(&id);
                     // There was no room for its document.
                     if is_refused {
-                        return Some(self.too_many_operations(&id, OperationsLimit::Bytes));
+                        return Some(self.refuse_operation(&id, ConnectionLimit::OperationsSize));
                     }
                     ServerMessage::Error(self.protocol, &id, &response.errors).into()
                 }
@@ -554,21 +540,21 @@ impl Connection {
                         ServerError::coded(ErrorCode::ServerShuttingDown, SHUTTING_DOWN, None);
                     return Some(ServerMessage::Error(protocol, &id, &[err]).into());
                 }
-                if self.operations.len() >= self.most_operations() && !self.operations.contains(&id)
-                {
-                    return Some(self.too_many_operations(&id, OperationsLimit::Count));
+                let max = self.limit(ConnectionLimit::Operations);
+                if self.operations.len() >= max && !self.operations.contains(&id) {
+                    return Some(self.refuse_operation(&id, ConnectionLimit::Operations));
                 }
+                let max_size = self.limit(ConnectionLimit::OperationsSize);
                 let size = size_of_request(&payload);
                 let beside = self.operations.size_beside(&id);
-                if beside > 0 && beside.saturating_add(size.all()) > self.max_operations_size() {
+                if beside > 0 && beside.saturating_add(size.all()) > max_size {
                     // The older protocol replaces the one with this id, and nothing comes
                     // after the error.
                     self.operations.remove(&id);
-                    return Some(self.too_many_operations(&id, OperationsLimit::Bytes));
+                    return Some(self.refuse_operation(&id, ConnectionLimit::OperationsSize));
                 }
                 self.operations.remove(&id);
-                let max = (self.most_operations(), self.max_operations_size());
-                let room = self.operations.room(size, max.0, max.1);
+                let room = self.operations.room(size, max, max_size);
                 payload.peers = Some(Arc::new(Peers::Connection(room.clone())));
                 let responses = self.executor.execute_stream(payload, Some(data));
                 self.operations.insert(id, room, responses);
@@ -627,39 +613,20 @@ impl Connection {
         }
     }
 
-    fn max_operations_size(&self) -> usize {
-        self.options.settings().max_operations_size
-    }
-
-    /// How many operations there are at once.
-    fn most_operations(&self) -> usize {
+    /// What the connection is held to. The mode is that of its data, or else that of the
+    /// schema.
+    fn limit(&self, limit: ConnectionLimit) -> usize {
         let marked = self.data.as_ref().and_then(|data| {
             let mode = data.get(&TypeId::of::<LimitMode>())?;
             mode.downcast_ref().copied()
         });
-        let max = self.options.settings().max_operations;
-        match marked.unwrap_or_else(|| self.executor.limit_mode()) {
-            LimitMode::Strict => max.unwrap_or(DEFAULT_MAX_OPERATIONS),
-            LimitMode::SafeMax => max.unwrap_or(0).max(SAFE_MAX_OPERATIONS),
-        }
+        let mode = marked.unwrap_or_else(|| self.executor.limit_mode());
+        self.options.settings().limits.get(limit, mode)
     }
 
-    /// Refuses an operation that passes this limit.
-    fn too_many_operations(&self, id: &str, limit: OperationsLimit) -> WsMessage {
-        let (max, what, unit) = match limit {
-            OperationsLimit::Count => (self.most_operations(), "operations at once", None),
-            OperationsLimit::Bytes => (
-                self.max_operations_size(),
-                "bytes in its operations",
-                Some("BYTES"),
-            ),
-        };
-        let message = format!("The connection has more than `{max}` {what}");
-        let mut err = ServerError::coded(ErrorCode::TooManyOperations, message, None)
-            .with_extension("limit", max);
-        if let Some(unit) = unit {
-            err = err.with_extension("unit", unit);
-        }
+    /// Refuses an operation that goes beyond this limit.
+    fn refuse_operation(&self, id: &str, limit: ConnectionLimit) -> WsMessage {
+        let err = limit.error(self.limit(limit));
         ServerMessage::Error(self.protocol, id, &[err]).into()
     }
 

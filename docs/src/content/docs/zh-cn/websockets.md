@@ -153,9 +153,9 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | `keepalive_interval` | 30 秒 | [见上文](#已经离开的客户端)。 |
 | `write_timeout` | 30 秒 | [见上文](#不接收内容的客户端)。 |
 | `max_operations` | 200 | 新的操作以错误码为 `TOO_MANY_OPERATIONS` 的 `error` 拒绝，其他操作继续。 |
-| `max_operations_size` | 64 MiB | 同上。它计算正在运行的操作的请求，多个操作共用的文档只计一次。单独一个操作不会因此被拒绝。 |
+| `max_operations_size` | 64 MiB | 同上，错误码为 `OPERATIONS_TOO_LARGE`。它计算正在运行的操作的请求，多个操作共用的文档只计一次。单独一个操作不会因此被拒绝。 |
 
-使用 [`LimitMode::SafeMax`](limits.md#安全上限) 时，一个连接可以有 10,000 个操作；如果 `max_operations` 设置得更大，则以它为准。这个模式是连接的数据中的 `LimitMode`，没有时是 schema 的 `LimitMode`。如果你自己的执行器包装了一个 schema，它必须转发 `Executor::limit_mode`。
+使用 [`LimitMode::SafeMax`](limits.md#安全上限) 时，一个连接可以有 10,000 个操作，合计 256 MiB；如果选项中某一项设置得更大，则以它为准。这个模式是连接的数据中的 `LimitMode`，没有时是 schema 的 `LimitMode`。如果你自己的执行器包装了一个 schema，它必须转发 `Executor::limit_mode`。
 
 客户端的操作的 `id` 最多 1,024 字节。消息的限制是[请求](limits.md#通过-http-的请求)的 `max_json_size` 和 `max_json_values`，操作的限制是模式的限制。
 

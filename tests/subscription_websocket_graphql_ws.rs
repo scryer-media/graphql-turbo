@@ -1468,7 +1468,7 @@ async fn the_operations_of_a_connection_have_a_size_together() {
         assert_eq!(message["type"], "error", "{message}");
         assert_eq!(
             message["payload"][0]["extensions"],
-            serde_json::json!({ "code": "TOO_MANY_OPERATIONS", "limit": 20 << 20, "unit": "BYTES" })
+            serde_json::json!({ "code": "OPERATIONS_TOO_LARGE", "limit": 20 << 20 })
         );
         refused.push(message["id"].as_str().unwrap().to_owned());
     }
@@ -1482,6 +1482,21 @@ async fn the_operations_of_a_connection_have_a_size_together() {
     send(subscribe(1, 1_000));
     let message = stream.next().await.unwrap().into_text().unwrap();
     assert!(message.contains(r#""id":"1""#), "{message}");
+    assert!(message.contains("OPERATIONS_TOO_LARGE"), "{message}");
+
+    // With the safe maximum both have room, whatever is set.
+    let (send, stream) = connect();
+    let mut data = Data::default();
+    data.insert(LimitMode::SafeMax);
+    let mut stream = stream
+        .options(&http::WebSocketOptions::default().max_operations_size(1))
+        .connection_data(data);
+    stream.next().await.unwrap();
+    send(subscribe(0, 1_000));
+    send(subscribe(1, 1_000));
+    send(value!({ "type": "ping" }));
+    let message = stream.next().await.unwrap().into_text().unwrap();
+    assert!(message.contains(r#""type":"pong""#), "{message}");
 
     // Nor is there any end to what one message has.
     let (send, mut stream) = connect();

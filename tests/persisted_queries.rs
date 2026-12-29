@@ -1042,7 +1042,7 @@ async fn refused_for_size(
             };
             assert_eq!(
                 payload["extensions"],
-                json!({ "code": "TOO_MANY_OPERATIONS", "limit": max, "unit": "BYTES" })
+                json!({ "code": "OPERATIONS_TOO_LARGE", "limit": max })
             );
             refused.push(id.parse().unwrap());
         }

@@ -8,8 +8,8 @@ use std::{fmt, future::Future, sync::Arc, time::Duration};
 use futures_util::future::BoxFuture;
 
 use super::{
-    DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_OPERATIONS_SIZE,
-    Protocols, UnknownWebSocketProtocol,
+    ConnectionLimits, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, Protocols,
+    UnknownWebSocketProtocol,
 };
 use crate::{
     Data, Result, Value,
@@ -61,8 +61,7 @@ pub(super) struct Settings {
     pub(super) keepalive_interval: Option<Duration>,
     pub(super) connection_init_timeout: Option<Duration>,
     pub(super) write_timeout: Option<Duration>,
-    pub(super) max_operations: Option<usize>,
-    pub(super) max_operations_size: usize,
+    pub(super) limits: ConnectionLimits,
     max_frame_size: usize,
     read_buffer_size: usize,
     origin_policy: OriginPolicy,
@@ -77,8 +76,7 @@ impl Default for WebSocketOptions {
             keepalive_interval: Some(DEFAULT_KEEPALIVE_INTERVAL),
             connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
             write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
-            max_operations: None,
-            max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
+            limits: ConnectionLimits::default(),
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             read_buffer_size: DEFAULT_READ_BUFFER_SIZE,
             origin_policy: OriginPolicy::default(),
@@ -99,7 +97,7 @@ impl WebSocketOptions {
     }
 
     // Not generic, or a program compiles the copy of the settings for each callback.
-    fn settings_mut(&mut self) -> &mut Settings {
+    pub(super) fn settings_mut(&mut self) -> &mut Settings {
         Arc::make_mut(&mut self.0)
     }
 
@@ -179,39 +177,6 @@ impl WebSocketOptions {
     pub fn write_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         let timeout = timeout.into();
         self.settings_mut().write_timeout = timeout;
-        self
-    }
-
-    /// Sets how many operations a connection has at once. The default is
-    /// [`DEFAULT_MAX_OPERATIONS`](crate::http::DEFAULT_MAX_OPERATIONS). One more is
-    /// answered with an `error` message, which has the code
-    /// [`ErrorCode::TooManyOperations`](crate::ErrorCode::TooManyOperations). The connection
-    /// and its other operations stay.
-    ///
-    /// A connection with [`LimitMode::SafeMax`](crate::LimitMode::SafeMax) has the larger
-    /// of this and 10,000. The mode is that in the data of the connection, or else that of
-    /// the schema.
-    #[must_use]
-    pub fn max_operations(mut self, max: usize) -> Self {
-        self.settings_mut().max_operations = Some(max);
-        self
-    }
-
-    /// Sets about how many bytes the requests of the operations of a connection hold
-    /// together. The default is [`DEFAULT_MAX_OPERATIONS_SIZE`].
-    ///
-    /// An operation holds its variables and its document until it ends. For the document
-    /// 40 bytes are counted for each one of the query, which few documents take. One that
-    /// a request names by its hash counts as if its text had been sent. One that several
-    /// operations of the connection share counts once, but there has to be room for all of it
-    /// when an operation starts.
-    ///
-    /// One more is refused as with [`max_operations`](Self::max_operations). An operation
-    /// that is the only one is never refused for its size, as
-    /// [`max_json_size`](crate::http::RequestOptions::max_json_size) limits it already.
-    #[must_use]
-    pub fn max_operations_size(mut self, max: usize) -> Self {
-        self.settings_mut().max_operations_size = max;
         self
     }
 

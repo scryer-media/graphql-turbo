@@ -187,9 +187,11 @@ wire_names! {
     /// extensions have the `limit`.
     TooManyJsonValues = "TOO_MANY_JSON_VALUES",
     /// A client opens more operations over one connection than `max_operations` of
-    /// a WebSocket allows, or larger ones than `max_operations_size` does. The
-    /// extensions have the `limit`, and for the size the `unit`, `BYTES`.
+    /// a WebSocket allows. The extensions have the `limit`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
+    /// The requests of the operations over one connection hold more bytes than
+    /// `max_operations_size` of a WebSocket allows. The extensions have the `limit`.
+    OperationsTooLarge = "OPERATIONS_TOO_LARGE",
     /// A client opens an operation over a WebSocket of a server that stops, or one whose
     /// responses it takes in parts. A subscription that it takes in parts ends with this
     /// too. It can open one on another connection.
@@ -332,6 +334,7 @@ macro_rules! limit_kinds {
                     | Self::InternalServerError
                     | Self::ServerShuttingDown
                     | Self::TooManyOperations
+                    | Self::OperationsTooLarge
                     | Self::BatchTooLarge
                     | Self::BatchNotSupported
                     | Self::IntrospectionDisabled
@@ -444,6 +447,7 @@ impl ErrorCode {
             | Self::TooManyLookaheadSelections
             | Self::TooManyInputValues
             | Self::TooManyOperations
+            | Self::OperationsTooLarge
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded
             | Self::TooManyNestedDirectives

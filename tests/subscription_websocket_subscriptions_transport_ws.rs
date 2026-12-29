@@ -502,7 +502,7 @@ async fn nothing_comes_after_the_error_of_a_replaced_operation() {
     );
     assert_eq!(
         refused["payload"]["extensions"],
-        serde_json::json!({ "code": "TOO_MANY_OPERATIONS", "limit": MAX, "unit": "BYTES" })
+        serde_json::json!({ "code": "OPERATIONS_TOO_LARGE", "limit": MAX })
     );
 
     // There is room again for one as large as the old one, and only that one and the
