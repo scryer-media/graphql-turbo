@@ -478,7 +478,9 @@ async fn execute(
         }
         #[cfg(feature = "incremental-delivery")]
         Kind::Parts { request, events } => {
-            super::incremental::answer(*request, events, executor, in_parts).await
+            // It is large, and all other requests would have the place for it.
+            let answer = super::incremental::answer(*request, events, executor, in_parts);
+            Box::pin(answer).await
         }
         Kind::Mixed(mut request) => {
             let Ok(watch) = in_parts.watch() else {

@@ -962,3 +962,19 @@ mod persisted_queries {
         assert!(!response.headers().contains_key("etag"));
     }
 }
+
+/// A server has one of these for each request that it is answering. What `@defer` and
+/// `@stream` need is not part of it, but in a box that only a client gets that accepts parts.
+#[test]
+fn the_future_of_an_exchange_is_small() {
+    let headers = [("accept", JSON), ("x-graphql-turbo-preflight", "1")];
+    let head = RequestHead::new("GET", "query=%7Bvalue%7D", headers);
+    let body = || stream::empty().boxed();
+    let request = IncomingRequest::new(&head, options(), &never(), body);
+    let exchange = request.map(|it| it.exchange().now_or_never().expect("the request waits"));
+    let Ok(Ok(exchange)) = exchange else {
+        panic!("the request is refused");
+    };
+    let size = size_of_val(&exchange.execute(server().executor));
+    assert!(size <= 640, "{size} bytes");
+}
