@@ -13,6 +13,8 @@ server forces a difference, the documentation says so.
 	1. Get the `graphql_turbo::http::RequestOptions` that the application has set, or their default.
 	1. Make a `graphql_turbo::http::RequestHead` of the method, the query string and all headers, and
 	   give it to `graphql_turbo::http::IncomingRequest::new`, with a function that returns the body.
+	   If the server closes a connection whose body is dropped before its end, use `with_rest`, and
+	   have it call `RestOfBody::discard`.
 	1. An error of the body that is not one of the connection is `ParseRequestError::BodyTooLarge`, if
 	   a layer in front has a limit, or `ParseRequestError::InvalidBodyEncoding`, if it cannot be
 	   decompressed.

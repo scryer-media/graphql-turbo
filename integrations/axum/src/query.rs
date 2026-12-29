@@ -16,7 +16,7 @@ use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use graphql_turbo::{
     AnyExecutor, Data, Executor,
-    http::{IncomingRequest, RequestOptions},
+    http::RequestOptions,
     runtime::{TokioSpawner, TokioTimer},
 };
 use tower_service::Service;
@@ -115,7 +115,7 @@ impl GraphQL {
             Some(options) => RequestOptions::clone(options),
             None => extract::options(&parts.extensions),
         };
-        let request = IncomingRequest::new(&extract::head(&parts), options, || extract::body(body));
+        let request = extract::read(&parts, options, body);
         let executor = self.executor.clone();
         let request_data = self.request_data.clone().map(|set| (set, Box::new(parts)));
         Box::pin(async move {
