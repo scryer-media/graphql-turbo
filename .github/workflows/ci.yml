@@ -22,7 +22,7 @@ env:
 # Every check is a command of `cargo xtask ci`, which runs it the same way on
 # any machine. `build`, `test`, `targets`, `miri` and `docs` are made of parts, and each part
 # has a runner of its own: the time a run takes is that of its slowest part. A
-# test of `xtask` fails if a part has no job here. There are 31 jobs at once, and
+# test of `xtask` fails if a part has no job here. There are 32 jobs at once, and
 # `ci-complete` after them.
 #
 # A pull request that changes only files that no check reads takes the quick
