@@ -31,9 +31,10 @@ cargo xtask ci parts
           documentation examples; and those of the root crate with few
           features: with its default ones, for which its benchmarks are checked
           too, its unit tests with sonic-rs alone, and without `resolvers`. The
-          part `neon` has the tests of the code for vectors alone, and needs a
-          processor of ARM with 64 bits: elsewhere it fails, and is left out of
-          a run of all parts.
+          part `release` has those that measure memory and stack, with
+          optimizations, as a server is built. The part `neon` has the tests of
+          the code for vectors alone, and needs a processor of ARM with 64 bits:
+          elsewhere it fails, and is left out of a run of all parts.
           It fails if their code names a feature that no manifest declares
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
@@ -82,6 +83,7 @@ const PARTS: &[(&str, &[(&str, u32)])] = &[
             ("sonic", 1),
             ("few", 1),
             ("schema-only", 1),
+            ("release", 1),
             ("neon", 1),
             ("doc", 1),
         ],
@@ -125,6 +127,19 @@ const MIRI_STREAMS: &[&str] = &[
     "an_error_in_an_event_is_only_of_that_event",
     "fields_that_an_extension_lets_pass_go_on_together",
     "a_subscription_that_is_dropped_drops_its_source",
+];
+
+/// The tests that measure the futures of a request, or the stack that it takes. Both have
+/// another size with optimizations, and a server is built with them.
+const MEASURED: &[&str] = &[
+    "allocations",
+    "dynamic_memory",
+    "memory_limits",
+    "plan_memory",
+    "stack_depth",
+    "stack_size",
+    "subscription_memory",
+    "waiting_memory",
 ];
 
 /// The crates that have code for vectors, as the tests of it need them, and the names that
@@ -471,6 +486,16 @@ fn test(chosen: &Chosen) -> bool {
             &["nextest", "run", "--locked", "-p", "graphql-turbo"],
             // Nor anything that has JSON.
             &["--no-default-features", "--test", "schema_only"],
+            &["--no-fail-fast"],
+        ]);
+    }
+    if chosen.has("release") {
+        // Without `grow-stack`, with which no stack is too small.
+        let tests: Vec<&str> = MEASURED.iter().flat_map(|name| ["--test", name]).collect();
+        passed &= cargo(&[
+            &["nextest", "run", "--locked", "--release"],
+            &["-p", "graphql-turbo", "--features", &serde_json],
+            &tests,
             &["--no-fail-fast"],
         ]);
     }

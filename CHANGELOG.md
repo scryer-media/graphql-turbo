@@ -2644,6 +2644,8 @@ Documents that are read differently:
   if the code or the tests name a feature that `Cargo.toml` does not declare, and
   `cargo xtask ci bench` if the lock file of the comparison with `async-graphql` is
   out of date.
+- `cargo xtask ci test:release` runs the tests that measure memory and stack with
+  optimizations, as a server is built, and is a check of CI.
 - `cargo xtask ci miri` runs the tests of the modules with `unsafe` code in Miri,
   and is a check of CI.
 - The book is a site made with Astro and Starlight, in `docs/`, with a search, in place
