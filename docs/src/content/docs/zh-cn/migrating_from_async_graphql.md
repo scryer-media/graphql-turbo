@@ -9,6 +9,8 @@ title: 从 async-graphql 迁移
 3. 即使构建成功，也要测试[不会报错的变化](#不会报错的变化)。重点检查整数范围、文档校验和 HTTP 状态码处理。
 4. 检查[集成](#集成)、[解析器](#解析器)和[已移除的内容](#已移除的内容)，最后核对[检查清单](#检查清单)。
 
+已经使用 graphql-turbo 1.0.0 的应用只需要处理[此后的变化](#从-graphql-turbo-100-升级)。
+
 ## 开始之前
 
 ### 包
@@ -151,6 +153,7 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | `.layer(..)` 处的 ``type annotations needed`` | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
 | `GraphQL` 或 `GraphQLSubscription` 处的 ``struct takes 0 generic arguments but 1 generic argument was supplied`` | [请求的选项](#请求的选项) |
 | ``unresolved imports `graphql_turbo_axum::GraphQLProtocol`, `graphql_turbo_axum::GraphQLWebSocket` ``，或 `http::WebSocket` 和 `http::ClientMessage` | [提供 WebSocket 的唯一方式](#提供-websocket-的唯一方式) |
+| ``The guard of a whole type cannot use the argument `..` `` | [守卫](#守卫) |
 | ``no method named `with_data` found for struct `GraphQLSubscription` `` | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
 | 解析函数中的 ``implementation of `FnOnce` is not general enough`` | [由借用数据的 future 组成的流](query_and_mutation.md#由借用数据的-future-组成的流)。async-graphql 有同样的限制 |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [文档缓存](#文档缓存) |
@@ -2677,7 +2680,7 @@ let app: Router = Router::new()
     .route_service("/simple", GraphQL::new(schema).options(options));
 ```
 
-在 actix-web 中，它们放在 `app_data` 中，不使用 `web::Data`。单独的 `MultipartOptions` 仍会读取：
+在 actix-web 中，它们放在 `app_data` 中，不使用 `web::Data`。不会读取单独的 `MultipartOptions`，请把它放进 `RequestOptions`：
 
 以前：
 
@@ -3535,6 +3538,123 @@ fn load() -> std::result::Result<i32, MyError> { Err(MyError) }
 
 fn resolve() -> Result<i32> { Ok(load().map_err(|err| err.extend())?) }
 assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
+```
+
+## 从 graphql-turbo 1.0.0 升级
+
+以下是 1.0.0 与 2.0.0 之间的不兼容变化。从 async-graphql 迁移的应用也会遇到其中大部分；带链接的变化在前文有说明。[变更日志](https://github.com/scryer-media/graphql-turbo/blob/main/CHANGELOG.md)中有原因和已修复的问题。
+
+### 编译器会报告的变化
+
+| 以前 | 现在 |
+| --- | --- |
+| 整个类型的守卫使用字段的参数 | 把守卫放在[拥有该参数的字段](#守卫)上 |
+| 任何模式都不能有的名称，例如 `#[graphql(name = "a-b")]` | 现在是宏的错误，以前是 `finish` 的错误。改正名称 |
+| `#[Directive]` 和 `#[TypeDirective]` 中有两个同名参数，或参数上有 `key` | 为每个参数使用各自的名称 |
+| `Union` 或 `OneofObject` 的变体的类型不是路径 | 用类型别名命名该类型 |
+| 使用 `SimpleObject` 且大于 4 GB 的结构体 | 把占用空间的内容放进 `Box` 或 `Vec` |
+| `registry::MetaField` 的 `info.field.name`，以及 `MetaInputValue` 和 `MetaEnumValue` 的字段 | `info.field.name()`。`field.tags = tags` 改为 `field.set_tags(tags)`，`field.args.insert(..)` 改为 `field.args_mut().insert(..)`。`compute_complexity` 不能再读取 |
+| `MetaType::Object { name, tags, .. }` | `ty.name()` 和 `ty.tags()`。用对应种类的构建器创建类型，例如 `registry::ObjectBuilder`，或取代 `MetaType::scalar` 的 `ScalarBuilder`。`ObjectBuilder::keys` 接受 `Vec` |
+| `ContainerType`、`VisitorContext`、`extensions::Extensions` 等只供宏使用的名称 | 已移除。变更日志中有完整列表 |
+| 带有公开字段的 `RequestOptions` 和 `MultipartOptions` | 每个字段都有同名的方法。`credential_headers` 和 `preflight_headers` 用 `only_credential_headers` 和 `only_preflight_headers` 设置 |
+| `http::parse_query_string(query)` | `http::parse_query_string(query, &options)` |
+| 对 `RequestRefusal`、`RequestSource` 或 `ResponseFormat` 使用 `match` | 为其余情况添加一个分支。用 `RequestRefusal::from(error)` 创建拒绝。`Multipart` 带有 `boundary`，因此 `RequestSource` 不再是 `Copy` |
+| `http::create_multipart_mixed_stream`、`http::is_accept_multipart_mixed` | [`http::Exchange` 和 `http::accepts_multipart_mixed`](#请求的选项) |
+| `GraphQLProtocol`、`GraphQLWebSocket`、`http::WebSocket`、`http::ClientMessage` | [提供 WebSocket 的唯一方式](#提供-websocket-的唯一方式) |
+| `GraphQLSubscription` 上的 `on_connection_init`、`on_ping`、`keepalive_timeout`、`max_operations` 等 | [`http::WebSocketOptions`](#一次真实迁移中遇到的问题)，传给 `GraphQLSubscription::options` |
+| `WebSocketProtocols::GraphQLWS`、`SubscriptionsTransportWS` | [`GraphqlTransportWs` 和 `GraphqlWs`](#请求的选项)。`from_str` 的错误是 `http::UnknownWebSocketProtocol` |
+| `WsMessage::Close(1000, ..)`、`unwrap_text`、`unwrap_close` | [`WsCloseCode`、`into_text` 和 `into_close`](#请求的选项)。新增变体 `Part`、`Ping` 和 `Pong` |
+| 只通过 axum 集成的特性 `ws` 得到 `SinkExt` 的 crate | 启用 `futures-util` 的 `sink` |
+| 低于 0.8.9 的 `axum` | 0.8 系列的 0.8.9 或更高版本 |
+| `Tracing::config().with_document(true).with_trace_scalars(true)`、`TracingConfig`、`OpenTelemetry` 的设置方法 | [`with_options(TellOptions::new().with_document(true).with_scalars(true))`](#tracing-扩展) |
+
+### `finish` 会拒绝的内容
+
+| 模式 | 处理 |
+| --- | --- |
+| 两个同名的 Rust 类型，且路径的写法相同：`DuplicateType` | 用 `#[graphql(name = "..")]` 为其中一个改名 |
+| `#[graphql(default = ..)]` 中的数字不属于别名或标量背后的类型：`InvalidDefault` | 写该类型拥有的数字 |
+| 字段 `__schema` 或 `__type`，或 `__Type` 这样的类型：`ReservedName` | 使用不以 `__` 开头的名称 |
+| 与其他指令同名的指令，例如 `@deprecated`：`Duplicate` | 使用其他名称 |
+| `limit_recursive_depth` 大于 32，或 `limit_nested_selections` 大于 128：`LimitTooLarge` | 使用更小的数字，或启用特性 [`grow-stack`](limits.md#更深的请求) |
+| 被 `#[TypeDirective]` 的 `validator` 拒绝的值：`InvalidDirectiveArgument` | 在使用该指令的地方改正参数 |
+| 超过 65,535 个字段的动态类型：`TooManyFields` | 拆分类型 |
+| 动态联合的 `possible_type("Dog!")`，或这样写的接口：`UnknownType` | 只写名称 |
+
+### 不会报错的行为变化
+
+| 变化 | 处理 |
+| --- | --- |
+| [字段先执行对象的守卫](#守卫)，再执行自己的守卫 | 检查这些守卫，或添加 `skip_object_guard` |
+| `#[Subscription]` 的字段在读取参数之前执行守卫 | 无需处理 |
+| `process_with` 不再用于默认值和省略的参数 | 按解析函数应得到的形式书写默认值 |
+| 不可空的类型给出 `null` 是错误，例如 `JSON!` 的 `Json(None)` | 返回 `Option<Json<T>>` |
+| 接口的 `possibleTypes` 按名称排序 | 重新导出内省的结果 |
+| [限制更低](limits.md)：响应 64 MiB，输入值和 JSON 中的值各 250,000 个，选择 50,000 个，错误 10,000 个 | 设置客户端需要的数字 |
+| 新的限制：文档最多 50,000 个项目，选择集最多嵌套 128 层 | `limit_document_items`、`limit_nested_selections`。把长列表放在变量中发送 |
+| `limit_input_values` 计算解析函数同时持有的值 | 用 `limit_complexity` 限制请求的工作量 |
+| `Lookahead` 经过的选择在前 1,048,576 个之后计入 `limit_response_bytes` | 如果解析函数查看这么多选择，提高它 |
+| 一个请求最多同时有 2,048 个字段和列表项在等待，其余的随后开始 | 如果 `DataLoader` 需要更大的批次，设置 `limit_waiting` |
+| 接口上字段的复杂度取各对象中的最大值，缓存控制取最严格的 | 需要时提高 `limit_complexity` |
+| 以不同的可执行指令两次选择同一个字段会被拒绝 | 为其中一个使用别名 |
+| 多次展开的片段中的字段，在 `Lookahead` 中只出现一次 | 无需处理 |
+| `multipart/mixed` 中[各部分的 `payload`](integrations_to_axum.md#订阅) | 从 `payload` 读取结果 |
+| 客户端 30 秒不接收内容时 `multipart/mixed` 响应会结束；30 秒没有发送内容时会有一个 `{}` 部分 | `RequestOptions::multipart_response` |
+| 来自其他主机的网页的 [WebSocket](#websocket) 会被拒绝，客户端必须回答 `ping` | `WebSocketOptions::origin_policy`、`keepalive_interval` |
+| [每个 WebSocket 200 个操作](#websocket)，单帧消息 1 MiB，客户端不接收内容的时间 30 秒 | `max_operations`、`max_frame_size`、`write_timeout` |
+| 超过 16 KiB 的 WebSocket 消息分成多个帧发送 | 自己读取帧的客户端需要把它们拼接起来 |
+| 在 axum 中，同时列出两种 WebSocket 协议的客户端得到 `graphql-transport-ws` | 只列出其中一种 |
+| 不再读取 actix-web 的 `app_data` 中的 `MultipartOptions` | [`RequestOptions::multipart`](#请求的选项) |
+| 含有非 ASCII 字符的 `Content-Type` 的状态为 415 | 无需处理 |
+| 无法读取的 JSON 的 `BAD_REQUEST` 改为 `INVALID_JSON`，没有完整到达的请求体为 `BODY_NOT_RECEIVED` | 匹配这些错误码 |
+| JSON 中的值过多时，`TOO_MANY_INPUT_VALUES` 改为 `TOO_MANY_JSON_VALUES` | 同上 |
+| 操作的大小超出限制时，带有扩展 `unit` 的 `TOO_MANY_OPERATIONS` 改为 `OPERATIONS_TOO_LARGE` | 同上 |
+| 嵌套过深的文档的 `GRAPHQL_PARSE_FAILED` 改为 `TOO_MANY_NESTED_SELECTIONS` 或 `RECURSION_LIMIT_EXCEEDED`，状态为 422 | 同上 |
+| 值不符合类型，或请求体没有完整到达时，错误的文字不同 | 匹配错误码 |
+| `UPLOAD_LIMIT_EXCEEDED` 的状态为 413 | 读取错误码 |
+| 没有对应根类型的变更的错误码为 `OPERATION_NOT_SUPPORTED` | 无需处理 |
+| JSON 中超过 10,000 个值的 `OpaqueCursor` 会被拒绝，其错误是 `connection::OpaqueCursorError` | 无需处理 |
+| `Value::Rendered` 不等于 `Value::Binary` | 与列表比较 |
+| `Logger` 不写入文档和错误的文字 | `Logger::with_options(TellOptions::new().with_document(true).with_error_messages(true))` |
+
+### 动态模式
+
+| 变化 | 处理 |
+| --- | --- |
+| `Response::data` 是 `Value::Rendered`，订阅的每个事件也是 | 对 `Value::Object` 使用 `match` 之前先调用 `into_tree()` |
+| `limit_response_bytes` 计算全部文本 | 需要时提高它 |
+| 参数的错误使用静态模式的文字，例如 `Expected input type "Int", found null.` | 匹配错误码 |
+| 使用 `disable_introspection` 时，`__schema` 和 `__type` 是这些字段的错误，其余字段照常回答 | 无需处理 |
+| 即使禁用内省，`Schema::registry` 和 `Schema::names` 中也有内省的类型 | 忽略以 `__` 开头的名称 |
+| 请求中的 `null` 也会调用 `InputValue::process_with` | 接受 `Value::Null` |
+| 使用 `ValidationMode::Fast` 时，对象没有的字段为 `null`，不再被省略 | 无需处理 |
+
+读取动态模式响应的程序，以前：
+
+```rust,ignore
+let Value::Object(data) = response.data else { panic!() };
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+use graphql_turbo::{Value, dynamic::*};
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let version = Field::new("version", TypeRef::named_nn(TypeRef::STRING), |_| {
+    FieldFuture::from_value(Some(Value::from("1.0")))
+});
+let schema = Schema::build("Query", None, None)
+    .register(Object::new("Query").field(version))
+    .finish()
+    .unwrap();
+let response = schema.execute("{ version }").await;
+let Ok(Value::Object(data)) = response.data.into_tree() else { panic!() };
+assert_eq!(data["version"], Value::from("1.0"));
+# }
 ```
 
 ## 保持不变的内容
