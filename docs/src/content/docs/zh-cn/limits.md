@@ -30,6 +30,7 @@ title: 限制
 | `limit_waiting` | 2,048 | 2,048 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。其中的对象共占用 128 MiB 内存时也是如此。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。一个 WebSocket 连接的所有操作[共用该限制](websockets.md#限制)。 |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
+| `limit_label_bytes` | 1,024 | 无 | `BAD_USER_INPUT` | 启用特性 `incremental-delivery` 时，一个 `@defer` 或 `@stream` 的 `label` 的字节数。每个有剩余内容的对象或列表都会发送它，并计入 `limit_response_bytes`。 |
 
 默认值的选择是为了让本库为单个请求占用的内存保持在 256 MiB 左右。Resolver 返回或自身持有的数据另计。如果需要更大的导出或更长的输入列表，请调高该请求所达到的限制，并测试它占用多少内存。
 
@@ -110,6 +111,15 @@ assert!(schema.execute(trusted).await.is_ok());
 ```
 
 该模式只影响上表中的限制。`limit_waiting` 不会拒绝请求，因此在两种模式下都以其设置方法的值为准；[HTTP 请求的限制](#通过-http-的请求)和连接的限制在两种模式下也相同。如果需要更大的正文，请另行设置。
+
+## 稍后发送的部分
+
+本节适用于 [`@defer` 和 `@stream`](query_and_mutation.md#稍后发送的部分)，它们需要特性 `incremental-delivery`。上述限制对一个响应的所有部分合并计算。超过 `limit_response_bytes` 或 `limit_execution_errors` 的部分以该错误结束，没有数据，客户端已得到的内容仍然有效。为此，每个尚未完成的部分会预留 `limit_response_bytes` 中的 256 字节。
+
+另外两个上限不能设置。它们不会拒绝请求，客户端得到的数据相同，也没有错误，只是更早得到：
+
+- **内存。** 留到后面的内容在发送之前一直占用内存。当一个请求中等待的内容占用 96 MiB（即 `limit_waiting` 的 128 MiB 的四分之三）时，不再把更多内容留到后面：之后的对象立即得到带 `@defer` 的片段中的字段，之后的列表立即得到所有列表项，客户端也不会收到关于这些部分的通知。已经通知过的部分仍会稍后发送；其中足够多的部分发送之后，这两个指令重新起作用。
+- **相互嵌套的部分。** 一个部分可以包含其他部分，最多 16 层，片段和列表合并计算。更深的内容随它所在的部分一起发送，不会单独通知客户端。如果一个对象自身带 `@defer` 的片段会超过 16 层，它的所有字段都会立即发送，包括外层片段中的字段。
 
 ## 请求的用量
 

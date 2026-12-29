@@ -110,6 +110,85 @@ impl Query {
 
 `futures_util` 的 `join_all`、`for_each_concurrent` 和 `then`，以及 `for` 循环，没有这个限制。元素不是借用的流也没有，例如 `stream::iter(self.ids.clone())` 或 `stream::iter(0..self.ids.len())`。
 
+## 稍后发送的部分
+
+启用特性 `incremental-delivery` 后，客户端可以先得到其他内容，再得到较慢的内容。片段上的 `@defer` 把其中的字段留到后面，列表上的 `@stream` 则把前 `initialCount` 项之后的列表项留到后面：
+
+```graphql
+query {
+  book(id: 1) {
+    title
+    ... @defer(label: "reviews") {
+      reviews { text }
+    }
+    chapters @stream(initialCount: 2) { title }
+  }
+}
+```
+
+Resolver 无需改动，也不需要任何属性。由 Rust 类型定义的模式和[运行时创建的模式](dynamic_schema.md)都支持这两个指令。它们依据规范的一份草案，草案仍可能变化。
+
+集成通过 HTTP 把各个部分发送给[提出请求](http_requests.md)的客户端。为 Apollo Client 设置对应这份草案的 handler 后，它就会这样请求：
+
+```js
+import { ApolloClient, HttpLink, InMemoryCache } from "@apollo/client";
+import { GraphQL17Alpha9Handler } from "@apollo/client/incremental";
+
+const client = new ApolloClient({
+  cache: new InMemoryCache(),
+  link: new HttpLink({ uri: "/graphql" }),
+  incrementalHandler: new GraphQL17Alpha9Handler(),
+});
+```
+
+在程序中，`Request::accept_parts` 和 `Schema::execute_stream` 为每个部分给出一个响应，`Response::delivery` 说明其中的内容：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate futures_util;
+# extern crate tokio;
+use futures_util::StreamExt;
+use graphql_turbo::{delivery::PartContent, *};
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn name(&self) -> &str {
+        "Ada"
+    }
+
+    async fn works(&self) -> Vec<&str> {
+        vec!["Notes", "Letters"]
+    }
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let query = "{ name ... @defer(label: \"works\") { works } }";
+let request = Request::new(query).accept_parts();
+let responses: Vec<_> = schema.execute_stream(request).collect().await;
+
+assert_eq!(responses[0].data, value!({ "name": "Ada" }));
+let first = responses[0].delivery().unwrap();
+assert_eq!(first.pending[0].label.as_deref(), Some("works"));
+
+let last = responses[1].delivery().unwrap();
+let works = value!({ "works": ["Notes", "Letters"] });
+assert_eq!(last.incremental[0].content, PartContent::data(works));
+assert!(!last.has_next);
+# }
+```
+
+没有 `accept_parts` 时，以及使用 `Schema::execute` 时，唯一的响应包含全部数据。
+
+- 如果一个部分中不能为 null 的字段出错，这个部分就没有数据，响应的其余内容保持不变。可以为 null 的字段出错时，错误随该部分发送。
+- `label` 按原样返回。它必须是文档中的字符串，不能是变量，并且在文档中只能出现一次。[`limit_label_bytes`](limits.md) 限制它的长度。
+- 这两个指令都不能用在变更的根上，也不能在订阅中生效。`if: false` 会关闭指令。
+- 如果客户端在片段之外也请求了某个字段，`@defer` 对该字段不起作用：它随第一个响应发送。
+- 服务端可以立即发送客户端要求留到后面的内容。[限制](limits.md#稍后发送的部分)说明了何时会这样做。
+
 ## 文件上传
 
 Mutation 可以用 `Upload` 类型的参数接收一个文件，或者用 `Vec<Upload>` 接收多个文件。这需要启用 `multipart` 特性（文件保存在内存中），或者 `tempfile` 特性（一个请求的所有文件保存在一个临时文件中）。

@@ -18,11 +18,11 @@ impl Query {
 }
 
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-assert_eq!(
-    schema.sdl(),
-    "type Query {\n\tadd(u: Int!, v: Int!): Int!\n}\n\n"
-);
+let expected = "type Query {\n\tadd(u: Int!, v: Int!): Int!\n}\n\n";
+assert!(schema.sdl().starts_with(expected));
 ```
+
+With the feature `incremental-delivery`, the definitions of `@defer` and `@stream` follow the types.
 
 The definition `schema { … }` is only there if it says something: a description, or an operation type with another name than `Query`, `Mutation` or `Subscription`.
 
