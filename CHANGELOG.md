@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
+- The text of `ParseRequestError::Io`, which is also the message for the client, is "The body of
+  the request did not come whole". The `io::Error` is the `source` of the error.
 - The error of `http::WebSocketProtocols::from_str` is `http::UnknownWebSocketProtocol`, which
   names the protocols there are and does not repeat the text. It was an `Error` with the code
   `BAD_REQUEST`.
