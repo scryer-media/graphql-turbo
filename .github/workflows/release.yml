@@ -1,21 +1,19 @@
 name: release
 
-# There are two ways to start a release. Both run the same checks, and both need
-# `ci-complete` to have passed on the commit.
+# A release is one run of this workflow, started from the Actions tab on main.
+# It releases the version that Cargo.toml has: after the checks, and after the
+# reviewer of the crates-io environment approves, it publishes the crates and
+# creates the tag v<version> and the GitHub release. With dry_run, which is the
+# default, it stops after the checks. The checks need `ci-complete` to have
+# passed when the commit was pushed to main.
 #
-# - Run this workflow on main. It releases the version that Cargo.toml has:
-#   it publishes the crates and creates the tag v<version> and the GitHub
-#   release. With dry_run, which is the default, it stops after the checks.
-# - Push a signed tag v<version> on a commit of main, as
-#   `cargo xtask release tag` does.
+# Only the release owner can run it: for anyone else, and for a rerun that
+# someone else starts, every job is skipped. A pushed tag starts nothing.
 #
 # On crates.io the trusted publisher of every crate names this file and the
 # crates-io environment. What a release needs first is in AGENTS.md.
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -25,7 +23,7 @@ on:
         default: true
 
 concurrency:
-  group: graphql-turbo-release
+  group: graphql-turbo-release-${{ github.actor_id }}-${{ github.triggering_actor }}
   cancel-in-progress: false
 
 permissions:
@@ -39,10 +37,17 @@ env:
 jobs:
   verify:
     name: verify
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'scryer-media/graphql-turbo' &&
+      github.ref == 'refs/heads/main' &&
+      vars.RELEASE_OWNER_ID != '' && github.actor_id == vars.RELEASE_OWNER_ID &&
+      github.triggering_actor == github.actor
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
       checks: read
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -58,40 +63,10 @@ jobs:
         id: version
         run: |
           version="$(cargo xtask release version)"
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            if [ "$GITHUB_REF" != refs/heads/main ]; then
-              echo "::error::a release is made from main, not from $GITHUB_REF"
-              exit 1
-            fi
-          elif [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::the manifests have $version, which is not what $GITHUB_REF_NAME names"
-            exit 1
-          fi
           echo "releasing $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: The pushed tag is signed and on main
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          read -r type tag < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '"\(.object.type) \(.object.sha)"')
-          if [ "$type" != tag ]; then
-            echo "::error::$GITHUB_REF_NAME is not an annotated tag, so it has no signature"
-            exit 1
-          fi
-          signed="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag" --jq .verification.verified)"
-          if [ "$signed" != true ]; then
-            echo "::error::GitHub does not verify the signature of $GITHUB_REF_NAME"
-            exit 1
-          fi
-          place="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)"
-          if [ "$place" != identical ] && [ "$place" != behind ]; then
-            echo "::error::$GITHUB_SHA is not on main"
-            exit 1
-          fi
       # A release that stopped after it created the tag left it at this commit.
       - name: The version is not tagged at another commit
-        if: github.event_name == 'workflow_dispatch'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -102,14 +77,24 @@ jobs:
             echo "::error::v$VERSION is at $tagged, not at $GITHUB_SHA"
             exit 1
           fi
-      - name: CI passed on this commit
+      # The verdict is that of the run ci.yml made when this commit was pushed
+      # to main.
+      - name: CI passed on this commit on main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          conclusion="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci-complete&per_page=100" \
-            --jq '[.check_runs[] | select(.app.slug == "github-actions")] | sort_by(.started_at) | last | .conclusion // "absent"')"
-          if [ "$conclusion" != success ]; then
-            echo "::error::ci-complete on $GITHUB_SHA is $conclusion, not success"
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          suite="$(gh api "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0] | select(.conclusion == "success") | .check_suite_id')"
+          if [[ ! "$suite" =~ ^[0-9]+$ ]]; then
+            echo "::error::ci.yml has no successful run for the push of $GITHUB_SHA to main; wait for it or fix it"
+            exit 1
+          fi
+          result="$(gh api "$api/check-suites/$suite/check-runs?check_name=ci-complete&filter=latest" \
+            --jq '[.check_runs[] | select(.app.slug == "github-actions" and .name == "ci-complete") | (.conclusion // "pending")] | join(" ")')"
+          if [[ "$result" != success ]]; then
+            echo "::error::ci-complete on $GITHUB_SHA is '${result:-absent}', not success"
             exit 1
           fi
       - name: The crates and the changelog are ready
@@ -125,7 +110,14 @@ jobs:
   publish:
     name: publish to crates.io
     needs: verify
-    if: ${{ !inputs.dry_run }}
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'scryer-media/graphql-turbo' &&
+      github.ref == 'refs/heads/main' &&
+      vars.RELEASE_OWNER_ID != '' && github.actor_id == vars.RELEASE_OWNER_ID &&
+      github.triggering_actor == github.actor &&
+      !cancelled() && toJSON(inputs.dry_run) == 'false' &&
+      needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: crates-io
@@ -149,6 +141,14 @@ jobs:
   github-release:
     name: github release
     needs: [verify, publish]
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'scryer-media/graphql-turbo' &&
+      github.ref == 'refs/heads/main' &&
+      vars.RELEASE_OWNER_ID != '' && github.actor_id == vars.RELEASE_OWNER_ID &&
+      github.triggering_actor == github.actor &&
+      !cancelled() && toJSON(inputs.dry_run) == 'false' &&
+      needs.publish.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -162,8 +162,8 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Release notes from the changelog
         run: cargo xtask release notes > "$RUNNER_TEMP/notes.md"
-      # A tag that this job's token creates starts no workflow, so the release
-      # does not run a second time.
+      # The tag v<version> is created with the release, at the commit that was
+      # checked.
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,12 +173,7 @@ jobs:
             echo "release v$VERSION already exists"
             exit 0
           fi
-          options=(--title "graphql-turbo $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            options+=(--target "$GITHUB_SHA")
-          else
-            options+=(--verify-tag)
-          fi
+          options=(--target "$GITHUB_SHA" --title "graphql-turbo $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
           case "$VERSION" in
             *-*) options+=(--prerelease) ;;
           esac
