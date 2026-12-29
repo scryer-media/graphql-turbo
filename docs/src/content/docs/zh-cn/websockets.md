@@ -58,6 +58,8 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 
 客户端也可能保持连接，却不接收发送给它的内容。如果一条消息等待了 30 秒，而客户端没有接收其中任何内容，连接就会结束，其所有操作也随之结束。不时接收一部分的慢客户端会保留，无论整条消息需要多长时间。这样的客户端停止接收后，最多 60 秒就会被发现。`write_timeout` 设置其他时间，`None` 关闭这项检查。
 
+这也适用于对 ping 帧的回答。只要有一个回答还在等待，服务端就不再读取该客户端的任何内容，因此只发送而不接收的客户端占用的内存不会多于什么都不做的客户端。
+
 ## 服务器停止时
 
 正常停止的服务器会等待通过 HTTP 的请求。axum 不会等待 WebSocket，而 actix-web 会一直等待它们，直到其 `shutdown_timeout`。`WebSocketShutdown` 先关闭这些连接：
@@ -185,7 +187,7 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 
 使用 axum 和 actix-web 时，连接的行为相同。只有 `WebSocketOptions::read_buffer_size` 仅用于 axum，因为 actix-web 的 WebSocket 库没有这项设置。它是 4 KiB：一次从客户端读取多少，也是每个打开的连接为此保留的内存。它不限制消息的长度。
 
-在自己的处理函数中使用 axum 的 `GraphQLWebSocket` 时，这些设置在 `WebSocketUpgrade` 上：`max_frame_size`（在那里是 16 MiB）、`max_message_size` 和 `read_buffer_size`（128 KiB）。
+在自己的处理函数中使用 axum 的 `GraphQLWebSocket` 时，这些设置在 `WebSocketUpgrade` 上：`max_frame_size`（在那里是 16 MiB）、`max_message_size` 和 `read_buffer_size`（128 KiB）。如果处理函数自己读取套接字，或者传入的流中去掉了 ping 帧，还要设置 `max_write_buffer_size`。它在那里没有限制，客户端不接收时，对 ping 帧的回答会在这个缓冲区中等待。它必须大于 `write_buffer_size`（128 KiB）与所发送的最长消息之和。
 
 如果客户端在 `write_timeout` 内没有接收任何内容，axum 会关闭它的 TCP 连接。actix-web 只有在客户端接收内容时才会再次查看连接，因此在那里操作会结束，而 TCP 连接会保留到客户端或系统结束它为止，其中最多约有 512 KiB 在等待。
 

@@ -363,6 +363,58 @@ async fn nothing_is_read_while_a_message_waits() {
     }
 }
 
+/// The server answers ping frames itself here. A client that does not take the answers is let
+/// go like one that takes no message, and one that takes them slowly stays.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_read_while_an_answer_of_the_server_waits() {
+    const PINGS: usize = 1_000;
+    let timeout = Duration::from_secs(5);
+    for keepalive in [None, Some(DEFAULT_KEEPALIVE_INTERVAL)] {
+        let options = WebSocketOptions::default()
+            .keepalive_interval(keepalive)
+            .write_timeout(timeout);
+        for (protocol, is_slow) in PROTOCOLS
+            .into_iter()
+            .flat_map(|it| [(it, false), (it, true)])
+        {
+            let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+            let mut client = Client::connect(connection);
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let read = client.read.load(Ordering::SeqCst);
+
+            client.gate.shut();
+            let start = Instant::now();
+            for _ in 0..PINGS {
+                client.frame(WsFrame::Alive);
+            }
+            tokio::time::sleep(timeout / 2).await;
+            assert_eq!(client.read.load(Ordering::SeqCst), read + 1);
+            if is_slow {
+                client.gate.take_some();
+                for _ in 0..20 {
+                    tokio::time::sleep(timeout * 9 / 10).await;
+                    client.gate.take_some();
+                }
+                tokio::task::yield_now().await;
+                assert_eq!(client.read.load(Ordering::SeqCst), read + 1);
+                client.gate.open();
+                client.send(&subscribe(protocol, 1, "{ value }"));
+                // The server may ask first whether the client is there.
+                while !(client.next().await.into_text())
+                    .is_some_and(|text| text.contains(r#""data":{"value":1}"#))
+                {}
+                assert_eq!(client.read.load(Ordering::SeqCst), read + PINGS + 1);
+            } else {
+                client.server.await.unwrap();
+                assert_eq!(start.elapsed(), timeout);
+                assert_eq!(client.read.load(Ordering::SeqCst), read + 1);
+            }
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_connection_ends_when_the_client_takes_no_message() {
     let running = Arc::new(AtomicUsize::new(0));

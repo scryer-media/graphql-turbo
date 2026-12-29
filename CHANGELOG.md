@@ -401,6 +401,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- axum: what waits to be written on one WebSocket connection has a fixed limit, of one frame
+  of 16 KiB and the answer to one ping. While the answer to a ping frame waits, nothing more
+  is read from the client, and `WebSocketOptions::write_timeout` is for these answers as it
+  is for messages, with and without a `keepalive_interval`. This is also so for a
+  `GraphQLWebSocket` that is served on the socket of axum. A handler that reads the socket
+  itself or leaves the ping frames out sets `WebSocketUpgrade::max_write_buffer_size`.
+- `http::WebSocketConnection` calls `WsTransport::poll_flush` after each `WsFrame::Alive`,
+  before it reads the next frame. An integration of a server that answers ping frames itself
+  returns `Alive` for each of them.
 - axum: a client that still sends the body of a request when it is refused gets the answer,
   for example status 413 for a body that is too long, or 415 for a wrong content type. With
   HTTP/1 the connection was closed at once, so the client could see a broken connection

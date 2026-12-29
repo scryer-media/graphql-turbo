@@ -58,6 +58,8 @@ A proxy or a load balancer in front of the server closes a connection on which n
 
 A client can also stay connected and take nothing of what it is sent. The connection ends when a message has waited for 30 seconds without the client taking any of it, and all of its operations end with it. A slow client that takes some of the message now and then stays, however long the whole message needs. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time, and `None` turns this off.
 
+This is also for the answers to ping frames. While the answer to one waits, nothing more of the client is read, so a client that only sends takes no more memory than one that does nothing.
+
 ## When the server stops
 
 A server that stops gracefully waits for its requests over HTTP. axum does not wait for WebSockets, and actix-web waits for them until its `shutdown_timeout`. `WebSocketShutdown` closes them first:
@@ -185,7 +187,7 @@ A client that takes nothing for the `write_timeout` gets no code: no close frame
 
 A connection behaves the same with axum and actix-web. Only `WebSocketOptions::read_buffer_size` is for axum alone, as the WebSocket library of actix-web has no such setting. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
 
-In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB.
+In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB. If the handler reads the socket itself, or leaves the ping frames out of the stream that it passes on, set `max_write_buffer_size` too. It has no limit there, and the answers to ping frames wait in that buffer when the client does not take them. It has to be more than `write_buffer_size`, which is 128 KiB, and the longest message that is sent together.
 
 When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait.
 

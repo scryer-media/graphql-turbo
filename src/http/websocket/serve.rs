@@ -50,7 +50,8 @@ pub enum WsFrame {
     /// [`WsMessage::Pong`].
     Ping(Bytes),
 
-    /// Another sign that the client is there, like a pong frame.
+    /// Another sign that the client is there, like a pong frame. It is also what a server
+    /// says of a ping or a close frame that it answers itself.
     Alive,
 
     /// A frame or a message that has more bytes than the server takes. The connection is
@@ -81,6 +82,11 @@ pub struct WsClosed;
 /// The connection does the rest: the messages of both protocols, their limits, all timers
 /// and the codes that it is closed with. It reads the next frame when it has use for it,
 /// and sends a message when the one before it is out. So neither side needs a queue.
+///
+/// A server that answers a ping itself says [`WsFrame::Alive`] for it, each time. The
+/// connection sends that answer with [`poll_flush`](Self::poll_flush) before it reads the
+/// next frame, so at most one of them waits, and it has the same timeout as a message. Of a
+/// ping that the server does not tell of, the connection can bound nothing.
 ///
 /// A method that has to wait wakes the task once it can go on. For the ones that send, that
 /// is what [`write_timeout`](WebSocketOptions::write_timeout) goes by: a client that takes
@@ -156,7 +162,7 @@ pub trait WsTransport {
     /// Takes a message, after [`poll_ready`](Self::poll_ready) said that there is place.
     fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed>;
 
-    /// Sends what was taken.
+    /// Sends what was taken, and what the server answers itself.
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>>;
 }
 
@@ -201,7 +207,7 @@ pub struct WebSocketConnection {
 struct Outgoing {
     /// The message that waits for the transport.
     message: Option<WsMessage>,
-    /// Whether the last message is not out yet.
+    /// Whether the last message is not out yet, or an answer of the server itself.
     is_sending: bool,
     /// Runs while the message has to wait.
     timeout: Option<Interval>,
@@ -385,10 +391,16 @@ impl WebSocketConnection {
             }
             let next = connection.poll(
                 &mut |cx| {
-                    let frame = transport.poll_next(cx);
-                    frame.map(|frame| {
-                        frame.map(|frame| receive(frame, parts, *max_message_size, max_values))
-                    })
+                    // The server may have answered the last frame itself. No more is read
+                    // until that is out, or the client could have it pile up.
+                    if let Err(WsClosed) = ready!(outgoing.poll(transport, cx)) {
+                        return Poll::Ready(None);
+                    }
+                    let frame = ready!(transport.poll_next(cx));
+                    outgoing.is_sending = matches!(frame, Some(WsFrame::Alive));
+                    Poll::Ready(
+                        frame.map(|frame| receive(frame, parts, *max_message_size, max_values)),
+                    )
                 },
                 cx,
             );
