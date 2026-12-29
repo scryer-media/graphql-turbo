@@ -49,7 +49,7 @@ use {
         budget::{HeldMemory, Reserved},
         parser::__private::plan::Group,
         resolver_utils::{
-            later::{Counted, Later, Streamed, Told, resolve_group, response_of, stay_list, tell},
+            later::{Counted, ItemErrors, Later, Streamed, Told, resolve_group, stay_list, tell},
             outbox::{self, DueGroup, DueStream, Settled, note_told, while_wanted, within_groups},
             stage::{Announced, give, may_have_text},
         },
@@ -804,16 +804,9 @@ fn send_rows<'a>(
                 sent += 1;
             }
             out.raw("]");
+            let mut errors = ItemErrors::new(&env, ctx.path_node.as_ref());
             if sent > 0 {
-                let mut response = response_of(&env, scope.finish(out));
-                if response.data != Value::Null {
-                    // Others were resolved, but are not there to have one.
-                    let depth = place_of(ctx.path_node.as_ref()).len();
-                    response.errors.retain(|err| match err.path().get(depth) {
-                        Some(PathSegment::Index(index)) => *index < first + sent,
-                        _ => true,
-                    });
-                }
+                let response = errors.response_of(scope.finish(out), first + sent);
                 let Settled::Sent(sent) = due.settle(response) else {
                     return;
                 };
@@ -821,7 +814,7 @@ fn send_rows<'a>(
             }
             let told = tell(rest, |run| due.within(run)).await;
             due.complete(match failed {
-                Some(err) => response_of(&env, Err(err)).errors,
+                Some(err) => errors.at_end(err),
                 None => Vec::new(),
             });
             if let Some(told) = told {

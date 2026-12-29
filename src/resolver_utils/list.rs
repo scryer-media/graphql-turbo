@@ -15,6 +15,12 @@ use graphql_turbo_value::__private::Mark;
 
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::{
+    later::{Counted, ItemErrors, Later, Streamed, in_part, stay_list},
+    outbox::{DueStream, Settled},
+    stage::{Left, Rest, Until, may_have_text},
+};
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
@@ -42,15 +48,6 @@ use crate::{
         },
     },
     validation::Limits,
-};
-#[cfg(feature = "incremental-delivery")]
-use crate::{
-    QueryEnv,
-    resolver_utils::{
-        later::{Counted, Later, Streamed, in_part, response_of, stay_list},
-        outbox::{DueStream, Settled},
-        stage::{Left, Rest, Until, may_have_text},
-    },
 };
 
 /// The items of a list, however it keeps them.
@@ -963,12 +960,14 @@ async fn send_items<'a>(
             failed: None,
         },
         kept: BTreeMap::new(),
+        errors: ItemErrors::new(&env, ctx.path_node.as_ref()),
+        sent: first,
         level: SideBySide::new(scope.requested(), Siblings::Items, Order::Together),
     });
     let mut due = Some(due);
     poll_fn(|cx| {
         if let (Some(streaming), Some(stream)) = (&mut work, due.take()) {
-            due = streaming.poll(&env, stream, &mut of_items, cx);
+            due = streaming.poll(stream, &mut of_items, cx);
         }
         if due.is_none() {
             // Nothing that is left of it has a place.
@@ -993,11 +992,14 @@ fn opened() -> JsonWriter {
 
 /// The items of a stream, which are sent as soon as all before them are.
 #[cfg(feature = "incremental-delivery")]
-struct Streaming<'a> {
+struct Streaming<'a, 'e> {
     items: OneByOne<'a>,
     /// What is left of items that are to be sent, by the number that each has in
     /// [`ItemTexts::kept`]. Several may have the same one.
     kept: BTreeMap<Option<usize>, Vec<Rest<Left<'a>>>>,
+    errors: ItemErrors<'e>,
+    /// How many items of the list the client has.
+    sent: usize,
     // Dropped after the items.
     level: SideBySide<'a>,
 }
@@ -1072,19 +1074,19 @@ impl<'a> Children for OneByOne<'a> {
 }
 
 #[cfg(feature = "incremental-delivery")]
-impl<'a> Streaming<'a> {
+impl<'a> Streaming<'a, '_> {
     /// Goes on with the items, and sends those that are there. This gives the stream back
     /// unless that was all of it.
     fn poll<'d>(
         &mut self,
-        env: &QueryEnv,
         due: DueStream<'d>,
         later: &mut Later<'a>,
         cx: &mut Context<'_>,
     ) -> Option<DueStream<'d>> {
-        let polled = self.level.poll(cx, &env.limits, &mut self.items);
+        let limits = self.items.texts.scope.limits();
+        let polled = self.level.poll(cx, limits, &mut self.items);
         let ended = self.items.end(polled);
-        let Settled::Sent(due) = self.send(env, due, later, cx) else {
+        let Settled::Sent(due) = self.send(due, later, cx) else {
             return None;
         };
         let Poll::Ready(result) = ended else {
@@ -1092,7 +1094,7 @@ impl<'a> Streaming<'a> {
         };
         due.complete(match result {
             Ok(()) => Vec::new(),
-            Err(err) => response_of(env, Err(err)).errors,
+            Err(err) => self.errors.at_end(err),
         });
         None
     }
@@ -1100,7 +1102,6 @@ impl<'a> Streaming<'a> {
     /// Sends the items that are there, and what these have to tell the client.
     fn send<'d>(
         &mut self,
-        env: &QueryEnv,
         due: DueStream<'d>,
         later: &mut Later<'a>,
         cx: &mut Context<'_>,
@@ -1112,9 +1113,9 @@ impl<'a> Streaming<'a> {
         }
         let mut out = std::mem::replace(&mut texts.out, opened());
         out.raw("]");
-        texts.in_text = 0;
-        env.meter().add_bytes(AROUND);
-        let response = response_of(env, Ok(out.finish()));
+        self.sent += std::mem::take(&mut texts.in_text);
+        texts.ctx.query_env.meter().add_bytes(AROUND);
+        let response = self.errors.response_of(Ok(out.finish()), self.sent);
         let Settled::Sent(due) = due.settle(response) else {
             return Settled::Refused;
         };

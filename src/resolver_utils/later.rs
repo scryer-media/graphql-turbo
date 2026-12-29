@@ -9,7 +9,7 @@
 //! of the request.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     convert::Infallible,
     future::poll_fn,
     pin::Pin,
@@ -20,12 +20,14 @@ use std::{
 use graphql_turbo_value::{Number, Value as Literal};
 
 use crate::{
-    ContextSelectionSet, Name, QueryPathNode, Response, ServerResult, Value,
+    ContextSelectionSet, Name, PathSegment, QueryPathNode, Response, ServerError, ServerResult,
+    Value,
     budget::{
         HeldMemory, Reserved,
         side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
     },
     context::QueryEnv,
+    error_order,
     parser::{
         __private::plan::{Group, LaterDirective, Plan},
         types::{Directive, Field},
@@ -413,6 +415,82 @@ impl<'a> Streamed<'a> {
             _memory: env.requested().hold_all(more),
             _at_end: at_end,
         }))
+    }
+}
+
+/// The errors of the items of a stream, which are resolved in any order. Each goes with its
+/// item, or with what ends the stream if that is its item. The client has none for an item
+/// that it does not get.
+pub(super) struct ItemErrors<'a> {
+    env: &'a QueryEnv,
+    /// Where the number of an item is in a path.
+    at: usize,
+    /// Those of items that were not sent yet.
+    waiting: BTreeMap<usize, Vec<ServerError>>,
+}
+
+impl<'a> ItemErrors<'a> {
+    /// `env` is what the items are resolved in.
+    pub(super) fn new(env: &'a QueryEnv, list: Option<&QueryPathNode<'_>>) -> Self {
+        let mut at = 0;
+        if let Some(list) = list {
+            list.for_each(|_| at += 1);
+        }
+        Self {
+            env,
+            at,
+            waiting: BTreeMap::new(),
+        }
+    }
+
+    /// The response for the items up to the one with the number `end`.
+    pub(super) fn response_of(&mut self, items: ServerResult<Value>, end: usize) -> Response {
+        let mut response = response_of(self.env, items);
+        if response.data != Value::Null {
+            self.keep_up_to(end, &mut response.errors);
+        }
+        response
+    }
+
+    /// What a stream ends with that has no more items because of an error.
+    pub(super) fn at_end(&mut self, error: ServerError) -> Vec<ServerError> {
+        let end = self.item_of(&error).map_or(0, |item| item + 1);
+        let mut errors = response_of(self.env, Err(error)).errors;
+        // There is only one for a limit, which has room for no more.
+        if !self.env.counters().is_over(&self.env.limits) {
+            self.keep_up_to(end, &mut errors);
+        }
+        errors
+    }
+
+    fn item_of(&self, error: &ServerError) -> Option<usize> {
+        match error.path().get(self.at) {
+            Some(PathSegment::Index(item)) => Some(*item),
+            _ => None,
+        }
+    }
+
+    /// Leaves the errors of the items before `end`, with those of them that waited.
+    fn keep_up_to(&mut self, end: usize, errors: &mut Vec<ServerError>) {
+        if errors.is_empty() && self.waiting.is_empty() {
+            return;
+        }
+        for error in std::mem::take(errors) {
+            match self.item_of(&error).filter(|item| *item >= end) {
+                Some(item) => self.waiting.entry(item).or_default().push(error),
+                None => errors.push(error),
+            }
+        }
+        let mut waited = false;
+        while let Some(first) = self.waiting.first_entry()
+            && *first.key() < end
+        {
+            errors.append(&mut first.remove());
+            waited = true;
+        }
+        if waited {
+            error_order::sort_errors(errors, &self.env.prepared);
+        }
     }
 }
 

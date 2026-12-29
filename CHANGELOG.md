@@ -761,7 +761,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first of them that has all of its fields, and `DeliveredPart::sub_path` (`subPath` in the
   JSON) says where it goes if that is deeper than the object of the fragment. Nobody is told
   of a fragment that has nothing to add. Once a fragment failed, what only it asked for is
-  not resolved any further. Each fragment that asks for a field counts for
+  not resolved any further. An error of an item of a stream comes with that item. Each fragment that asks for a field counts for
   `limit_selections`.
   A field with `#[graphql(batch)]` in a deferred part is resolved for all objects of a list
   at once, and their parts come together. `@stream` does nothing for `_entities`.

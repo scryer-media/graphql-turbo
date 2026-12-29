@@ -1207,6 +1207,49 @@ fn errors_of_items() {
     }
 }
 
+/// An error of an item goes with it, also if that one waits for others when it has the error.
+/// The client has none for an item that it does not get.
+#[test]
+fn an_error_of_an_item_waits_for_it() {
+    let failed = |name: &str, column: usize, index: usize| {
+        format!(
+            r#"{{"message":"{name}","locations":[{{"line":1,"column":{column}}}],"path":["nodes",{index},"{name}"]}}"#
+        )
+    };
+    let first = r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#;
+    each("{ nodes(count: 3) @stream { slow fail } }", |mut run| {
+        run.sends(first);
+        // Each has failed by now.
+        run.waits();
+        run.gates.open("slow1");
+        for (index, slow) in [(0, "slow2"), (1, "slow3"), (2, "")] {
+            let end = if index == 2 {
+                r#""completed":[{"id":"0"}],"hasNext":false"#
+            } else {
+                r#""hasNext":true"#
+            };
+            run.sends(&format!(
+                r#"{{"incremental":[{{"id":"0","items":[{{"slow":"slow{}","fail":null}}],"errors":[{}]}}],{end}}}"#,
+                index + 1,
+                failed("fail", 34, index),
+            ));
+            run.gates.open(slow);
+        }
+        run.ends();
+    });
+    each("{ nodes(count: 3) @stream { hard fail } }", |mut run| {
+        run.sends(first);
+        run.waits();
+        run.gates.open("hard1");
+        run.sends(&format!(
+            r#"{{"completed":[{{"id":"0","errors":[{},{}]}}],"hasNext":false}}"#,
+            failed("hard", 29, 0),
+            failed("fail", 34, 0),
+        ));
+        run.ends();
+    });
+}
+
 /// Sends what is there, and then says why there is no more.
 #[track_caller]
 fn is_refused(mut run: Run, ids: usize) {
