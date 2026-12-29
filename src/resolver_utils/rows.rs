@@ -160,8 +160,6 @@ struct InRows<'a> {
 
 impl InRows<'_> {
     /// Ends the column that has the text of the objects.
-    // Apart, like `Written::write_all`.
-    #[inline(never)]
     fn end(&self, column: &mut Column, place: &Place<'_>) {
         // Whether it is too long is asked before anything else is done.
         let _ = place.scope().check_kept(&mut column.out);
@@ -606,7 +604,6 @@ impl Column {
         self
     }
 
-    #[inline(never)]
     fn make_nulls(&mut self, nullable: bool, place: &Place<'_>) {
         if nullable && let Some(cells) = &mut self.cells.any {
             for cell in cells {
@@ -660,7 +657,6 @@ impl Column {
     }
 
     /// The column as a list, one item for each of the `rows`.
-    #[inline(never)]
     fn into_list(mut self, rows: usize, scope: &WriteScope<'_>) -> ServerResult<Value> {
         // Every text has a comma before it. So if each row has the next one,
         // the list is there already but for its brackets.
@@ -2053,8 +2049,6 @@ struct Written<'r, 'o, 's> {
 
 impl<'r> Written<'r, '_, '_> {
     /// Writes each of the objects. Fails once the response is refused.
-    // Apart, as the frame of `resolve_objects` is on the stack below all that is in them.
-    #[inline(never)]
     fn write_all(
         &self,
         columns: &mut [Column],
