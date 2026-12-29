@@ -490,6 +490,22 @@ fn an_item_that_fails_without_waiting() {
     run.ends();
 }
 
+/// Those before it are sent, however long they take, and none after it goes on.
+#[test]
+fn an_item_that_fails_before_the_ones_before_it() {
+    let mut run = of_rust("{ nodes(count: 4) @stream { slow strict } }");
+    run.sends(r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#);
+    // The second one has failed now.
+    run.waits();
+    run.gates.open("slow3");
+    run.waits();
+    run.gates.open("slow1");
+    run.sends(
+        r#"{"incremental":[{"id":"0","items":[{"slow":"slow1","strict":1}]}],"completed":[{"id":"0","errors":[{"message":"strict","locations":[{"line":1,"column":34}],"path":["nodes",1,"strict"]}]}],"hasNext":false}"#,
+    );
+    run.ends();
+}
+
 #[test]
 fn a_list_of_numbers_in_two_steps() {
     each("{ nums(count: 3) @stream(initialCount: 2) }", |mut run| {
@@ -546,11 +562,11 @@ fn items_of_a_stream_have_parts() {
         assert_eq!(run.gates.calls(), ["other1", "other2", "other3", "slow1"]);
         run.gates.open("other2");
         run.sends(
-            r#"{"pending":[{"id":"2","path":["nodes",2]},{"id":"3","path":["nodes",1]}],"incremental":[{"id":"0","items":[{"other":"other2"},{"other":"other3"}]}],"completed":[{"id":"0"}],"hasNext":true}"#,
+            r#"{"pending":[{"id":"2","path":["nodes",1]},{"id":"3","path":["nodes",2]}],"incremental":[{"id":"0","items":[{"other":"other2"},{"other":"other3"}]}],"completed":[{"id":"0"}],"hasNext":true}"#,
         );
         run.waits();
-        // Numbered in the order in which their texts were there.
-        for (id, node, has_next) in [(3, 2, true), (1, 1, true), (2, 3, false)] {
+        // Numbered in the order of the list, whichever text was there first.
+        for (id, node, has_next) in [(2, 2, true), (1, 1, true), (3, 3, false)] {
             run.gates.open(&format!("slow{node}"));
             run.sends(&format!(
                 r#"{{"incremental":[{{"id":"{id}","data":{{"slow":"slow{node}"}}}}],"completed":[{{"id":"{id}"}}],"hasNext":{has_next}}}"#
@@ -729,12 +745,12 @@ fn what_the_client_is_told_counts_for_the_limit() {
     }
 }
 
-/// No more parts are begun at once than may wait, and all of them come in the end. As for the
-/// fields of an object, one of the parts is not counted.
+/// No more parts are begun at once than may wait, and all of them come in the end. Those of
+/// the items of a list count as the items do.
 #[test]
 fn parts_wait_for_their_turn() {
     for (query, at_once) in [
-        ("{ nodes(count: 6) { id ... @defer { slow } } }", 3),
+        ("{ nodes(count: 6) { id ... @defer { slow } } }", 2),
         ("{ nodes(count: 6) @stream { slow } }", 2),
     ] {
         let gates = Gates::default();
@@ -759,6 +775,119 @@ fn parts_wait_for_their_turn() {
         for id in 1..=6 {
             assert_eq!(all.matches(&format!(r#"{{"slow":"slow{id}"}}"#)).count(), 1);
         }
+    }
+}
+
+/// The parts are resolved side by side, so what they load is loaded at once.
+#[cfg(all(feature = "dataloader", feature = "tokio"))]
+#[tokio::test]
+async fn parts_load_together() {
+    use dataloader::{DataLoader, Loader};
+    use runtime::{TokioSpawner, TokioTimer};
+
+    #[derive(Clone, Default)]
+    struct Names(Arc<Mutex<Vec<Vec<i32>>>>);
+
+    impl Loader<i32> for Names {
+        type Value = String;
+        type Error = std::convert::Infallible;
+
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<String>>, Self::Error> {
+            let mut sorted = keys.to_vec();
+            sorted.sort_unstable();
+            self.0.lock().unwrap().push(sorted);
+            Ok(keys.iter().map(|key| Some(format!("n{key}"))).collect())
+        }
+    }
+
+    struct Person(i32);
+
+    #[Object]
+    impl Person {
+        async fn name(&self, ctx: &Context<'_>) -> Option<String> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            names.load_one(self.0).await.unwrap()
+        }
+    }
+
+    struct People;
+
+    #[Object]
+    impl People {
+        async fn people(&self) -> Vec<Person> {
+            (1..=5).map(Person).collect()
+        }
+    }
+
+    let names = Names::default();
+    let schema = Schema::build(People, EmptyMutation, EmptySubscription)
+        .data(DataLoader::new(
+            names.clone(),
+            TokioSpawner::current(),
+            TokioTimer::default(),
+        ))
+        .finish()
+        .unwrap();
+    for query in [
+        "{ people { __typename ... @defer { name } } }",
+        "{ people @stream { name } }",
+    ] {
+        let all = schema.execute_stream(Request::new(query).accept_parts());
+        let all: String = all.map(|it| text(&it)).collect().await;
+        for id in 1..=5 {
+            assert!(all.contains(&format!(r#"{{"name":"n{id}"}}"#)), "{all}");
+        }
+        let loads = std::mem::take(&mut *names.0.lock().unwrap());
+        assert_eq!(loads, [[1, 2, 3, 4, 5]], "{query}");
+    }
+}
+
+/// A panic goes to whoever polls the answer, as it does without parts. What was there is
+/// dropped, and the schema goes on.
+#[test]
+fn a_resolver_that_panics_in_a_part() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct Held(Arc<()>);
+
+    #[Object]
+    impl Held {
+        async fn id(&self) -> i32 {
+            1
+        }
+
+        async fn waits(&self) -> i32 {
+            std::future::pending().await
+        }
+
+        async fn panics(&self) -> i32 {
+            panic!("it panics")
+        }
+    }
+
+    struct Root(Arc<()>);
+
+    #[Object]
+    impl Root {
+        async fn held(&self) -> Vec<Held> {
+            vec![Held(self.0.clone()), Held(self.0.clone())]
+        }
+    }
+
+    let held = Arc::new(());
+    let schema = Schema::new(Root(held.clone()), EmptyMutation, EmptySubscription).unwrap();
+    let first = Arc::strong_count(&held);
+    for query in [
+        "{ held { id ... @defer { waits } ... @defer { panics } } }",
+        "{ held @stream(initialCount: 1) { id ... @defer { waits panics } } }",
+        "{ held { id ... @defer { id ... @defer { panics } } } }",
+    ] {
+        let mut all = Box::pin(schema.execute_stream(Request::new(query).accept_parts()));
+        let run = catch_unwind(AssertUnwindSafe(|| while now(all.next()).is_some() {}));
+        assert!(run.is_err(), "{query}");
+        drop(all);
+        assert_eq!(Arc::strong_count(&held), first, "{query}");
+        assert!(now(schema.execute("{ held { id } }")).is_ok());
     }
 }
 
@@ -1528,18 +1657,20 @@ mod rows {
 
     #[test]
     fn a_part_or_rows_over_a_limit() {
-        for (query, ids) in [
-            ("{ all(count: 100) @stream { inner { id } } }", 1),
+        // Room for the parts to end is taken from the limit as well.
+        for (query, ids, max_bytes) in [
+            ("{ all(count: 100) @stream { inner { id } } }", 1, 1000),
             (
                 "{ rows(count: 8) { id ... @defer { a: inner { ...F } b: inner { ...F } } } } \
                  fragment F on Row { a: id b: id c: id d: id e: id f: id g: id h: id i: id }",
                 8,
+                3300,
             ),
         ] {
             let gates = Gates::default();
             let query_object = Query(gates.clone(), Calls::default());
             let schema = Schema::build(query_object, EmptyMutation, EmptySubscription)
-                .limit_response_bytes(1000)
+                .limit_response_bytes(max_bytes)
                 .finish()
                 .unwrap();
             is_refused(

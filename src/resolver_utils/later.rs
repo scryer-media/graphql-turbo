@@ -80,12 +80,14 @@ impl Outbox {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Tells the client of a part or a stream.
-    pub(super) fn announce(
-        &self,
+    /// Tells the client of a part or a stream, which [`note_told`] is to have noted. `env` is
+    /// that of the outbox.
+    fn announce<'a>(
+        &'a self,
+        env: &'a QueryEnv,
         path: Option<&QueryPathNode<'_>>,
         label: Option<Arc<str>>,
-    ) -> Due<'_> {
+    ) -> Due<'a> {
         let mut segments = Vec::new();
         if let Some(path) = path {
             path.for_each(|segment| {
@@ -104,7 +106,11 @@ impl Outbox {
             path: segments,
             label,
         });
-        Due { outbox: self, id }
+        Due {
+            outbox: self,
+            env,
+            id,
+        }
     }
 
     /// Only for [`stage`](super::stage), as is the next one.
@@ -130,10 +136,22 @@ impl Outbox {
     }
 }
 
+/// Tells the client of a part or a stream, see [`Outbox::announce`]. `None` if there can be
+/// none.
+pub(super) fn announce<'a>(
+    env: &'a QueryEnv,
+    path: Option<&QueryPathNode<'_>>,
+    label: Option<Arc<str>>,
+) -> Option<Due<'a>> {
+    let outbox = env.later.as_deref()?;
+    Some(outbox.announce(env, path, label))
+}
+
 /// A part or a stream that the client was told of, and that is not completed.
 #[must_use]
 pub(super) struct Due<'a> {
     outbox: &'a Outbox,
+    env: &'a QueryEnv,
     id: PartId,
 }
 
@@ -175,6 +193,7 @@ impl<'a> Due<'a> {
     }
 
     pub(super) fn complete(self, errors: Vec<ServerError>) {
+        self.env.counters().give_back(MOST_AT_END, &self.env.limits);
         let mut state = self.outbox.lock();
         state.open -= 1;
         let id = self.id;
@@ -182,17 +201,26 @@ impl<'a> Due<'a> {
     }
 }
 
+/// The most that the end of a part or a stream is as JSON, if it ends because of a limit. A
+/// part has no other errors then, see [`Answer::finish`](crate::budget::Answer::finish).
+const MOST_AT_END: usize = 256;
+
 /// Notes what the client is to be told of the parts with these labels, or of the stream, of
 /// what is at `path`. That is done before its text is there, as a response with too much in
 /// it is refused before the client is told of anything.
+///
+/// All that are open when a limit is reached end with the error, so there is room for that
+/// from now on. It is given back at the end if there is no such error.
 pub(super) fn note_told<'l>(
     env: &QueryEnv,
     path: Option<&QueryPathNode<'_>>,
     labels: impl IntoIterator<Item = Option<&'l str>>,
 ) {
-    const AROUND: usize = r#"{"id":"0","path":[]},"#.len();
+    const AROUND: usize = r#"{"id":"1000000","path":[]},"#.len()
+        + r#"{"id":"1000000","data":},"#.len()
+        + r#"{"id":"1000000"},"#.len();
     const LABEL: usize = r#","label":"""#.len();
-    let mut each = AROUND;
+    let mut each = AROUND + MOST_AT_END;
     if let Some(path) = path {
         path.for_each(|segment| {
             each += match segment {
@@ -259,7 +287,8 @@ pub(super) struct Later<'a> {
 }
 
 impl<'a> Later<'a> {
-    pub(super) fn new(env: &'a QueryEnv) -> Self {
+    /// These count as others of their kind that wait.
+    pub(super) fn new(env: &'a QueryEnv, siblings: Siblings) -> Self {
         let lefts = Lefts {
             parts: None,
             told: VecDeque::new(),
@@ -267,7 +296,7 @@ impl<'a> Later<'a> {
         Self {
             kept: Vec::new(),
             lefts: Begins::new(lefts, 0),
-            level: SideBySide::new(env.requested(), Siblings::Fields, Order::Together),
+            level: SideBySide::new(env.requested(), siblings, Order::Together),
             env,
         }
     }
@@ -326,12 +355,12 @@ pub(super) fn stay_object<'a, F: Form>(
 ) -> Pinned<dyn Future<Output = ()> + Send + 'a> {
     pin(async move {
         let env = ctx.query_env;
-        let mut later = Later::new(env);
+        let mut later = Later::new(env, Siblings::Fields);
         kept.into_all().for_each(|((), rest)| later.add(rest));
-        if let Some(outbox) = env.later.as_ref().filter(|_| !parts.is_empty()) {
+        if !parts.is_empty() {
             let dues = parts
                 .iter()
-                .map(|part| outbox.announce(ctx.path_node.as_ref(), part.label.clone()));
+                .filter_map(|part| announce(env, ctx.path_node.as_ref(), part.label.clone()));
             let dues: Vec<_> = dues.collect();
             let parts = parts.iter().zip(dues).map(move |(part, due)| {
                 Told::part(pin(resolve_part::<F>(ctx, object, &part.plan, due)))
@@ -362,10 +391,10 @@ impl Owner for PartOf<'_> {
     }
 }
 
-/// Gives a value with others in it that are not done, and goes on with these.
+/// Gives a list with items in it that are not done, and goes on with these.
 pub(crate) async fn stay_values(env: &QueryEnv, value: Value, kept: Rests<'_>) -> Value {
     give(env, value).await;
-    let mut later = Later::new(env);
+    let mut later = Later::new(env, Siblings::Items);
     kept.into_all().for_each(|((), rest)| later.add(rest));
     later.run().await;
     Value::Null
@@ -375,7 +404,10 @@ pub(crate) async fn stay_values(env: &QueryEnv, value: Value, kept: Rests<'_>) -
 pub(crate) fn response_of(env: &QueryEnv, result: ServerResult<Value>) -> Response {
     let mut response = match result {
         Ok(value) => Response::new(value),
-        Err(err) => Response::from_errors(vec![err]),
+        Err(err) => {
+            env.note_failure(&err);
+            Response::from_errors(vec![err])
+        }
     };
     let uncounted = response.data.take_uncharged();
     env.finish(&mut response, uncounted);
@@ -512,10 +544,8 @@ pub(super) async fn stay_list<'a>(
 ) -> Option<Due<'a>> {
     let env = ctx.query_env;
     give(env, value).await;
-    let due = streamed.and_then(|streamed| {
-        let outbox = env.later.as_deref()?;
-        Some(outbox.announce(ctx.path_node.as_ref(), streamed.label.map(Arc::from)))
-    });
+    let due = streamed
+        .and_then(|streamed| announce(env, ctx.path_node.as_ref(), streamed.label.map(Arc::from)));
     poll_fn(|cx| {
         later.announce(cx);
         Poll::Ready(())
@@ -523,4 +553,60 @@ pub(super) async fn stay_list<'a>(
     .await;
     step_aside().await;
     due
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ErrorCode,
+        budget::{Counters, Meter, Requested, Selected},
+        validation::Limits,
+    };
+
+    /// Whatever the limits are, and whichever was reached.
+    #[test]
+    fn there_is_room_for_the_end_of_a_part() {
+        let limits = Limits {
+            response_bytes: Limits::MOST_BYTES - 1,
+            execution_errors: 0,
+            looked_at: 0,
+            selections: u32::MAX as usize - 1,
+            ..Limits::default()
+        };
+        let mut codes = Vec::new();
+        let ways: [fn(Meter<'_>, &Limits); 4] = [
+            |meter, _| meter.add_bytes(Limits::MOST_BYTES),
+            |meter, limits| {
+                meter.add_bytes(Limits::MOST_BYTES - 1);
+                meter.counters.add_looked_at(1, limits);
+            },
+            |meter, _| {
+                meter.counters.note_error(&ServerError::new("no", None));
+            },
+            |meter, limits| {
+                let _ = meter.plan(Selected::Fields, usize::MAX, limits);
+            },
+        ];
+        for refuse in ways {
+            let (counters, requested) = (Counters::default(), Requested::default());
+            refuse(Meter::new(&counters, &requested), &limits);
+            let err = counters.check(&limits).unwrap_err();
+            codes.extend(err.code);
+            let mut delivery = Delivery::default();
+            delivery.completed.push(CompletedPart {
+                id: PartId::new(u32::MAX),
+                errors: vec![err],
+            });
+            let text = serde_json::to_string(&Response::delivered(delivery)).unwrap();
+            assert!(text.len() <= MOST_AT_END, "{text}");
+        }
+        let expected = [
+            ErrorCode::ResponseTooLarge,
+            ErrorCode::TooManyLookaheadSelections,
+            ErrorCode::TooManyExecutionErrors,
+            ErrorCode::TooManySelections,
+        ];
+        assert_eq!(codes, expected);
+    }
 }

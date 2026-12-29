@@ -326,6 +326,15 @@ impl QueryEnv {
             .add_error(self.counters(), &self.limits, error);
     }
 
+    /// Notes the error that ends a part of an answer, as there may be many parts. That of the
+    /// first response, or of an event, is the only one of its kind.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn note_failure(&self, error: &ServerError) {
+        if self.answer().is_part() {
+            self.counters().note_error(error);
+        }
+    }
+
     /// Moves the errors of the fields to the response, or refuses it if there is
     /// more than the schema allows. `uncounted` is how much of the data was not noted.
     pub(crate) fn finish(&self, response: &mut Response, uncounted: usize) {

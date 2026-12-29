@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#[cfg(feature = "incremental-delivery")]
+use std::collections::BTreeMap;
 use std::{
     collections::VecDeque,
     future::poll_fn,
@@ -47,7 +49,7 @@ use crate::{
     delivery::PartContent,
     resolver_utils::{
         later::{Due, Later, Settled, Streamed, response_of, stay_list},
-        stage::{Until, may_have_text},
+        stage::{Left, Rest, Until, may_have_text},
     },
 };
 
@@ -897,7 +899,7 @@ async fn go_on<'a>(
         kept,
         ..
     } = texts;
-    let mut later = Later::new(ctx.query_env);
+    let mut later = Later::new(ctx.query_env, Siblings::Items);
     kept.into_all().for_each(|(_, item)| later.add(item));
     let due = stay_list(ctx, value, streamed.as_deref(), &mut later).await;
     let (Some(streamed), Some(due)) = (streamed, due) else {
@@ -931,31 +933,23 @@ async fn go_on<'a>(
         runs: 0,
         kept: Rests::new(),
     };
-    let level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
-    let mut of_items = Later::new(ctx.query_env);
-    // Dropped in this order.
-    let mut work = Some((texts, level));
+    let mut of_items = Later::new(ctx.query_env, Siblings::Items);
+    let mut work = Some(Streaming {
+        items: OneByOne {
+            texts,
+            failed: None,
+        },
+        kept: BTreeMap::new(),
+        level: SideBySide::new(scope.requested(), Siblings::Items, Order::Together),
+    });
     let mut due = Some(due);
     poll_fn(|cx| {
-        if let Some((texts, level)) = &mut work {
-            let polled = level.poll(cx, scope.limits(), texts);
-            let sent = due
-                .take()
-                .map(|due| texts.send(&env, due, &mut of_items, cx));
-            match (sent, polled) {
-                (Some(Settled::Sent(stream)), Poll::Pending) => due = Some(stream),
-                (Some(Settled::Sent(stream)), Poll::Ready(result)) => {
-                    stream.complete(match result {
-                        Ok(()) => Vec::new(),
-                        Err(err) => response_of(&env, Err(err)).errors,
-                    });
-                }
-                // Nothing that is left of it has a place.
-                (Some(Settled::Refused) | None, _) => {}
-            }
-            if due.is_none() {
-                work = None;
-            }
+        if let (Some(streaming), Some(stream)) = (&mut work, due.take()) {
+            due = streaming.poll(&env, stream, &mut of_items, cx);
+        }
+        if due.is_none() {
+            // Nothing that is left of it has a place.
+            work = None;
         }
         let (first, others) = (later.poll(cx), of_items.poll(cx));
         if work.is_none() && first.is_ready() && others.is_ready() {
@@ -975,8 +969,112 @@ fn opened() -> JsonWriter {
     out
 }
 
+/// The items of a stream, which are sent as soon as all before them are.
 #[cfg(feature = "incremental-delivery")]
-impl<'a> ItemTexts<'a> {
+struct Streaming<'a> {
+    items: OneByOne<'a>,
+    /// What is left of items that are to be sent, by the number that each has in
+    /// [`ItemTexts::kept`]. Several may have the same one.
+    kept: BTreeMap<Option<usize>, Vec<Rest<Left<'a>>>>,
+    // Dropped after the items.
+    level: SideBySide<'a>,
+}
+
+/// The items of a list of which an error is the last thing to say: it does not take the
+/// place of those before it.
+#[cfg(feature = "incremental-delivery")]
+struct OneByOne<'a> {
+    texts: ItemTexts<'a>,
+    /// The number of the first that failed. There are none after it.
+    failed: Option<(usize, ServerError)>,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl OneByOne<'_> {
+    /// Notes that the one with this number failed. None after it is of use, though the level
+    /// counts those that waited until it is gone.
+    fn fail(&mut self, number: usize, err: ServerError) {
+        let texts = &mut self.texts;
+        texts.after.truncate(number.saturating_sub(texts.passed));
+        self.failed = Some((number, err));
+    }
+
+    /// How it ended, once nothing before that is left.
+    fn end(&mut self, polled: Poll<ServerResult<()>>) -> Poll<ServerResult<()>> {
+        match self
+            .failed
+            .take_if(|(number, _)| *number <= self.texts.passed)
+        {
+            Some((_, err)) => Poll::Ready(Err(err)),
+            None => polled,
+        }
+    }
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl<'a> Children for OneByOne<'a> {
+    type Error = ServerError;
+    type Round = <ItemTexts<'a> as Children>::Round;
+
+    fn there(&self) -> Range<usize> {
+        self.texts.there()
+    }
+
+    fn has_room(&self, limits: &Limits) -> bool {
+        self.failed.is_none() && self.texts.has_room(limits)
+    }
+
+    fn begin(&mut self, next: &mut Next<'_>, round: &mut Self::Round) -> ServerResult<Begun> {
+        if self.failed.is_some() {
+            return Ok(Begun::All);
+        }
+        match self.texts.begin(next, round) {
+            // Nothing more is sent beyond a limit.
+            Err(err) if !self.texts.scope.is_over() => {
+                self.fail(self.texts.there().end, err);
+                Ok(Begun::All)
+            }
+            begun => begun,
+        }
+    }
+
+    fn go_on(&mut self, number: usize, cx: &mut Context<'_>) -> ServerResult<Turn> {
+        match self.texts.go_on(number, cx) {
+            Err(err) if !self.texts.scope.is_over() => {
+                self.fail(number, err);
+                Ok(Turn::Done)
+            }
+            turn => turn,
+        }
+    }
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl<'a> Streaming<'a> {
+    /// Goes on with the items, and sends those that are there. This gives the stream back
+    /// unless that was all of it.
+    fn poll<'d>(
+        &mut self,
+        env: &QueryEnv,
+        due: Due<'d>,
+        later: &mut Later<'a>,
+        cx: &mut Context<'_>,
+    ) -> Option<Due<'d>> {
+        let polled = self.level.poll(cx, &env.limits, &mut self.items);
+        let ended = self.items.end(polled);
+        let Settled::Sent(due) = self.send(env, due, later, cx) else {
+            return None;
+        };
+        let Poll::Ready(result) = ended else {
+            return Some(due);
+        };
+        due.complete(match result {
+            Ok(()) => Vec::new(),
+            Err(err) => response_of(env, Err(err)).errors,
+        });
+        None
+    }
+
     /// Sends the items that are there, and what these have to tell the client.
     fn send<'d>(
         &mut self,
@@ -985,23 +1083,30 @@ impl<'a> ItemTexts<'a> {
         later: &mut Later<'a>,
         cx: &mut Context<'_>,
     ) -> Settled<'d> {
-        if self.in_text == 0 {
+        const AROUND: usize = r#"{"id":"1000000","items":},"#.len();
+        let texts = &mut self.items.texts;
+        if texts.in_text == 0 {
             return Settled::Sent(due);
         }
-        let mut out = std::mem::replace(&mut self.out, opened());
+        let mut out = std::mem::replace(&mut texts.out, opened());
         out.raw("]");
-        self.in_text = 0;
+        texts.in_text = 0;
+        env.meter().add_bytes(AROUND);
         let response = response_of(env, Ok(out.finish()));
         let Settled::Sent(due) = due.settle(PartContent::items, response) else {
             return Settled::Refused;
         };
-        let passed = self.passed;
-        let is_sent = |number: Option<usize>| number.is_none_or(|number| number < passed);
-        for (number, item) in std::mem::take(&mut self.kept).into_all() {
-            if !is_sent(number) {
-                self.kept.push(number, item);
-            } else if let Some(told) = item.announce(cx) {
-                later.add_told(told);
+        let passed = texts.passed;
+        for (number, item) in std::mem::take(&mut texts.kept).into_all() {
+            self.kept.entry(number).or_default().push(item);
+        }
+        while let Some(first) = self.kept.first_entry()
+            && first.key().is_none_or(|number| number < passed)
+        {
+            for item in first.remove() {
+                if let Some(told) = item.announce(cx) {
+                    later.add_told(told);
+                }
             }
         }
         Settled::Sent(due)
