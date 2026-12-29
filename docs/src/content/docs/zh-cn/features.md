@@ -36,12 +36,18 @@ graphql-turbo = { version = "2.0.0", features = ["dataloader", "tokio", "graphiq
 
 | 特性 | |
 | --- | --- |
-| `chrono`、`chrono-duration`、`chrono-local`、`chrono-tz` | `chrono` 和 `chrono-tz` 的类型。 |
-| `time`、`jiff` | 这些 crate 的类型。 |
+| `time` | `time` 0.3 的 `UtcDateTime`、`Timestamp`、`OffsetDateTime`、`Date`、`Time`、`PrimitiveDateTime` 和 `Duration`。 |
+| `jiff` | `jiff` 1 的 `Timestamp`、`ZonedDateTime`、`civil::Date`、`civil::Time`、`civil::DateTime`、`SignedDuration`、`Span` 和 `tz::TimeZone`。 |
+| `chrono` | `chrono` 的 `DateTime`、`NaiveDate`、`NaiveTime` 和 `NaiveDateTime`。 |
+| `chrono-duration` | `chrono` 的 `Duration`。 |
+| `chrono-local` | 不启用 `resolvers` 时的 `DateTime<Local>`；启用 `resolvers` 时已包含它。 |
+| `chrono-tz` | `chrono-tz` 的 `Tz`。 |
 | `uuid`、`url`、`bytes`、`secrecy` | 这些 crate 的类型。`resolvers` 会启用 `bytes`。 |
 | `decimal` | crate `rust_decimal` 的 `Decimal`。 |
 | `big-numbers` | `BigInt` 和 `BigDecimal`。 |
 | `string_number` | `StringNumber`。 |
+
+新的类型只会为 `time` 和 `jiff` 添加。`chrono` 和 `chrono-tz` 已不再维护，它们的特性会保留并继续可用。各类型的标量和文本见[其他 crate 的日期和时间](scalars.md#其他-crate-的日期和时间)。
 
 ## 扩展
 

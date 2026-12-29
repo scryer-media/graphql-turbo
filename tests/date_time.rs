@@ -392,7 +392,7 @@ mod with_chrono {
             schema.execute(query).await.into_result().unwrap().data,
             value!({
                 "native": "1970-01-01T01:00:00+01:00",
-                "utc": "1970-01-01T00:00:00+00:00",
+                "utc": "1970-01-01T00:00:00Z",
                 "fixed": "1970-01-01T01:00:00+01:00",
                 "local": true,
             })
@@ -486,7 +486,7 @@ fn jiff_agrees() {
             value.subsec_nanos().into()
         );
         assert_eq!(DateTime::try_from(theirs), Ok(value));
-        let zoned = jiff::Zoned::try_from(value).unwrap();
+        let zoned = jiff::ZonedDateTime::try_from(value).unwrap();
         assert_eq!(DateTime::try_from(&zoned).unwrap().to_string(), text);
     }
     let last = read("9999-12-31T23:59:59Z");

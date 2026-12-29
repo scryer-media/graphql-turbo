@@ -24,7 +24,7 @@ title: 标量
 | `Char` | `"ä"` | 一个 Unicode 字符的文本。 | — |
 | `IpAddr` | `"127.0.0.1"`, `"::1"` | IPv4 或 IPv6 地址。 | [en.wikipedia.org](https://en.wikipedia.org/wiki/IP_address) |
 
-响应中的时间在小数点后有零位、三位、六位或九位数字，偏移量为零时写作 `Z`。
+无论 Rust 中是什么类型，`DateTime`、`LocalTime` 和 `LocalDateTime` 在响应中都只有一种文本。在规范页面允许的范围内，本库总是以三位一组写出小数部分，即零位、三位、六位或九位，偏移量为零时写作 `Z`。参数的小数部分可以是九位以内的任意位数，也可以使用 `+00:00`。
 
 ## 需要启用特性
 
@@ -33,11 +33,10 @@ title: 标量
 | `BigInt` | `"12345678901234567890"` | 整数的文本。能放进 64 位的参数也可以是数字。最多 4,096 位：`limit_big_number_digits`。 | — | `big-numbers` |
 | `BigDecimal` | `"19.90"` | 十进制数的文本，保留末尾的零。参数可以带指数，也可以是能放进 64 位的整数。限制相同。 | — | `big-numbers` |
 | `Decimal` | `"19.90"` | 最多 28 位的十进制数的文本。参数也可以是数字。 | — | `decimal` |
-| `NaiveDateTime` | `"2024-02-29T12:30:00.500"` | 不带偏移量的日期和时间。 | — | `chrono` |
-| `LocalDateTime` | `"2024-02-29T12:30:00.5"` | 不带偏移量的日期和时间。小数点和其后至少一位数字是必需的。 | — | `time` |
-| `ZonedDateTime` | `"2024-02-29T12:30:00+01:00[Europe/Vienna]"` | 带偏移量和时区的日期和时间。 | [datatracker.ietf.org](https://datatracker.ietf.org/doc/html/rfc8536) | `jiff` |
+| `LocalDateTime` | `"2024-02-29T12:30:00.500"` | 不带偏移量的 `DateTime`，限制相同。 | [scalars.graphql.org](https://scalars.graphql.org/chillicream/local-date-time.html) | `time`、`jiff`、`chrono` |
+| `ZonedDateTime` | `"2024-02-29T12:30:00+01:00[Europe/Vienna]"` | 带偏移量和时区的日期和时间。小数部分写到最后一个非零数字为止。 | [datatracker.ietf.org](https://datatracker.ietf.org/doc/html/rfc8536) | `jiff` |
 | `Span` | `"P1Y2M10DT2H30M"` | ISO 8601，可以有年和月，负值以 `-` 开头。 | [scalars.graphql.org](https://scalars.graphql.org/chillicream/duration.html) | `jiff` |
-| `TimeZone` | `"Europe/Vienna"` | IANA 时区的名称。 | [iana.org](http://www.iana.org/time-zones) | `chrono-tz` |
+| `TimeZone` | `"Europe/Vienna"` | IANA 时区的名称。 | [iana.org](http://www.iana.org/time-zones) | `jiff`、`chrono-tz` |
 | `Url` | `"https://example.com/"` | 绝对 URL。响应中是其规范化的形式。 | [url.spec.whatwg.org](https://url.spec.whatwg.org/) | `url` |
 | `StringNumber` | `"100"` | 其中的 Rust 类型的数字的文本。 | — | `string_number` |
 | `Upload` | `null` | multipart 请求中的文件，变量中它的位置是 `null`。只能用作参数。 | [github.com](https://github.com/jaydenseric/graphql-multipart-request-spec) | `multipart` |
@@ -50,16 +49,41 @@ title: 标量
 
 | 标量 | 本库或 `std` 的类型 | 其他 crate 的类型 |
 | --- | --- | --- |
-| `DateTime` | `DateTime` | `chrono::DateTime<Utc>`, `<Local>`, `<FixedOffset>`; `time::OffsetDateTime`; `jiff::Timestamp` |
-| `Date` | `Date` | `chrono::NaiveDate`; `time::Date`; `jiff::civil::Date` |
-| `LocalTime` | `LocalTime` | `chrono::NaiveTime`; `jiff::civil::Time` |
-| `Duration` | `Duration`, `std::time::Duration` | `chrono::Duration` (`chrono-duration`); `jiff::SignedDuration` |
+| `DateTime` | `DateTime` | [`time`、`jiff` 和 `chrono` 的类型](#其他-crate-的日期和时间) |
+| `Date` | `Date` | [`time`、`jiff` 和 `chrono` 的类型](#其他-crate-的日期和时间) |
+| `LocalTime` | `LocalTime` | [`time`、`jiff` 和 `chrono` 的类型](#其他-crate-的日期和时间) |
+| `Duration` | `Duration`, `std::time::Duration` | [`time`、`jiff` 和 `chrono` 的类型](#其他-crate-的日期和时间) |
 | `UUID` | `Uuid` | `uuid::Uuid` |
 | `Bytes` | `Bytes` | `bytes::Bytes` |
 | `JSON` | `Json<T>` | `serde_json::Value` |
 | `JSONObject` | `HashMap<K, V>`, `BTreeMap<K, V>` |  |
 
 `secrecy` 的 `SecretString` 和 `SecretBox<T>` 就是其中内容的标量。示例和如何定义自己的标量见[自定义标量](custom_scalars.md)。
+
+## 其他 crate 的日期和时间
+
+特性 `time` 和 `jiff` 对应这两个 crate 的 0.3 版和 1 版。同一行的类型是同一个标量，文本也相同，因此可以用一种类型替换另一种而不影响客户端，一个模式中也可以同时使用多种：
+
+| 值 | `time` | `jiff` | `chrono` | 标量 | 响应中的文本 |
+| --- | --- | --- | --- | --- | --- |
+| 时间点 | `UtcDateTime`、`Timestamp` | `Timestamp` | `DateTime<Utc>` | `DateTime` | `"2024-02-29T11:30:00Z"` |
+| 带偏移量的时间点 | `OffsetDateTime` | — | `DateTime<FixedOffset>`、`DateTime<Local>` | `DateTime` | `"2024-02-29T12:30:00+01:00"` |
+| 日期 | `Date` | `civil::Date` | `NaiveDate` | `Date` | `"2024-02-29"` |
+| 一天中的时间 | `Time` | `civil::Time` | `NaiveTime` | `LocalTime` | `"12:30:00.500"` |
+| 不带偏移量的日期和时间 | `PrimitiveDateTime` | `civil::DateTime` | `NaiveDateTime` | `LocalDateTime` | `"2024-02-29T12:30:00"` |
+| 时长 | `Duration` | `SignedDuration` | `Duration`，需要 `chrono-duration` | `Duration` | `"PT1H30M"` |
+| 可以有年和月的时长 | — | `Span` | — | `Span` | `"P1Y2M"` |
+| 时区 | — | `tz::TimeZone` | `chrono_tz::Tz`，需要 `chrono-tz` | `TimeZone` | `"Europe/Vienna"` |
+| 时区中的时间点 | — | `ZonedDateTime` | — | `ZonedDateTime` | `"2024-02-29T12:30:00+01:00[Europe/Vienna]"` |
+
+新的类型只会为 `time` 和 `jiff` 添加。特性 `chrono`、`chrono-duration`、`chrono-local` 和 `chrono-tz` 会保留并继续可用，但对应的 crate 已不再维护。
+
+这些 crate 能表示的值并不相同：
+
+- 标量无法表示的值是其字段的错误：公元 0 年之前或 9999 年之后的年份、负的 `Duration`、`chrono` 的闰秒，以及 `jiff` 中没有名称的 `TimeZone`。
+- 标量的偏移量以整分钟为单位。偏移量中的秒会被省略，时间点不变。
+- `jiff` 的 `Timestamp` 最晚是 `9999-12-30T22:00:00.999999999Z`，更晚的参数会被拒绝。
+- `jiff` 查找时区时不区分名称的大小写，`chrono-tz` 只接受准确的名称。名称需要时区数据库：`jiff` 的默认特性包含它，而本库的特性不会启用它。
 
 ## 被拒绝的值
 

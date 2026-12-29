@@ -49,7 +49,8 @@ impl Query {
         c: rust_decimal::Decimal,
         d: chrono::NaiveDateTime,
         e: time::PrimitiveDateTime,
-        f: jiff::Zoned,
+        l: jiff::civil::DateTime,
+        f: jiff::ZonedDateTime,
         g: jiff::Span,
         h: chrono_tz::Tz,
         i: url::Url,
@@ -91,7 +92,7 @@ fn the_book_has_every_scalar() {
             None => (scalar.into(), "—".into()),
         })
         .collect();
-    assert_eq!(expected.len(), 22);
+    assert_eq!(expected.len(), 21);
     assert_eq!(
         of_page(include_str!("../docs/src/content/docs/scalars.md")),
         expected
@@ -137,7 +138,8 @@ fn the_examples_are_written_as_they_are_read() {
         check::<rust_decimal::Decimal>(page);
         check::<chrono::NaiveDateTime>(page);
         check::<time::PrimitiveDateTime>(page);
-        check::<jiff::Zoned>(page);
+        check::<jiff::civil::DateTime>(page);
+        check::<jiff::ZonedDateTime>(page);
         check::<jiff::Span>(page);
         check::<chrono_tz::Tz>(page);
         check::<url::Url>(page);

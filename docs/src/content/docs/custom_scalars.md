@@ -68,7 +68,7 @@ assert_eq!(response.data, value!({ "inUtc": "2024-02-29T11:30:00.500Z" }));
 
 An argument needs an offset, `Z` or one such as `+01:00`, and has at most nine digits after the point. In a response there are none, three, six or nine, and an offset of zero is `Z`. Two dates are equal if they are the same instant.
 
-With the features `chrono`, `time` and `jiff`, `DateTime<Utc>`, `OffsetDateTime` and `Timestamp` are the same scalar, and a schema can have all of them. `TryFrom` converts between them and `DateTime`.
+With the features `time` and `jiff`, `OffsetDateTime`, `UtcDateTime` and the `Timestamp` of both are the same scalar, as is the `DateTime` of `chrono` with its feature, and a schema can have all of them. `TryFrom` converts between them and `DateTime`.
 
 `Date`, such as `"2024-02-29"`, and `LocalTime`, such as `"12:30:00.500"`, are the two parts on their own, without an offset. The `Date` of a `DateTime` is the one in UTC:
 
@@ -84,7 +84,7 @@ assert_eq!(LocalTime::parse("09:30:00")?.hour(), 9);
 # }
 ```
 
-`NaiveDate` of `chrono` and the `Date` of `time` and `jiff` are the scalar `Date`. `NaiveTime` of `chrono` and the `Time` of `jiff` are `LocalTime`.
+The `Date` of `time` and `jiff` is the scalar `Date`, and their `Time` is `LocalTime`. [Scalars](scalars.md#dates-and-times-of-other-crates) has all types of these crates, and those of `chrono`.
 
 In a dynamic schema, use `TypeRef::DATE_TIME`, `TypeRef::DATE` and `TypeRef::LOCAL_TIME`. They need no scalar to be registered.
 
@@ -116,7 +116,7 @@ assert_eq!(response.data, value!({ "twice": "PT1H30M1S" }));
 
 An argument has days of 24 hours, hours, minutes and seconds, such as `P1DT2H30M`, or weeks alone, such as `P2W`. Only seconds have a fraction, of at most nine digits. Years and months are refused, as they are not all as long, and so is a negative duration.
 
-With the feature `chrono-duration`, the `Duration` of `chrono` is the same scalar, and so is the `SignedDuration` of `jiff`. A negative one is an error at its field. The `Span` of `jiff` may have years and months and be negative, and is a scalar of its own, `Span`: `P1Y2M10DT2H30M`. In a dynamic schema, use `TypeRef::DURATION`.
+The `Duration` of `time` and the `SignedDuration` of `jiff` are the same scalar, and so is the `Duration` of `chrono` with the feature `chrono-duration`. A negative one is an error at its field. The `Span` of `jiff` may have years and months and be negative, and is a scalar of its own, `Span`: `P1Y2M10DT2H30M`. In a dynamic schema, use `TypeRef::DURATION`.
 
 ## UUIDs
 

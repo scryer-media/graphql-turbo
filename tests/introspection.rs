@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-#![cfg(all(feature = "resolvers", feature = "chrono"))]
+#![cfg(all(feature = "resolvers", feature = "jiff"))]
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::diverging_sub_expression)]
 
-use chrono::{NaiveDate, NaiveDateTime};
 use futures_util::stream::{self, Stream};
 use graphql_turbo::*;
 
@@ -1488,8 +1487,8 @@ pub async fn test_introspection_default() {
     pub struct DefaultInput {
         #[graphql(default)]
         pub str: String,
-        #[graphql(default_with = "NaiveDate::from_ymd(2016, 7, 8).and_hms(9, 10, 11)")]
-        pub date: NaiveDateTime,
+        #[graphql(default_with = "jiff::civil::date(2016, 7, 8).at(9, 10, 11, 0)")]
+        pub date: jiff::civil::DateTime,
         // a required json with no default
         pub json: Json<Value>,
         // basic default (JSON null)
@@ -1554,7 +1553,7 @@ pub async fn test_introspection_default() {
                   "kind": "NON_NULL",
                   "ofType": {
                       "kind": "SCALAR",
-                      "name": "NaiveDateTime"
+                      "name": "LocalDateTime"
                   },
                 },
               },

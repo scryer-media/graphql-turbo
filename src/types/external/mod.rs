@@ -27,6 +27,8 @@ mod decimal;
 mod duration;
 #[cfg(feature = "jiff")]
 mod jiff;
+#[cfg(feature = "jiff")]
+mod jiff_time_zone;
 #[cfg(feature = "chrono")]
 mod naive_time;
 #[cfg(feature = "secrecy")]
@@ -34,26 +36,19 @@ mod secrecy;
 #[cfg(feature = "time")]
 mod time_date;
 #[cfg(feature = "time")]
+mod time_duration;
+#[cfg(feature = "time")]
 mod time_offset_date_time;
 #[cfg(feature = "time")]
 mod time_primitive_date_time;
+#[cfg(feature = "time")]
+mod time_time;
 #[cfg(feature = "url")]
 mod url;
 #[cfg(feature = "uuid")]
 mod uuid;
 
 pub(crate) use integers::{As, Bounds, check_whole, parse_whole, plain_whole};
-
-/// Text that a format may have failed to make, which is an error at the field.
-#[cfg(feature = "time")]
-fn text_view<E: Into<crate::Error>>(
-    text: Result<String, E>,
-) -> crate::resolver_utils::View<'static> {
-    match text {
-        Ok(text) => crate::resolver_utils::View::value(crate::Value::String(text)),
-        Err(err) => crate::resolver_utils::View::error(err.into()),
-    }
-}
 
 #[cfg(all(test, feature = "time", feature = "resolvers"))]
 mod time_tests {
@@ -77,6 +72,10 @@ mod time_tests {
             let west = UtcOffset::from_hms(-1, 0, 0).unwrap_or(UtcOffset::UTC);
             PrimitiveDateTime::MAX.assume_offset(west)
         }
+
+        async fn first(&self) -> PrimitiveDateTime {
+            PrimitiveDateTime::MIN
+        }
     }
 
     #[tokio::test]
@@ -91,12 +90,16 @@ mod time_tests {
         );
         assert_eq!(response.errors[0].locations(), [Pos { line: 1, column: 8 }]);
 
+        // It is of the year 10000 in UTC, and not where it is.
         let response = schema.execute("{ last }").await;
+        let last = "9999-12-31T23:59:59.999999999-01:00";
+        assert_eq!(response.data, value!({ "last": last }));
+        let response = schema.execute("{ first }").await;
         assert_eq!(response.data, Value::Null);
         assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
     }
 
-    /// The text that the crate `time` makes, for all that go another way.
+    /// Both ways to write one give the same.
     #[test]
     fn a_time_is_written_as_its_value() {
         fn check(value: impl ScalarType) {
@@ -123,7 +126,6 @@ mod time_tests {
                 );
             }
         }
-        check(date!(-0044 - 03 - 15).midnight());
     }
 }
 

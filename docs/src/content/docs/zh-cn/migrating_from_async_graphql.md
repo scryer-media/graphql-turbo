@@ -594,10 +594,10 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 - 用空格代替`T`：`2024-02-29 12:30:00Z`。
 - 闰秒：`2016-12-31T23:59:60Z`。
-- 方括号中的时区：`2024-02-29T12:30:00+01:00[Europe/Vienna]`。`jiff::Zoned`仍然接受。
+- 方括号中的时区：`2024-02-29T12:30:00+01:00[Europe/Vienna]`。`jiff::ZonedDateTime`仍然接受。
 - 小数点后超过九位，以及不是四位数的年份。
 
-输出没有变化，但标量无法表示的日期会在其字段上报错：公元 0 年之前或 9999 年之后的年份，以及闰秒。SDL 中该标量的`@specifiedBy`和描述与以前不同。
+无论类型来自哪个 crate，一个时间点在响应中只有一种文本：小数部分三位一组，偏移量为零时写作`Z`（`chrono`以前写作`+00:00`），`time::OffsetDateTime`保留其偏移量（以前会转换为 UTC）。它们是同一时间点，读取 RFC 3339 的程序两者都接受。请检查客户端如何读取：Python 3.11 之前的`datetime.fromisoformat`不能读取`Z`，Java 12 之前的`Instant.parse`不能读取`+00:00`。标量无法表示的日期会在其字段上报错：公元 0 年之前或 9999 年之后的年份，以及闰秒。SDL 中该标量的`@specifiedBy`和描述与以前不同。
 
 单独的日期和时间也各有一个名称和一种格式。如果客户端在变量中写了它们的名称，则需要修改：
 
@@ -605,10 +605,13 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 | --- | --- | --- |
 | `chrono::NaiveDate` | `NaiveDate` | `Date` |
 | `chrono::NaiveTime` | `NaiveTime` | `LocalTime` |
+| `chrono::NaiveDateTime` | `NaiveDateTime` | `LocalDateTime` |
 | `jiff::civil::Time` | `Time` | `LocalTime` |
 | `jiff::Span` | `Duration` | `Span` |
 
-`Date`参数由四位数的年份、两位数的月份和两位数的日组成。`LocalTime`参数必须包含秒，小数点后最多九位，不接受闰秒。
+`Date`参数由四位数的年份、两位数的月份和两位数的日组成。`LocalTime`参数必须包含秒，小数点后最多九位，不接受闰秒。`LocalDateTime`参数是两者以`T`相连。`time::PrimitiveDateTime`以前就叫这个名称，现在不再要求小数部分。
+
+`jiff`的类型是其 1 版的类型，其中`Zoned`改名为`ZonedDateTime`；`time`的类型需要 0.3.55 或更高版本。
 
 `bytes::Bytes`是 base64 文本，不再是数字列表，现在也可以作为参数发送。
 
@@ -669,6 +672,35 @@ assert!(at("2024-02-29T12:30:00Z").await.is_ok());
 assert!(at("2024-02-29 12:30:00Z").await.is_err());
 # }
 ```
+
+### 从 `chrono` 迁移
+
+`chrono` 和 `chrono-tz` 已不再维护。它们的特性会保留，新的类型只会为 `time` 和 `jiff` 添加。迁移时启用 `time` 或 `jiff`，并修改 Rust 中的类型。模式中的名称和响应中的文本不变；由于这些类型是同一个标量，在逐个字段修改期间，一个模式可以同时使用两者。对应的类型以及各 crate 无法表示的值见[其他 crate 的日期和时间](scalars.md#其他-crate-的日期和时间)。
+
+```rust
+# extern crate graphql_turbo;
+# extern crate jiff;
+# extern crate tokio;
+# use graphql_turbo::*;
+# struct Query;
+#[Object]
+impl Query {
+    // It was `at: chrono::DateTime<Utc>` and `day: chrono::NaiveDate`.
+    async fn day(&self, at: jiff::Timestamp) -> jiff::civil::Date {
+        at.to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
+    }
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute(r#"{ day(at: "2024-02-29T23:30:00-05:00") }"#).await;
+assert_eq!(response.into_result().unwrap().data, value!({ "day": "2024-03-01" }));
+# }
+```
+
+- `DateTime<FixedOffset>` 和 `DateTime<Local>` 保留偏移量。`time::OffsetDateTime` 也保留，而 `jiff::Timestamp` 以 UTC 写出。
+- `time` 和 `jiff` 的类型可以读取 `chrono::DateTime<Utc>` 的游标，客户端可以从已有的游标继续。
+- 使用 `jiff::tz::TimeZone` 时，请以默认特性依赖 `jiff`，其中包含时区的名称。
 
 ### 其他只有一种格式的标量
 
@@ -3567,6 +3599,8 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 | `WsMessage::Close(1000, ..)`、`unwrap_text`、`unwrap_close` | [`WsCloseCode`、`into_text` 和 `into_close`](#请求的选项)。新增变体 `Part`、`Ping` 和 `Pong` |
 | 只通过 axum 集成的特性 `ws` 得到 `SinkExt` 的 crate | 启用 `futures-util` 的 `sink` |
 | 低于 0.8.9 的 `axum` | 0.8 系列的 0.8.9 或更高版本 |
+| `jiff` 0.2 | `jiff` 1，其中 `Zoned` 改名为 `ZonedDateTime` |
+| 低于 0.3.55 的 `time` | 0.3 系列的 0.3.55 或更高版本 |
 | `Tracing::config().with_document(true).with_trace_scalars(true)`、`TracingConfig`、`OpenTelemetry` 的设置方法 | [`with_options(TellOptions::new().with_document(true).with_scalars(true))`](#tracing-扩展) |
 
 ### `finish` 会拒绝的内容
@@ -3617,6 +3651,9 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 | JSON 中超过 10,000 个值的 `OpaqueCursor` 会被拒绝，其错误是 `connection::OpaqueCursorError` | 无需处理 |
 | `Value::Rendered` 不等于 `Value::Binary` | 与列表比较 |
 | `Logger` 不写入文档和错误的文字 | `Logger::with_options(TellOptions::new().with_document(true).with_error_messages(true))` |
+| `chrono::NaiveDateTime` 的标量由 `NaiveDateTime` 改名为 `LocalDateTime`，不接受闰秒，年份为四位 | 修改客户端变量中的名称 |
+| [时间点只有一种文本](#日期只有一种格式)：`chrono` 的类型写作 `Z` 而不是 `+00:00`，`time` 和 `jiff` 的小数部分三位一组，`time::OffsetDateTime` 保留偏移量 | 按 RFC 3339 读取，以上写法都符合它 |
+| `time::PrimitiveDateTime` 的小数部分为零时不再写出，以前写作 `.0` | 同上 |
 
 ### 动态模式
 

@@ -872,7 +872,7 @@ impl Registry {
 
     /// Adds a type unless it is there, and returns its qualified name.
     #[inline(never)]
-    fn create_named(
+    pub(crate) fn create_named(
         &mut self,
         f: &mut dyn FnMut(&mut Registry) -> MetaType,
         type_id: MetaTypeId,

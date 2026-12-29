@@ -7,19 +7,19 @@ Use a derived field to expose the same calculation in a second format. The gener
 Here `date_rfc3339` is derived from `date_rfc2822`, and there is a `From` between the two types:
 
 ```rust
-# extern crate chrono;
-# use chrono::Utc;
+# extern crate jiff;
+# use jiff::Timestamp;
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
-struct DateRFC3339(chrono::DateTime<Utc>);
-struct DateRFC2822(chrono::DateTime<Utc>);
+struct DateRFC3339(Timestamp);
+struct DateRFC2822(Timestamp);
 
 #[Scalar]
 impl ScalarType for DateRFC3339 {
   fn parse(value: Value) -> InputValueResult<Self> { todo!() } 
 
   fn to_value(&self) -> Value {
-    Value::String(self.0.to_rfc3339())
+    Value::String(self.0.to_string())
   }
 }
 
@@ -28,7 +28,7 @@ impl ScalarType for DateRFC2822 {
   fn parse(value: Value) -> InputValueResult<Self> { todo!() } 
 
   fn to_value(&self) -> Value {
-    Value::String(self.0.to_rfc2822())
+    Value::String(self.0.strftime("%a, %d %b %Y %T %z").to_string())
   }
 }
 
