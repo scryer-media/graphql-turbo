@@ -211,3 +211,7 @@ By default, actix-web takes a client that closes its connection for one that has
 Without this setting, the part that is sent when there was nothing else for 30 seconds bounds how long that takes. `MultipartResponseOptions::keepalive_interval` sets a shorter interval. The setting is one of `HttpServer`, so the integration cannot make it for you. It is for HTTP/1 only.
 
 Over HTTP/2, actix-web notices that a client left only when it sends something to it. So a subscription, or a response in parts, ends with the next part that is sent, at the latest with the one that is sent when there was nothing else for 30 seconds. A query with one response runs to its end.
+
+## HTTP/2
+
+This integration does not turn on the feature `http2` of actix-web. If you turn it on, actix-web serves HTTP/2 with the crate `h2` 0.3, which has the advisory [RUSTSEC-2026-0258](https://rustsec.org/advisories/RUSTSEC-2026-0258) and no release that fixes it: the fix is in `h2` 0.4.16. Until actix-web uses that, serve HTTP/1 from actix-web and let a proxy in front of it speak HTTP/2 with clients.

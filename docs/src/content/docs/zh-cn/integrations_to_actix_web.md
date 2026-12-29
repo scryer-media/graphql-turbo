@@ -211,3 +211,7 @@ HttpServer::new(move || {
 没有这项设置时，30 秒没有其他内容就会发送的那个部分限制了这需要多久。`MultipartResponseOptions::keepalive_interval` 可以设置更短的间隔。这是 `HttpServer` 的设置，因此集成无法替你完成。它只用于 HTTP/1。
 
 使用 HTTP/2 时，actix-web 只有在向客户端发送内容时才会发现它已经离开。因此订阅或分部分的响应会在发送下一个部分时结束，最迟是 30 秒没有其他内容时发送的那个部分。只有一个响应的查询会运行到结束。
+
+## HTTP/2
+
+本集成不会开启 actix-web 的 `http2` 特性。如果你开启它，actix-web 会用 `h2` 0.3 提供 HTTP/2，而该版本有安全公告 [RUSTSEC-2026-0258](https://rustsec.org/advisories/RUSTSEC-2026-0258)，并且没有修复它的发布：修复在 `h2` 0.4.16 中。在 actix-web 使用该版本之前，请让 actix-web 提供 HTTP/1，并由它前面的代理与客户端使用 HTTP/2。
