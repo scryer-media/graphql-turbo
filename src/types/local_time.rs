@@ -10,7 +10,7 @@ use super::{
 ///
 /// It is text both ways, the `partial-time` of [RFC 3339], as the scalar's
 /// [specification] has it. No feature has to be turned on for it. The times of
-/// `chrono` and `jiff` are the same scalar, and are converted with `TryFrom`.
+/// `time`, `jiff` and `chrono` are the same scalar, and are converted with `TryFrom`.
 ///
 /// Up to nine digits of a second are read, and a text with more is refused rather
 /// than rounded. They are written in groups of three, as many as are needed, and

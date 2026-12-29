@@ -109,6 +109,25 @@ changes of 1.0.0 to make as well. The
 - A field, an argument, an input field and an enum value take less in the registry: 96, 112
   and 64 bytes, from 336, 208 and 136, and a type takes 152. What few of them have takes
   memory only for those.
+- `chrono::NaiveDateTime` is the scalar `LocalDateTime`, and was `NaiveDateTime`. A client
+  that names it in a variable has to change that. An argument has a year of four digits, no
+  leap second and at most nine digits after the point, and a value beyond that is an error
+  at its field. `time::PrimitiveDateTime` was `LocalDateTime` already. Its argument needs no
+  digit after the point any more, and a response has none if they are zero, where it had
+  `.0`. The scalar has the `@specifiedBy`
+  <https://scalars.graphql.org/chillicream/local-date-time.html>.
+- A `DateTime`, a `LocalTime` and a `LocalDateTime` have one text in a response, whether the
+  type is one of this crate, `time`, `jiff` or `chrono`. The digits after the point are in
+  groups of three, as many as are needed: `12:30:00.500Z` where `time` and `jiff` had
+  `12:30:00.5Z`. An offset of zero is `Z`, where `chrono` had `+00:00`. A
+  `time::OffsetDateTime` is written with its offset, and was converted to UTC. These are
+  the same instants, and all are text of RFC 3339. Check how your clients read them:
+  `datetime.fromisoformat` of Python before 3.11 does not read `Z`, and `Instant.parse` of
+  Java before 12 does not read `+00:00`.
+- The feature `jiff` is for `jiff` 1, and was for 0.2. Its `Zoned` is now `ZonedDateTime`, as
+  the scalar was already.
+- The feature `time` needs `time` 0.3.55 or later.
+- The scalar `TimeZone` has a description.
 
 #### Guards
 
@@ -473,6 +492,8 @@ changes of 1.0.0 to make as well. The
   the text of an error are there with `Logger::with_options`.
 - `ApolloTracing` measures with a clock that is never set back. `startTime` and `endTime` are
   the time of day as before, and each `duration` is a number, never `null` or negative.
+- The feature `apollo_tracing` does not build `chrono` any more. `startTime` and `endTime` of
+  `ApolloTracing` end in `Z`, and ended in `+00:00`.
 
 ### Fixed
 
@@ -814,6 +835,16 @@ changes of 1.0.0 to make as well. The
   limit, and `Extension::wants_limits_used`, which has to say `true` for that.
 - `Response::all_errors`, all errors of a response, those in its parts as well.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
+- Scalars for `time::UtcDateTime` and `time::Timestamp`, which are a `DateTime`, for
+  `time::Time`, a `LocalTime`, and for `time::Duration`, a `Duration`.
+- Scalars for `jiff::civil::DateTime`, which is a `LocalDateTime`, and for
+  `jiff::tz::TimeZone`, a `TimeZone`. A time zone without a name is an error at its field.
+- Cursors that are a `time::OffsetDateTime`, a `time::UtcDateTime` or a `time::Timestamp`.
+  They have the text of those of `chrono::DateTime<Utc>`, and read them.
+- New scalars and what else is new for dates and times is for `time` and `jiff` only from now
+  on. The features `chrono`, `chrono-duration`, `chrono-local` and `chrono-tz` stay and keep
+  working, for crates that are no longer maintained. The migration guide has how to
+  [move from `chrono`](docs/src/content/docs/migrating_from_async_graphql.md#moving-from-chrono).
 
 #### `@defer` and `@stream`
 

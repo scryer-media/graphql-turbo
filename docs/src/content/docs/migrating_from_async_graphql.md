@@ -594,10 +594,10 @@ The `DateTime` of `chrono`, `time` and `jiff` is one scalar, which the library h
 
 - A space in place of the `T`: `2024-02-29 12:30:00Z`.
 - A leap second: `2016-12-31T23:59:60Z`.
-- A time zone in brackets: `2024-02-29T12:30:00+01:00[Europe/Vienna]`. `jiff::Zoned` still takes one.
+- A time zone in brackets: `2024-02-29T12:30:00+01:00[Europe/Vienna]`. `jiff::ZonedDateTime` still takes one.
 - More than nine digits after the point, and a year that has not four digits.
 
-What is written has not changed, except that a date the scalar has no text for is an error at its field: one in a year before 0 or after 9999, and a leap second. In the SDL, `@specifiedBy` and the description of the scalar are others.
+A response has one text for an instant, whichever crate the type is of. The digits after the point are in groups of three, an offset of zero is `Z` where `chrono` wrote `+00:00`, and `time::OffsetDateTime` keeps its offset where it was converted to UTC. They are the same instants, and a reader of RFC 3339 takes both. Check how your clients read them: `datetime.fromisoformat` of Python before 3.11 does not read `Z`, and `Instant.parse` of Java before 12 does not read `+00:00`. A date that the scalar has no text for is an error at its field: one in a year before 0 or after 9999, and a leap second. In the SDL, `@specifiedBy` and the description of the scalar are others.
 
 A date and a time on their own have one name and one format each, too. For clients that name them in their variables, that is a change:
 
@@ -605,10 +605,13 @@ A date and a time on their own have one name and one format each, too. For clien
 | --- | --- | --- |
 | `chrono::NaiveDate` | `NaiveDate` | `Date` |
 | `chrono::NaiveTime` | `NaiveTime` | `LocalTime` |
+| `chrono::NaiveDateTime` | `NaiveDateTime` | `LocalDateTime` |
 | `jiff::civil::Time` | `Time` | `LocalTime` |
 | `jiff::Span` | `Duration` | `Span` |
 
-An argument of `Date` has a year of four digits, a month and a day of two. One of `LocalTime` has seconds, at most nine digits after the point, and no leap second.
+An argument of `Date` has a year of four digits, a month and a day of two. One of `LocalTime` has seconds, at most nine digits after the point, and no leap second. One of `LocalDateTime` is the two with a `T` between them. `time::PrimitiveDateTime` had that name before, and needs no digit after the point any more.
+
+The types of `jiff` are those of its version 1, where `Zoned` is `ZonedDateTime`, and those of `time` need its version 0.3.55 or later.
 
 A `bytes::Bytes` is base64 text, and no longer a list of numbers. An argument of it can be sent now.
 
@@ -669,6 +672,35 @@ assert!(at("2024-02-29T12:30:00Z").await.is_ok());
 assert!(at("2024-02-29 12:30:00Z").await.is_err());
 # }
 ```
+
+### Moving from `chrono`
+
+`chrono` and `chrono-tz` are no longer maintained. Their features stay, and new types are added for `time` and `jiff` only. To move, turn on `time` or `jiff` and change the types in Rust. The names in the schema and the text in responses stay, and as the types are one scalar, a schema can have both while you change one field after the other. [Dates and times of other crates](scalars.md#dates-and-times-of-other-crates) has the type for each, and what a crate cannot hold.
+
+```rust
+# extern crate graphql_turbo;
+# extern crate jiff;
+# extern crate tokio;
+# use graphql_turbo::*;
+# struct Query;
+#[Object]
+impl Query {
+    // It was `at: chrono::DateTime<Utc>` and `day: chrono::NaiveDate`.
+    async fn day(&self, at: jiff::Timestamp) -> jiff::civil::Date {
+        at.to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
+    }
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute(r#"{ day(at: "2024-02-29T23:30:00-05:00") }"#).await;
+assert_eq!(response.into_result().unwrap().data, value!({ "day": "2024-03-01" }));
+# }
+```
+
+- `DateTime<FixedOffset>` and `DateTime<Local>` keep an offset. `time::OffsetDateTime` does too, and a `jiff::Timestamp` is written in UTC.
+- A cursor of `chrono::DateTime<Utc>` is read by the types of `time` and `jiff`, so clients can go on from one that they have.
+- For `jiff::tz::TimeZone`, depend on `jiff` with its default features, which have the names of the time zones.
 
 ### Other scalars with one format
 
@@ -3567,6 +3599,8 @@ These are the breaks between 1.0.0 and 2.0.0. An application that comes from asy
 | `WsMessage::Close(1000, ..)`, `unwrap_text`, `unwrap_close` | [A `WsCloseCode`, `into_text` and `into_close`](#the-options-of-requests). The variants `Part`, `Ping` and `Pong` are new |
 | `SinkExt` in a crate that has it only through the feature `ws` of the axum integration | Turn on `sink` of `futures-util` |
 | `axum` below 0.8.9 | 0.8.9 or later of 0.8 |
+| `jiff` 0.2 | `jiff` 1, where `Zoned` is `ZonedDateTime` |
+| `time` below 0.3.55 | 0.3.55 or later of 0.3 |
 | `Tracing::config().with_document(true).with_trace_scalars(true)`, `TracingConfig`, the setters of `OpenTelemetry` | [`with_options(TellOptions::new().with_document(true).with_scalars(true))`](#the-extension-tracing) |
 
 ### What `finish` refuses
@@ -3617,6 +3651,9 @@ These are the breaks between 1.0.0 and 2.0.0. An application that comes from asy
 | An `OpaqueCursor` with more than 10,000 values in its JSON is refused. Its error is `connection::OpaqueCursorError` | Nothing |
 | `Value::Rendered` does not equal a `Value::Binary` | Compare with the list |
 | `Logger` writes no document and no text of an error | `Logger::with_options(TellOptions::new().with_document(true).with_error_messages(true))` |
+| `chrono::NaiveDateTime` is the scalar `LocalDateTime`, which was `NaiveDateTime`, and has no leap second and a year of four digits | Change the name where a client has it in a variable |
+| [One text for an instant](#dates-have-one-format): `Z` for a `chrono` type where it was `+00:00`, digits in groups of three for `time` and `jiff`, and `time::OffsetDateTime` with its offset | Read them as RFC 3339, which has all of these |
+| A `time::PrimitiveDateTime` has no digits after the point if they are zero, where it had `.0` | The same |
 
 ### Dynamic schemas
 
@@ -3669,7 +3706,7 @@ assert_eq!(data["version"], Value::from("1.0"));
 - [Codes for errors](error_handling.md): `Error::coded` gives an error one of the codes, and `SchemaBuilder::map_errors` sees each error once before it is sent, to hide the text of internal ones or to log them.
 - `RequestOptions` and `MultipartOptions` have all limits of requests in one place, for [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md).
 - `Lookahead::on::<T>()` and `Lookahead::for_type` ask what is selected for one type of an [interface or a union](context.md#interfaces-and-unions). Without them `look_ahead` still answers for any type, so a resolver that loads by it may read more than a request needs.
-- [Conditional GET requests](http_requests.md#requests-for-what-has-changed): with `RequestOptions::conditional_get(true)`, a response has an `ETag`, and a client that has it already gets the status 304.
+- [Conditional GET requests](cache_control.md#requests-for-what-has-changed): with `RequestOptions::conditional_get(true)`, a response has an `ETag`, and a client that has it already gets the status 304.
 - `Extension::wants` and `Extension::has_resolve` say which fields an [extension](extensions.md) is told of. One that is told of few costs less.
 - The feature `sonic-rs`. Responses are written by this library itself with either engine, so the choice is about reading: request bodies, variables, and JSON scalars. It can pay off for a server that reads large ones, and makes little difference for small queries. Measure it with your own requests. `serde_json` is still built if `axum` has its feature `json`, and always with `actix-web`.
 - The features `hash-rapidhash` and `hash-siphash`. The default is foldhash, which is fast and has a random seed in each process. Take `hash-siphash` if your policy asks for the hasher of the standard library.

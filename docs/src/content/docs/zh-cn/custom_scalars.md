@@ -68,7 +68,7 @@ assert_eq!(response.data, value!({ "inUtc": "2024-02-29T11:30:00.500Z" }));
 
 参数必须带有偏移量，即`Z`或`+01:00`这样的形式，小数点后最多九位。响应中小数部分为零、三、六或九位，偏移量为零时写作`Z`。两个日期表示同一时间点时相等。
 
-启用特性`chrono`、`time`和`jiff`后，`DateTime<Utc>`、`OffsetDateTime`和`Timestamp`是同一个标量，可以在一个模式中同时使用，并通过`TryFrom`与`DateTime`互相转换。
+启用特性`time`和`jiff`后，`OffsetDateTime`、`UtcDateTime`以及两者的`Timestamp`是同一个标量，启用`chrono`后它的`DateTime`也是，可以在一个模式中同时使用，并通过`TryFrom`与`DateTime`互相转换。
 
 `Date`（如`"2024-02-29"`）和`LocalTime`（如`"12:30:00.500"`）是单独的两部分，不带偏移量。由`DateTime`得到的`Date`是 UTC 日期：
 
@@ -84,7 +84,7 @@ assert_eq!(LocalTime::parse("09:30:00")?.hour(), 9);
 # }
 ```
 
-`chrono`的`NaiveDate`以及`time`和`jiff`的`Date`是标量`Date`。`chrono`的`NaiveTime`和`jiff`的`Time`是标量`LocalTime`。
+`time`和`jiff`的`Date`是标量`Date`，它们的`Time`是标量`LocalTime`。这些 crate 以及`chrono`的所有类型见[标量](scalars.md#其他-crate-的日期和时间)。
 
 在动态模式中使用`TypeRef::DATE_TIME`、`TypeRef::DATE`和`TypeRef::LOCAL_TIME`，无需注册标量。
 
@@ -116,7 +116,7 @@ assert_eq!(response.data, value!({ "twice": "PT1H30M1S" }));
 
 参数由 24 小时的天、小时、分钟和秒组成，如`P1DT2H30M`，或者只有周，如`P2W`。只有秒可以带小数，最多九位。年和月的长度不固定，因此会被拒绝，负的时长也会被拒绝。
 
-启用`chrono-duration`特性后，`chrono`的`Duration`是同一个标量，`jiff`的`SignedDuration`也是。负值是其字段的错误。`jiff`的`Span`可以包含年和月，也可以为负，是单独的标量`Span`：`P1Y2M10DT2H30M`。在动态模式中使用`TypeRef::DURATION`。
+`time`的`Duration`和`jiff`的`SignedDuration`是同一个标量，启用`chrono-duration`特性后，`chrono`的`Duration`也是。负值是其字段的错误。`jiff`的`Span`可以包含年和月，也可以为负，是单独的标量`Span`：`P1Y2M10DT2H30M`。在动态模式中使用`TypeRef::DURATION`。
 
 ## UUID
 

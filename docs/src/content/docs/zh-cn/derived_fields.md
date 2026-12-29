@@ -7,19 +7,19 @@ title: 派生字段
 这里的 `date_rfc3339` 派生自 `date_rfc2822`，两个类型之间有 `From`：
 
 ```rust
-# extern crate chrono;
-# use chrono::Utc;
+# extern crate jiff;
+# use jiff::Timestamp;
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
-struct DateRFC3339(chrono::DateTime<Utc>);
-struct DateRFC2822(chrono::DateTime<Utc>);
+struct DateRFC3339(Timestamp);
+struct DateRFC2822(Timestamp);
 
 #[Scalar]
 impl ScalarType for DateRFC3339 {
   fn parse(value: Value) -> InputValueResult<Self> { todo!() } 
 
   fn to_value(&self) -> Value {
-    Value::String(self.0.to_rfc3339())
+    Value::String(self.0.to_string())
   }
 }
 
@@ -28,7 +28,7 @@ impl ScalarType for DateRFC2822 {
   fn parse(value: Value) -> InputValueResult<Self> { todo!() } 
 
   fn to_value(&self) -> Value {
-    Value::String(self.0.to_rfc2822())
+    Value::String(self.0.strftime("%a, %d %b %Y %T %z").to_string())
   }
 }
 

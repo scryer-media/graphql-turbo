@@ -3,15 +3,14 @@
 
 use std::{
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
-use chrono::{DateTime, Utc};
 use futures_util::lock::Mutex;
 use serde_core::{Serialize, Serializer, ser::SerializeMap};
 
 use crate::{
-    Response, ServerResult, Value,
+    DateTime, Response, ServerResult, Value,
     extensions::{
         BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve,
         ResolveInfo,
@@ -45,6 +44,12 @@ fn nanoseconds(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }
 
+/// The time of the clock in UTC. It is `null` for a clock whose year does not have four
+/// digits, as RFC 3339 has no text for that.
+fn now() -> Option<DateTime> {
+    DateTime::try_from(SystemTime::now()).ok()
+}
+
 /// Apollo tracing extension for performance tracing
 ///
 /// Apollo Tracing works by including data in the extensions field of the
@@ -66,7 +71,7 @@ impl ExtensionFactory for ApolloTracing {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(ApolloTracingExtension {
             inner: Mutex::new(Inner {
-                start_time: Utc::now(),
+                start_time: now(),
                 start: Instant::now(),
                 started: 0,
                 resolves: Default::default(),
@@ -79,7 +84,7 @@ impl ExtensionFactory for ApolloTracing {
 const MAX_RESOLVERS: usize = 10_000;
 
 struct Inner {
-    start_time: DateTime<Utc>,
+    start_time: Option<DateTime>,
     /// The same time. What takes how long goes by it, as the clock of the machine may be
     /// set in between.
     start: Instant,
@@ -102,7 +107,7 @@ impl Extension for ApolloTracingExtension {
         Box::pin(async move {
             {
                 let mut inner = self.inner.lock().await;
-                inner.start_time = Utc::now();
+                inner.start_time = now();
                 inner.start = Instant::now();
                 inner.started = 0;
                 inner.resolves.clear();
@@ -110,7 +115,7 @@ impl Extension for ApolloTracingExtension {
             let resp = next.run(ctx, operation_name).await;
 
             let mut inner = self.inner.lock().await;
-            let (end_time, duration) = (Utc::now(), inner.start.elapsed());
+            let (end_time, duration) = (now(), inner.start.elapsed());
             // Nor is what is resolved after the response, for `@defer` and `@stream`.
             inner.started = MAX_RESOLVERS;
             // A subscription has the same extension for the next response.
@@ -120,8 +125,8 @@ impl Extension for ApolloTracingExtension {
                 "tracing",
                 value!({
                     "version": 1,
-                    "startTime": inner.start_time.to_rfc3339(),
-                    "endTime": end_time.to_rfc3339(),
+                    "startTime": inner.start_time,
+                    "endTime": end_time,
                     "duration": nanoseconds(duration),
                     "execution": {
                         "resolvers": resolves
@@ -234,6 +239,28 @@ mod tests {
         let each: Vec<_> = events.iter().map(resolvers).collect();
         assert_eq!(each.len(), 3);
         assert!(each.iter().all(|count| *count == each[0]), "{each:?}");
+    }
+
+    #[tokio::test]
+    async fn the_times_are_those_of_the_clock_in_utc() {
+        let schema = Schema::build(Query, EmptyMutation, Events)
+            .extension(ApolloTracing)
+            .finish()
+            .unwrap();
+        let before = now();
+        let response = schema.execute("{ items(count: 1) { id } }").await;
+        let after = now();
+        let Some(Value::Object(tracing)) = response.extensions.get("tracing") else {
+            panic!("no tracing");
+        };
+        let [start, end] = ["startTime", "endTime"].map(|name| match tracing.get(name) {
+            Some(Value::String(text)) => {
+                assert!(text.ends_with('Z'), "{text}");
+                Some(DateTime::parse(text).unwrap())
+            }
+            other => panic!("{name}: {other:?}"),
+        });
+        assert!(before <= start && start <= end && end <= after);
     }
 
     #[cfg(feature = "incremental-delivery")]

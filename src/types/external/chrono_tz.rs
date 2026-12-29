@@ -5,6 +5,7 @@ use chrono_tz::Tz;
 
 use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
+/// The name of a time zone of the IANA, such as `Europe/Vienna`.
 #[Scalar(
     internal,
     name = "TimeZone",
