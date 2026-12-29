@@ -1996,7 +1996,7 @@ mod values {
 /// Which types there are, for whom, and what a value of several of them has.
 mod shapes {
     use graphql_turbo::{
-        EmptySubscription, GuardExt, InputObject, Interface, Object, Schema, SimpleObject, Union,
+        GuardExt, InputObject, Interface, Object, Schema, SimpleObject, Subscription, Union,
     };
 
     use super::*;
@@ -2092,6 +2092,15 @@ mod shapes {
         }
     }
 
+    struct Events;
+
+    #[Subscription(name = "Subscription", visible = "is_admin")]
+    impl Events {
+        async fn ticks(&self) -> impl Stream<Item = i32> + use<> {
+            stream::iter([1])
+        }
+    }
+
     struct Mutation;
 
     #[Object(visible = "is_admin")]
@@ -2145,8 +2154,17 @@ mod shapes {
             )
             .field(guarded("both").guard(admins_only.and(members_only)))
             .field(guarded("one").guard(admins_only.or(members_only)));
-        dynamic::Schema::build("Query", Some("Mutation"), None)
+        dynamic::Schema::build("Query", Some("Mutation"), Some("Subscription"))
             .register(query)
+            .register(
+                dynamic::Subscription::new("Subscription")
+                    .visible(is_admin)
+                    .field(SubscriptionField::new("ticks", sure(), |_| {
+                        SubscriptionFieldFuture::new(async {
+                            Ok(stream::iter([1]).map(|n| Ok(Value::from(n))))
+                        })
+                    })),
+            )
             .register(
                 dynamic::Object::new("Mutation")
                     .visible(is_admin)
@@ -2183,7 +2201,7 @@ mod shapes {
     }
 
     fn schemas() -> [(&'static str, AnyExecutor); 2] {
-        let of_types = Schema::new(Query, Mutation, EmptySubscription).unwrap();
+        let of_types = Schema::new(Query, Mutation, Events).unwrap();
         assert_eq!(of_types.sdl(), of_names().sdl());
         [
             ("types", of_types.into_any()),
@@ -2269,7 +2287,7 @@ mod shapes {
     #[tokio::test]
     async fn what_is_hidden_is_nowhere() {
         const QUERY: &str = r#"{
-            __schema { queryType { name } mutationType { name } types { name } }
+            __schema { queryType { name } mutationType { name } subscriptionType { name } types { name } }
             being: __type(name: "Being") { possibleTypes { name } }
             either: __type(name: "Either") { possibleTypes { name } }
             only: __type(name: "OnlyOut") { name }
@@ -2291,9 +2309,11 @@ mod shapes {
                 };
                 assert_eq!(data["__schema"]["queryType"]["name"], "Query", "{kind}");
                 let mutation = &data["__schema"]["mutationType"];
+                let subscription = &data["__schema"]["subscriptionType"];
                 let types = names(&data["__schema"]["types"]);
                 if is_admin {
                     assert_eq!(mutation["name"], "Mutation", "{kind}");
+                    assert_eq!(subscription["name"], "Subscription", "{kind}");
                     assert_eq!(
                         names(&data["being"]["possibleTypes"]),
                         ["Cat", "Spy"],
@@ -2309,13 +2329,25 @@ mod shapes {
                     assert_eq!(
                         types,
                         [
-                            "Being", "Boolean", "Cat", "Either", "Int", "Living", "Mutation",
-                            "OnlyIn", "OnlyOut", "Query", "Spy", "String",
+                            "Being",
+                            "Boolean",
+                            "Cat",
+                            "Either",
+                            "Int",
+                            "Living",
+                            "Mutation",
+                            "OnlyIn",
+                            "OnlyOut",
+                            "Query",
+                            "Spy",
+                            "String",
+                            "Subscription",
                         ],
                         "{kind}"
                     );
                 } else {
                     assert!(mutation.is_null(), "{kind}");
+                    assert!(subscription.is_null(), "{kind}");
                     assert_eq!(names(&data["being"]["possibleTypes"]), ["Cat"], "{kind}");
                     assert_eq!(names(&data["either"]["possibleTypes"]), ["Cat"], "{kind}");
                     assert!(data["only"].is_null(), "{kind}");
@@ -2636,7 +2668,7 @@ mod marks {
     #[derive(Interface)]
     #[graphql(
         inaccessible,
-        field(name = "weight", ty = "&i32", external),
+        field(name = "weight", ty = "&i32", external, inaccessible),
         field(name = "cost", ty = "&i32", requires = "weight"),
         field(name = "owner", ty = "&i32", provides = "id", override_from = "Users")
     )]
@@ -2719,7 +2751,11 @@ mod marks {
             .field(none("either", "Either"));
         let shipped = dynamic::Interface::new("Shipped")
             .inaccessible()
-            .field(InterfaceField::new("weight", sure("Int")).external())
+            .field(
+                InterfaceField::new("weight", sure("Int"))
+                    .external()
+                    .inaccessible(),
+            )
             .field(InterfaceField::new("cost", sure("Int")).requires("weight"))
             .field(
                 InterfaceField::new("owner", sure("Int"))
@@ -2812,7 +2848,7 @@ mod marks {
             r#"kind: Kind! @inaccessible @tag(name: "in")"#,
             r#"scalar Any @inaccessible @tag(name: "any")"#,
             "interface Shipped @inaccessible {",
-            "weight: Int! @external",
+            "weight: Int! @external @inaccessible",
             r#"cost: Int! @requires(fields: "weight")"#,
             r#"owner: Int! @provides(fields: "id") @override(from: "Users")"#,
             r#"union Either @inaccessible @tag(name: "either") = Parcel"#,
@@ -2855,8 +2891,8 @@ mod marks {
 /// what is said of caching if a field says nothing.
 mod others {
     use graphql_turbo::{
-        CacheControl, EmptyMutation, EmptySubscription, InputObject, Interface, Object, Schema,
-        SimpleObject, Subscription, validators::minimum,
+        BatchRequest, CacheControl, EmptyMutation, EmptySubscription, InputObject, Interface,
+        Object, Schema, SimpleObject, Subscription, validators::minimum,
     };
 
     use super::*;
@@ -2962,6 +2998,11 @@ mod others {
         async fn sixty(&self) -> i32 {
             60
         }
+
+        #[graphql(cache_control(max_age = 30, private))]
+        async fn thirty(&self) -> i32 {
+            30
+        }
     }
 
     struct Events;
@@ -3047,6 +3088,10 @@ mod others {
                     .field(number("sixty", 60).cache_control(CacheControl {
                         public: true,
                         max_age: 60,
+                    }))
+                    .field(number("thirty", 30).cache_control(CacheControl {
+                        public: false,
+                        max_age: 30,
                     })),
             )
             .register(
@@ -3191,6 +3236,23 @@ mod others {
                 let response = schema.execute(Request::new(query)).await;
                 let written = response.cache_control_header();
                 assert_eq!(written.as_deref(), expected, "{kind}: {default:?} {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_batch_may_be_cached_as_long_as_its_responses() {
+        for (queries, expected) in [
+            (["{ sixty }", "{ thirty }"], "max-age=30, private"),
+            (["{ sixty }", "{ sixty }"], "max-age=60"),
+            (["{ sixty }", "{ number }"], "no-store"),
+        ] {
+            for (kind, schema) in schemas() {
+                let batch = BatchRequest::Batch(queries.map(Request::new).into());
+                let response = schema.execute_batch(batch).await;
+                assert!(response.is_ok(), "{kind}: {queries:?}");
+                let written = response.cache_control().value();
+                assert_eq!(written.as_deref(), Some(expected), "{kind}: {queries:?}");
             }
         }
     }
