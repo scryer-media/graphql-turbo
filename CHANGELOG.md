@@ -454,8 +454,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The error of a validator in a dynamic schema names the type that the schema has, as in one
   of Rust types: `Failed to parse "Range": …`. It named the type that the validator reads, so
   one that takes `Any` said `_Any`.
-- Introspection has the `possibleTypes` of an interface of a dynamic schema in the order of
-  their names, as in a schema of Rust types. They were in the order of registration.
 - A dynamic schema checks the values of a request where it reads them if an extension
   answers for the validation without running it, or if the validation is not `Strict`.
 - The function for the complexity of a field in a dynamic schema has the arguments that the

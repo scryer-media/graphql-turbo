@@ -451,7 +451,13 @@ mod of_names {
     }
 
     fn objects() -> [Object; 6] {
+        // The possible types of an interface are in the order of the builder, and in that of
+        // their names in a schema of Rust types.
         [
+            Object::new("Room")
+                .implement("Node")
+                .field(field("id", sure("Int"), 7))
+                .field(field("size", sure("Int"), 20)),
             Object::new("User")
                 .implement("Named")
                 .implement("Node")
@@ -475,10 +481,6 @@ mod of_names {
                         FieldFuture::Value(Some(FieldValue::list([user(id + 1), user(id + 2)])))
                     },
                 )),
-            Object::new("Room")
-                .implement("Node")
-                .field(field("id", sure("Int"), 7))
-                .field(field("size", sure("Int"), 20)),
             Object::new("Hidden")
                 .visible(is_admin)
                 .description("Whoever is no administrator sees nothing of it.")
