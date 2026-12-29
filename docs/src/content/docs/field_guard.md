@@ -122,7 +122,7 @@ assert_eq!(response.data, value!({ "name": "Ada" }));
 - In a `MergedObject` or a `MergedSubscription`, the guard of a type is for the fields of this type only.
 - A field with `#[graphql(flatten)]` is guarded like any other. The fields of what it returns have the guards of their own type as well.
 - For a resolver with `#[graphql(entity)]`, the guard of the type is asked too, unless it has `skip_object_guard`.
-- The expression for a type can use `self`, but not the arguments of a field.
+- The expression for a type can use `self`, but not the arguments of a field: they are read after it is asked. The compiler says which field to put such a guard on. It goes by the name, so a `const` or `static` that is named exactly like an argument of a field is refused as well. Write it as a path, such as `self::LIMIT`.
 
 ## With the arguments
 
