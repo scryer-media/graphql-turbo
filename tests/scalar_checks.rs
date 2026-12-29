@@ -180,7 +180,7 @@ async fn a_scalar_says_why() {
             "Long!",
             value!(1.5),
             "1.5",
-            r#"expected type "Long": Invalid number"#,
+            r#"expected type "Long": Only integers of up to 64 bits are accepted."#,
         ),
         (
             "bytes",

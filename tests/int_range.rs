@@ -62,8 +62,9 @@ impl Query {
     }
 }
 
-const RANGE: &str = "expected type \"Int\", which is from -2147483648 to 2147483647";
-const NOT_INT: &str = "expected type \"Int\"";
+const RANGE: &str =
+    "expected type \"Int\": Only integers from -2147483648 to 2147483647 are accepted.";
+const NOT_INT: &str = "expected type \"Int\": Only integers of up to 64 bits are accepted.";
 
 fn schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
     Schema::new(Query, EmptyMutation, EmptySubscription).unwrap()
@@ -128,20 +129,18 @@ async fn outside_the_range() {
                 format!("Invalid value for variable \"v\", {RANGE}")
             );
         }
-        for n in [
-            "1.0",
-            "1e3",
-            "-0.0",
-            "2147483648.0",
-            "99999999999999999999",
-            "\"1\"",
-        ] {
+        for n in ["1.0", "1e3", "-0.0", "2147483648.0", "99999999999999999999"] {
             let err = refused(format!("{{ {field}(n: {n}) }}")).await;
             assert_eq!(
                 err.message,
                 format!("Invalid value for argument \"n\", {NOT_INT}")
             );
         }
+        let err = refused(format!("{{ {field}(n: \"1\") }}")).await;
+        assert_eq!(
+            err.message,
+            "Invalid value for argument \"n\", expected type \"Int\""
+        );
         let err = refused(with(
             &format!("query($v: Int!) {{ {field}(n: $v) }}"),
             value!(1.0),

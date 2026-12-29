@@ -68,7 +68,6 @@ fn expand(
 
     let mut schema_fields = Vec::new();
     let mut parse_item = Vec::new();
-    let mut has_secret = false;
     let mut put_fields = Vec::new();
     // The static table's fields, `None` once one cannot be static.
     let mut static_fields: Option<Vec<static_desc::Column>> = (tabled
@@ -156,7 +155,6 @@ fn expand(
                 &|check| refuse(check, Some(&field_name)),
             );
         let hide = variant.secret.then(|| quote!(__fields.hide_value();));
-        has_secret |= variant.secret;
 
         let read = code! {[crate_name, ty, field_name]
             #crate_name::resolver_utils::input_field::<#ty>(__fields, #field_name)
@@ -209,9 +207,6 @@ fn expand(
         directives: &directives,
     }
     .build();
-    if has_secret {
-        parse_item.push(quote!(__fields.hide_object();));
-    }
     let parse_body = code! {[crate_name; parse_item]
         #crate_name::resolver_utils::input_object(__gql_input, |__fields| {
             #(#parse_item)*
@@ -253,8 +248,8 @@ fn expand(
     });
     let expanded = if object_args.concretes.is_empty() {
         let read = read(parse_body);
-        code! {[crate_name, ident, type_info, read, lazily; put_fields]
-            impl #crate_name::InputType for #ident {
+        code! {[crate_name, ident, type_info, read, lazily, impl_generics, ty_generics, where_clause; put_fields]
+            impl #impl_generics #crate_name::InputType for #ident #ty_generics #where_clause {
                 type RawValueType = Self;
 
                 #type_info
@@ -270,8 +265,8 @@ fn expand(
                 }
             }
 
-            impl #crate_name::InputObjectType for #ident {}
-            impl #crate_name::OneofObjectType for #ident {}
+            impl #impl_generics #crate_name::InputObjectType for #ident #ty_generics #where_clause {}
+            impl #impl_generics #crate_name::OneofObjectType for #ident #ty_generics #where_clause {}
         }
     } else {
         let mut code = Vec::new();

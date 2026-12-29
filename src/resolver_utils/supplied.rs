@@ -11,6 +11,7 @@ use crate::{
     context::{QueryEnv, copy_of_written, find_field, position_of_field},
     error::InputErrorParts,
     hash::IndexMap,
+    misfit::{Misfit, enum_name},
 };
 
 /// A value that an argument, or a field of an input object, is read from.
@@ -238,6 +239,12 @@ impl<'a> Supplied<'a> {
         )
     }
 
+    /// Whether it is a copy of a list or an object, with that of the variables in it.
+    #[inline]
+    pub(crate) fn items_or_fields_are_owned(&self) -> bool {
+        matches!(self.from, Source::Owned(Value::List(_) | Value::Object(_)))
+    }
+
     /// How many items a list has that is read from it. A single value stands for a list of
     /// one, and null for none.
     #[inline]
@@ -260,11 +267,12 @@ impl<'a> Supplied<'a> {
         )
     }
 
-    /// Whether it is an input object that has this field, and no other one.
-    pub(crate) fn is_only(&self, name: &str) -> bool {
-        match &self.from {
+    /// The name of the field of an input object that has no other one.
+    pub(crate) fn only(&self) -> Option<&str> {
+        let name = match &self.from {
             Source::Lent(Value::Object(values)) | Source::Owned(Value::Object(values)) => {
-                values.len() == 1 && position_of_field(values, name).is_some()
+                let (name, _) = values.first().filter(|_| values.len() == 1)?;
+                name
             }
             Source::WrittenObject(fields, env) => {
                 // One whose variable is left out is not there.
@@ -273,10 +281,21 @@ impl<'a> Supplied<'a> {
                     InputValue::Variable(_) => given(value),
                     _ => true,
                 });
-                given.next().is_some_and(|(it, _)| it.as_str() == name) && given.next().is_none()
+                let (name, _) = given.next()?;
+                given.next().is_none().then_some(name)?
             }
-            _ => false,
-        }
+            _ => return None,
+        };
+        Some(name.as_str())
+    }
+
+    /// The name of a value of an enum.
+    #[inline]
+    pub(crate) fn enum_name(&mut self) -> Option<&str> {
+        // Of a request, what a variable has is lent. So it made this for what is written.
+        let is_written =
+            matches!(self.from, Source::Owned(Value::String(_))) && self.values.are_counted();
+        enum_name(self.get(), || is_written)
     }
 
     /// The value, which is null if it is left out. What is written in the query is
@@ -351,6 +370,19 @@ impl<'a> Supplied<'a> {
     #[cold]
     pub(crate) fn unexpected(&mut self, type_name: Cow<'static, str>) -> Box<InputErrorParts> {
         InputErrorParts::expected(type_name, self.take().unwrap_or_default())
+    }
+
+    /// That it does not have one of the fields of a `type_name` alone.
+    #[cold]
+    pub(crate) fn not_one_field(&mut self, type_name: &str) -> Box<InputErrorParts> {
+        if !self.is_object() {
+            return self.unexpected(type_name.to_owned().into());
+        }
+        let misfit = match self.only() {
+            Some(name) => Misfit::UnknownField { type_name, name },
+            None => Misfit::NotOneField,
+        };
+        InputErrorParts::misfit(&|| type_name.to_owned().into(), &misfit)
     }
 }
 

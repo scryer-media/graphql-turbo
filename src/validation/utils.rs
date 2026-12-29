@@ -11,7 +11,8 @@ use crate::{
     context::{FindVariable, QueryPathNode, find_field, resolve_input_value},
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
-    int_width::InputRules,
+    int_width::{InputRules, IntWidth},
+    misfit::{Misfit, enum_name},
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry, ScalarCheckFn},
 };
 
@@ -157,11 +158,10 @@ impl<'a> Input<'a> {
     /// The name of an enum value.
     fn enum_name(self) -> Option<&'a str> {
         match self {
-            Input::Literal(Value::Enum(name))
-            | Input::Const(ConstValue::Enum(name))
-            | Input::Variable(ConstValue::Enum(name)) => Some(name),
-            Input::Variable(ConstValue::String(name)) => Some(name),
-            _ => None,
+            Input::Literal(Value::Enum(name)) => Some(name),
+            Input::Literal(_) => None,
+            Input::Const(value) => enum_name(value, || true),
+            Input::Variable(value) => enum_name(value, || false),
         }
     }
 }
@@ -333,7 +333,7 @@ impl Check<'_, '_> {
                                 .filter(|number| self.against.rules.int_width.fits(number));
                             match number {
                                 Some(_) => None,
-                                None => not_an_int(path_node, value),
+                                None => not_an_int(path_node, value, self.against.rules.int_width),
                             }
                         }
                         MetaType::Scalar {
@@ -389,8 +389,11 @@ impl Check<'_, '_> {
         let Some(fields) = value.fields() else {
             return expected(path_node, type_name);
         };
-        if *oneof && let Some(reason) = one_of_error(fields) {
-            return fault(path_node, reason);
+        if *oneof {
+            let fault = one_of_fault(path_node, fields);
+            if fault.is_some() {
+                return fault;
+            }
         }
 
         // All fields of the type are looked at, whichever are given. What the Rust type takes
@@ -488,15 +491,23 @@ fn expected(path_node: &QueryPathNode<'_>, type_name: &str) -> Fault {
     fault(path_node, &format!("expected type \"{type_name}\""))
 }
 
+/// What the readers of a value say as well.
 #[cold]
 #[inline(never)]
-fn not_an_int(path_node: &QueryPathNode<'_>, value: Input<'_>) -> Fault {
-    if value.number().is_some_and(|number| !number.is_f64()) {
-        let (first, last) = (i32::MIN, i32::MAX);
-        let message = format!("expected type \"Int\", which is from {first} to {last}");
-        return fault(path_node, &message);
+fn misfit(path_node: &QueryPathNode<'_>, before: &str, misfit: &Misfit<'_>) -> Fault {
+    let (text, shown) = misfit.text();
+    let invalid = valid_error(path_node, before.to_owned());
+    Some(Box::new(invalid.go_on(&text, shown)))
+}
+
+/// `width` is that of an `Int`.
+#[cold]
+#[inline(never)]
+fn not_an_int(path_node: &QueryPathNode<'_>, value: Input<'_>, width: IntWidth) -> Fault {
+    match value.number().and_then(|number| width.misfit(number)) {
+        Some(why) => misfit(path_node, "expected type \"Int\": ", &why),
+        None => expected(path_node, "Int"),
     }
-    expected(path_node, "Int")
 }
 
 /// `ty` is an enum.
@@ -516,15 +527,8 @@ fn enum_value(
     if enum_values.contains_key(name) {
         return None;
     }
-    let name = crate::echo(&name).to_string();
-    let message = format!(
-        "enumeration type \"{}\" does not contain the value \"",
-        ty.name()
-    );
-    let invalid = valid_error(path_node, message);
-    Some(Box::new(
-        invalid.go_on(&format!("{name}\""), Some(0..name.len())),
-    ))
+    let type_name = ty.name();
+    misfit(path_node, "", &Misfit::EnumValue { type_name, name })
 }
 
 /// What an input object does not have, or has and its type does not. `required` is how many
@@ -552,19 +556,19 @@ fn incomplete(
         return fault(path_node, &message);
     }
     unknown.and_then(|name| {
-        let name = crate::echo(name);
-        let message = format!("unknown field \"{name}\" of type \"{}\"", ty.name());
-        fault(path_node, &message)
+        let type_name = ty.name();
+        misfit(path_node, "", &Misfit::UnknownField { type_name, name })
     })
 }
 
 /// What is wrong with the fields of a OneOf input object. All that are written
 /// count, whether or not their variables have a value. A variable that is null is
 /// an error of the field that has the argument.
-fn one_of_error(fields: Fields<'_>) -> Option<&'static str> {
+fn one_of_fault(path_node: &QueryPathNode<'_>, fields: Fields<'_>) -> Fault {
     match fields.only() {
-        None => Some("Oneof input objects require exactly one field"),
-        Some(value) if value.is_null() => Some(
+        None => misfit(path_node, "", &Misfit::NotOneField),
+        Some(value) if value.is_null() => fault(
+            path_node,
             "Oneof Input Objects require that exactly one field must be supplied and that field must not be null",
         ),
         Some(_) => None,
