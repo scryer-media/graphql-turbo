@@ -100,6 +100,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request. The check of the variables and the validation count for themselves, each up to
   the same number. `LimitUsage::used` and the report of `LimitReport` have the most that
   were held at once.
+- What a request may hold beyond `limit_input_values` is one value for each item of its
+  document, as `limit_document_items` counts them, and those of its variables once. It was
+  one for each byte of the query, so spaces and comments allowed more values, and a request
+  with only the hash of its query was allowed fewer. A document that was given to
+  `Request::set_parsed_query`, or that an extension gives, is counted for this. The requests
+  of a batch may hold what all of them bring, once: it was three times that, and the check
+  of their variables and their validation counted together. A text in the query brings one value,
+  and counts for one more for each 64 bytes: one of more than about 16 MB is refused with
+  the default limit, but not in a variable. With a very low limit, an input object that is
+  written in the query may be refused as well: raise the limit, or send it in a variable.
 - `limit_recursive_depth` counts fields only: one in a fragment is as deep as with the
   fragment written out. The default is still 32. Fragments counted as a level each, so a
   client with a fragment for each of its components was refused with far fewer fields.

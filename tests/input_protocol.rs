@@ -839,26 +839,26 @@ fn takes(values: usize, filters: usize, query: &str, variables: Value) {
 fn values_count_the_same() {
     let many = |item: Value| Value::List(vec![item; 200]);
     let ints = value!({ "v": (many(value!(1))) });
-    // What a request reads once of what it gives is free.
+    // The variables are free once, and so is one for each item of the query.
     takes(
-        148,
+        194,
         0,
         "query($v: [Int!]) { a: ints(of: $v) b: ints(of: $v) }",
         ints.clone(),
     );
     // Each number has a list made around it.
-    takes(162, 0, "query($v: [[Int!]!]) { lists(of: $v) }", ints);
+    takes(194, 0, "query($v: [[Int!]!]) { lists(of: $v) }", ints);
     // Each filter has the default of `inner`: an object with two names, a number, and a
     // list of two.
     let filters = value!({ "v": { "n": 1, "and": (many(value!({ "n": 1 }))) } });
-    takes(1371, 201, "query($v: Filter) { filter(of: $v) }", filters);
+    takes(1403, 201, "query($v: Filter) { filter(of: $v) }", filters);
     // And here only the defaults in it.
     let filters = value!({ "v": { "n": 1, "and": (many(value!({ "n": 1, "inner": {} }))) } });
-    takes(771, 201, "query($v: Filter) { filter(of: $v) }", filters);
+    takes(803, 201, "query($v: Filter) { filter(of: $v) }", filters);
     // A long text counts by its length.
     let text = value!({ "v": ("x".repeat(6400)) });
     takes(
-        133,
+        194,
         0,
         "query($v: String) { a: name(of: $v) b: name(of: $v) c: name(of: $v) }",
         text,

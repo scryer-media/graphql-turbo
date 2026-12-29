@@ -21,7 +21,7 @@ use std::sync::{
 
 pub(crate) use self::ahead::Ahead;
 pub(crate) use self::held::{Held, HeldValues};
-pub(crate) use self::input::{Charged, Values};
+pub(crate) use self::input::{Charged, Step, Values};
 use self::planned::Planned;
 pub(crate) use self::planned::Selected;
 pub(crate) use self::response::{
@@ -79,8 +79,10 @@ pub(crate) struct BatchValues {
     held: AtomicUsize,
     /// The most that the resolvers had at once, or that one was refused.
     most: AtomicUsize,
-    /// How many the steps before the fields have read.
+    /// How many the check of the variables has read.
     checked: AtomicUsize,
+    /// How many the validation has read.
+    validated: AtomicUsize,
 }
 
 /// Counts for one answer: the response of a request, or one event of a subscription, which
@@ -285,9 +287,8 @@ mod tests {
     fn what_a_request_has_itself_is_there_for_each_answer() {
         let requested = Requested::default();
         let variables = Variables::from_value(value!({ "list": [1, 2, 3] }));
-        let first = Counters::default();
-        Meter::new(&first, &requested).add_own_values(5, &variables);
-        for counters in [first, Counters::default(), Counters::default()] {
+        requested.set_own_values(5);
+        for counters in [(); 3].map(|()| Counters::default()) {
             let values = ValueMeter::new(&counters, &requested).values(10, &variables);
             assert!(values.add(10 + 5 + 4).is_some());
             assert!(values.add(1).is_none());
@@ -300,7 +301,7 @@ mod tests {
         let (batch, own) = (Batch::default(), Counters::default());
         let variables = Variables::from_value(value!({ "list": [1, 2, 3] }));
         for _ in 0..2 {
-            batch.meter().add_own_values(5, &variables);
+            batch.add_own_values(5, &variables);
         }
         let values = || batch.value_meter(&own).values(10, &variables);
         assert!(values().add(10 + 5 + 4).is_some());

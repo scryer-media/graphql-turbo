@@ -24,7 +24,7 @@ title: 限制
 | `limit_introspection_depth` | 2 | 无 | `INTROSPECTION_TOO_DEEP` | 内省查询中 `fields`、`interfaces`、`possibleTypes` 和 `inputFields` 列表的嵌套层数。 |
 | `limit_field_comparisons` | 1,000,000 | 10,000,000 | `TOO_MANY_FIELD_COMPARISONS` | 校验时因响应名称相同而需要比较的字段、其参数的值，以及通向这些字段的片段。在接口上选择的字段，每多一个计算其复杂度的对象就计一次；因这类对象过多而超限时，错误码为 `TOO_MANY_COMPLEXITY_CALCULATIONS`。 |
 | `limit_validation_errors` | 100 | 100,000 | `TOO_MANY_VALIDATION_ERRORS` | 响应中的校验错误。 |
-| `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求的解析函数同时持有的输入值；请求自身所含的数量不占用该限制。变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。解析函数结束后，其参数所占的数量即归还，可供其他字段使用。变量检查和校验各自单独计数，上限相同。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。输入对象在列表、`Box` 或参数中按其 Rust 类型所占的内存计算，每 64 字节计一个。带指数的 `BigDecimal` 按展开后的位数计算。 |
+| `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求的解析函数同时持有的输入值，不含[请求自身带来的数量](#输入值)。变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。解析函数结束后，其参数所占的数量即归还，可供其他字段使用。变量检查和校验各自单独计数，上限相同。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。输入对象在列表、`Box` 或参数中按其 Rust 类型所占的内存计算，每 64 字节计一个。带指数的 `BigDecimal` 按展开后的位数计算。 |
 | `limit_execution_errors` | 10,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
 | `limit_response_bytes` | 64 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。Resolver [查看](context.md#选择集和-lookahead)的选择也计入其中：一个请求的前 1,048,576 个不计，之后每个计一个字节。响应本身未超限、加上这些选择才超限时，错误码为 `TOO_MANY_LOOKAHEAD_SELECTIONS`。一个 WebSocket 连接的所有未完成响应[共用该限制](websockets.md#限制)，但不会因此被拒绝。 |
 | `limit_waiting` | 2,048 | 2,048 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。其中的对象共占用 128 MiB 内存时也是如此。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。一个 WebSocket 连接的所有操作[共用该限制](websockets.md#限制)。 |
@@ -32,6 +32,28 @@ title: 限制
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
 
 默认值的选择是为了让本库为单个请求占用的内存保持在 256 MiB 左右。Resolver 返回或自身持有的数据另计。如果需要更大的导出或更长的输入列表，请调高该请求所达到的限制，并测试它占用多少内存。
+
+### 输入值
+
+请求可以持有的输入值多于 `limit_input_values`，多出的部分是请求自身带来的数量：文档中的每一项计一个（计法与 `limit_document_items` 相同），再加上其变量中的值，变量只计一次。这些项在解析文档时已经计数。
+
+假设限制为 10，查询如下，`$n` 是一个包含 100 个数字的列表：
+
+```graphql
+query($n: [Int!]!) { a: count(numbers: $n) b: count(numbers: $n) }
+```
+
+该文档有 7 项：操作、变量、变量类型中的列表、两个字段和两个参数。列表计为 101：列表本身一个，每个数字一个。因此解析函数同时最多可以持有 10 + 7 + 101 = 118 个值。如果 `count` 需要等待，第一个持有 101 个值，第二个会被拒绝，因为两者合计 202 个。如果它立即返回，两个字段会先后执行。
+
+以下部分始终占用该限制：
+
+- 空格和注释不是文档中的项，因此更长的查询文本不会带来更多数量。
+- 查询中的一段文本无论多长都只是一项，但每 64 字节多计一个值。放在变量中时，整段文本都算作请求自身带来的数量。
+- 输入对象的字段名、自动填入的默认值，以及较大的输入对象所占的内存。
+
+只带有[查询哈希](persisted_queries.md)的请求带来该文档的各项；用 `Request::set_parsed_query` 设置的文档，或由扩展提供的文档，也是如此。批量请求中，各个请求带来的数量相加，每个请求只计一次：它们合起来最多可以持有限制本身加上这些数量。
+
+### 深度
 
 `limit_recursive_depth` 和 `limit_nested_selections` 限制请求占用的栈。与其他限制不同，如果其中之一大于允许的最大值，就无法构建模式：`finish` 返回 `SchemaError::LimitTooLarge`。
 
