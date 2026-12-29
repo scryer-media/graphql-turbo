@@ -708,6 +708,38 @@ fn a_field_of_two_fragments_that_fails() {
     }
 }
 
+/// What else a fragment has is of no use once it failed. Its other groups end without the
+/// parts in them, and another fragment has all that it asks for.
+#[test]
+fn a_fragment_that_fails_with_parts_in_it() {
+    let query = "{ node(id: 1) { id }
+        ... @defer { node(id: 1) { hard }
+            nodes(count: 50) { other ... @defer { slow id } ... @defer { nums id } } }
+        ... @defer { last: node(id: 99) { slow } } }";
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":[]},{"id":"1","path":[]}],"hasNext":true}"#,
+        );
+        run.gates.open("hard1");
+        let failed = run.next().unwrap();
+        assert!(
+            failed.starts_with(r#"{"completed":[{"id":"0","errors":[{"message":"hard""#),
+            "{failed}"
+        );
+        for id in 1..=50 {
+            run.gates.open(&format!("other{id}"));
+        }
+        run.waits();
+        // `hard`, each `other`, and the `slow` that is still asked for.
+        assert_eq!(run.gates.calls().len(), 1 + 50 + 1);
+        run.gates.open("slow99");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"last":{"slow":"slow99"}}}],"completed":[{"id":"1"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+}
+
 /// The client is told of a fragment that failed before its turn once it is its turn.
 #[test]
 fn a_part_that_fails_early() {

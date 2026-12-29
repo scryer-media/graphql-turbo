@@ -46,11 +46,11 @@ pub(super) type BoxColumn<'a> = Staged<Pin<Box<dyn Future<Output = Column> + Sen
 use {
     crate::{
         PathSegment, Response,
-        budget::HeldMemory,
+        budget::{HeldMemory, Reserved},
         parser::__private::plan::Group,
         resolver_utils::{
             later::{Counted, Later, Streamed, Told, resolve_group, response_of, stay_list, tell},
-            outbox::{self, DueGroup, DueStream, Settled, note_told, within_groups},
+            outbox::{self, DueGroup, DueStream, Settled, note_told, while_wanted, within_groups},
             stage::{Announced, give, may_have_text},
         },
     },
@@ -1668,7 +1668,12 @@ where
     P: Future<Output = Column> + Unpin,
 {
     let env = place.base.query_env;
-    let (mut texts, rest) = column.first(env).await;
+    let Some((mut texts, rest)) = while_wanted(&dues, column.first(env)).await else {
+        for due in dues {
+            due.finish(Response::default());
+        }
+        return None;
+    };
     let scope = place.scope();
     let mut uncounted = 0;
     let values = (0..dues.len()).map(|at| {
@@ -1896,9 +1901,11 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
         let left: Vec<_> = left.collect();
         // What has the first of them has room for some more.
         let mut memory = objects.len().saturating_add(3).saturating_mul(ROW);
+        let mut at_end = Reserved::new(env.meter(), &env.limits);
         for object in &left {
             place.paths.with(objects_at.rows.row(*object), &mut |path| {
-                memory += note_told(env, Some(&path), plan.labels(), plan.groups());
+                let (labels, groups) = (plan.labels(), plan.groups());
+                memory += note_told(env, &mut at_end, Some(&path), labels, groups);
             });
         }
         let _memory = env.requested().hold_all(memory);

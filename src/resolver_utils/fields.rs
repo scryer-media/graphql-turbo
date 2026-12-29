@@ -18,13 +18,6 @@ use crate::parser::__private::plan::{
 };
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;
-#[cfg(feature = "incremental-delivery")]
-use crate::resolver_utils::{
-    later::stay_object,
-    outbox::note_told,
-    pinned::Pinned,
-    stage::{leave, may_have_text},
-};
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
@@ -50,6 +43,16 @@ use crate::{
         value::{Wrote, write_leaf, write_now, write_view},
     },
     types::introspection_only,
+};
+#[cfg(feature = "incremental-delivery")]
+use crate::{
+    budget::Reserved,
+    resolver_utils::{
+        later::stay_object,
+        outbox::note_told,
+        pinned::Pinned,
+        stage::{leave, may_have_text},
+    },
 };
 
 /// Which object of an operation is resolved.
@@ -1871,11 +1874,12 @@ impl<'a> Open<'a> {
             return;
         }
         let (env, path) = (set.scope.query_env, set.ctx.path_node.as_ref());
+        let mut at_end = Reserved::new(env.meter(), &env.limits);
         let more = match groups {
             [] => 0,
-            _ => note_told(env, path, set.plan.labels(), groups),
+            _ => note_told(env, &mut at_end, path, set.plan.labels(), groups),
         };
-        let left = stay_object::<F>(set.ctx, set.object, groups, kept, more);
+        let left = stay_object::<F>(set.ctx, set.object, groups, kept, (more, at_end));
         self.left = Some(Box::new(left));
         leave(set.scope.query_env, std::mem::take(value));
         *polled = Poll::Pending;

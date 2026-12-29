@@ -22,7 +22,7 @@ use graphql_turbo_value::{Number, Value as Literal};
 use crate::{
     ContextSelectionSet, Name, QueryPathNode, Response, ServerResult, Value,
     budget::{
-        HeldMemory,
+        HeldMemory, Reserved,
         side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
     },
     context::QueryEnv,
@@ -35,7 +35,9 @@ use crate::{
         deferred::{applied, label_of},
         fields::{Owner, resolve_form},
         list::Items,
-        outbox::{DueGroup, DueStream, add_groups, add_stream, note_told, within_groups},
+        outbox::{
+            DueGroup, DueStream, add_groups, add_stream, note_told, while_wanted, within_groups,
+        },
         pinned::{Pinned, pin},
         stage::{Announced, Left, Rest, Rests, Staged, Waited, give, may_have_text, step_aside},
     },
@@ -193,16 +195,18 @@ impl<'a> Later<'a> {
     }
 }
 
-/// What is left of an object that gave its text. It has `more` memory elsewhere.
+/// What is left of an object that gave its text. It has `more` memory elsewhere, and room
+/// for what its fragments end with.
 pub(super) fn stay_object<'a, F: Form>(
     ctx: &'a ContextSelectionSet<'a>,
     object: F::Object<'a>,
     groups: &'a [Group],
     kept: Rests<'a>,
-    more: usize,
+    (more, at_end): (usize, Reserved<'a>),
 ) -> Pinned<dyn Future<Output = ()> + Send + 'a> {
     // What is in it may be as deep as the query, so what begins it is not on the stack then.
     let rest = async move {
+        let _at_end = at_end;
         let mut later = begin_object::<F>(ctx, object, groups, kept);
         later.run().await;
     };
@@ -311,11 +315,15 @@ async fn finish_group<P>(
 where
     P: Future<Output = ServerResult<Value>> + Unpin,
 {
-    let (result, rest) = group.first(env).await;
+    let dues = [due];
+    let Some((result, rest)) = while_wanted(&dues, group.first(env)).await else {
+        let [due] = dues;
+        due.finish(Response::default());
+        return None;
+    };
     let response = response_of(env, result);
     // Without data there is nothing for the rest to be in.
     let rest = rest.filter(|_| response.data != Value::Null);
-    let dues = [due];
     let told = tell(rest, |run| within_groups(&dues, run)).await;
     let [due] = dues;
     due.finish(response);
@@ -342,8 +350,9 @@ pub(super) struct Streamed<'a> {
     pub(super) all: Items<'a>,
     pub(super) initial: usize,
     pub(super) label: Option<&'a str>,
-    /// Until all of it is sent.
+    /// Until all of it is sent, as is the room for what it ends with.
     _memory: HeldMemory<'a>,
+    _at_end: Reserved<'a>,
 }
 
 impl<'a> Streamed<'a> {
@@ -394,13 +403,15 @@ impl<'a> Streamed<'a> {
         }
         *items = all.first(initial);
         let label = label_of(directive);
-        let more = note_told(env, path, [label].into_iter(), &[]);
+        let mut at_end = Reserved::new(env.meter(), &env.limits);
+        let more = note_told(env, &mut at_end, path, [label].into_iter(), &[]);
         let more = more + size_of::<Self>();
         Some(Box::new(Self {
             all,
             initial,
             label,
             _memory: env.requested().hold_all(more),
+            _at_end: at_end,
         }))
     }
 }
