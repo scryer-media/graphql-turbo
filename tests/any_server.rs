@@ -27,10 +27,11 @@ use graphql_turbo::{
     Subscription, Value,
     http::{
         AcceptedWebSocket, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL,
-        DEFAULT_WRITE_TIMEOUT, HttpResponse, IncomingRequest, MultipartResponseOptions,
-        OriginPolicy, RequestBody, RequestHead, RequestOptions, ResponseBody, RestOfBody, Shutdown,
-        WebSocketConnection, WebSocketOptions, WebSocketProtocols, WebSocketRefusal, WsCloseCode,
-        WsClosed, WsFrame, WsMessage, WsTransport,
+        DEFAULT_WRITE_TIMEOUT, HttpResponse, IncomingRequest, MAX_PIECE_SIZE,
+        MultipartResponseOptions, OriginPolicy, RequestBody, RequestHead, RequestOptions,
+        ResponseBody, RestOfBody, Shutdown, WebSocketConnection, WebSocketOptions,
+        WebSocketProtocols, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart,
+        WsTransport,
     },
     runtime::{TokioSpawner, TokioTimer},
 };
@@ -143,6 +144,7 @@ struct Socket {
     read: Arc<AtomicUsize>,
     sent: mpsc::UnboundedSender<WsMessage>,
     gate: Arc<Gate>,
+    takes_parts: bool,
 }
 
 impl WsTransport for Socket {
@@ -169,6 +171,10 @@ impl WsTransport for Socket {
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         self.poll_ready(cx)
     }
+
+    fn takes_parts(&self) -> bool {
+        self.takes_parts
+    }
 }
 
 /// The other end of a connection.
@@ -182,6 +188,10 @@ struct Client {
 
 impl Client {
     fn connect(connection: WebSocketConnection) -> Self {
+        Self::connect_to(connection, true)
+    }
+
+    fn connect_to(connection: WebSocketConnection, takes_parts: bool) -> Self {
         let (frames, sent_frames) = mpsc::unbounded();
         let (sent, received) = mpsc::unbounded();
         let read = Arc::new(AtomicUsize::new(0));
@@ -191,6 +201,7 @@ impl Client {
             read: read.clone(),
             sent,
             gate: gate.clone(),
+            takes_parts,
         };
         let server = tokio::spawn(connection.serve(socket, TokioTimer::default()));
         Self {
@@ -346,6 +357,57 @@ async fn many_messages_at_once_are_read_without_a_pause() {
         client.frames.close_channel();
         client.server.await.unwrap();
         assert_eq!(running.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// A message of more than a piece goes out as frames, and only once the one before is out.
+#[tokio::test(start_paused = true)]
+async fn a_long_message_goes_out_in_parts() {
+    const PING: &str = r#"{"type":"ping","payload":"#;
+    // What the answer has beside the text.
+    let around = r#"{"type":"pong","payload":""}"#.len();
+    let options = WebSocketOptions::default().on_ping(|_, payload| async { Ok(payload) });
+    for (length, lengths) in [
+        (MAX_PIECE_SIZE, vec![]),
+        (MAX_PIECE_SIZE + 1, vec![MAX_PIECE_SIZE, 1]),
+        (MAX_PIECE_SIZE * 2, vec![MAX_PIECE_SIZE; 2]),
+        (
+            MAX_PIECE_SIZE * 2 + 5,
+            vec![MAX_PIECE_SIZE, MAX_PIECE_SIZE, 5],
+        ),
+    ] {
+        // The characters have two bytes, so that a part can end within one.
+        let text = "é".repeat((length - around) / 2) + &"x".repeat((length - around) % 2);
+        let answer = format!(r#"{{"type":"pong","payload":"{text}"}}"#);
+        assert_eq!(answer.len(), length);
+        for takes_parts in [true, false] {
+            let connection = connection_with(schema(), WebSocketProtocols::GraphQLWS, &options);
+            let mut client = Client::connect_to(connection, takes_parts);
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+            client.send(&format!(r#"{PING}"{text}"}}"#));
+            client.frame(WsFrame::Ping("after".into()));
+            if lengths.is_empty() || !takes_parts {
+                assert_eq!(client.text().await, answer);
+            } else {
+                let mut sent = Vec::new();
+                for (index, length) in lengths.iter().enumerate() {
+                    let WsMessage::Part { bytes, place } = client.next().await else {
+                        panic!("a whole message");
+                    };
+                    assert_eq!(bytes.len(), *length);
+                    let expected = match index {
+                        0 => WsPart::First,
+                        index if index + 1 == lengths.len() => WsPart::Last,
+                        _ => WsPart::Middle,
+                    };
+                    assert_eq!(place, expected);
+                    sent.extend_from_slice(&bytes);
+                }
+                assert_eq!(sent, answer.as_bytes());
+            }
+            assert_eq!(client.next().await, WsMessage::Pong("after".into()));
+        }
     }
 }
 

@@ -27,7 +27,8 @@ server forces a difference, the documentation says so.
 	1. Call `graphql_turbo::http::WebSocketOptions::accept` with the head of the request. It checks the
 	   origin and chooses the protocol. Answer with `WebSocketRefusal::to_response` if it refuses.
 	1. Tell the server the protocol and the `max_frame_size` of the `AcceptedWebSocket`.
-	1. Implement `graphql_turbo::http::WsTransport` for the socket of the server.
+	1. Implement `graphql_turbo::http::WsTransport` for the socket of the server. It sends what it is
+	   given: a long message comes in parts, each of which is a frame.
 	1. Make a `graphql_turbo::http::WebSocketConnection` of the `AcceptedWebSocket`, and run what its
 	   `serve` returns until it ends. If the server has the socket only later, the transport waits
 	   for it.

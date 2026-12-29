@@ -20,14 +20,10 @@ use futures_util::{
 };
 
 use super::{
-    DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, multipart_subscribe::Parts, shutdown::Member,
+    DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, MAX_PIECE_SIZE, multipart_subscribe::Parts,
+    shutdown::Member,
 };
 use crate::runtime::Timer;
-
-/// How many bytes the server is given at once. It asks for more when it has sent some, so
-/// this is also what a slow client has to take in the time of the
-/// [`write_timeout`](MultipartResponseOptions::write_timeout).
-const MAX_PIECE: usize = 16 * 1024;
 
 /// The settings of the responses that a client takes in parts, as `multipart/mixed`. They
 /// are the same for each integration, which has them from the
@@ -165,7 +161,7 @@ impl Shared {
             }
         }
         self.is_sending = true;
-        let length = self.rest.len().min(MAX_PIECE);
+        let length = self.rest.len().min(MAX_PIECE_SIZE);
         Poll::Ready(Some(self.rest.split_to(length)))
     }
 }

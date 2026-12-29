@@ -177,6 +177,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_frame_size()` and the `read_buffer_size()` to tell the server, which were
   `WebSocketOptions::frame_limit` and `read_buffer`. `WebSocketConnection` has no `options`,
   `on_connection_init` and `on_ping`, as it has the options that it was accepted with.
+- `http::WsMessage` has the variant `Part`: a `WsTransport` gets a text message of more than
+  `http::MAX_PIECE_SIZE`, 16 KiB, as several frames, and sends each as it is. One whose
+  library only sends whole messages says so with `WsTransport::takes_parts`.
 - `http::WebSocket::options` takes the `WebSocketOptions` in place of `on_connection_init`,
   `on_ping`, `max_operations`, `max_operations_size`, `connection_init_timeout` and
   `keepalive_interval`. `start_timers(timer)` starts the last two. The callbacks are `Fn` and

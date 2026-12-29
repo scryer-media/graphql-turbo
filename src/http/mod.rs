@@ -31,6 +31,14 @@ mod rest_of_body;
 mod shutdown;
 mod websocket;
 
+/// How many bytes of a long response a web server is given at once: 16 KiB. It gets more when
+/// that is on its way, so this is also what a slow client has to take in the time of a
+/// `write_timeout`.
+///
+/// It is the longest [`WsMessage::Part`], and the longest piece of a
+/// [`ResponseBody::Stream`].
+pub const MAX_PIECE_SIZE: usize = 16 * 1024;
+
 /// The types of the crates `bytes` and `http` that requests and responses are made of.
 #[doc(no_inline)]
 pub use ::{
@@ -66,5 +74,5 @@ pub use websocket::{
     DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_OPERATIONS,
     DEFAULT_MAX_OPERATIONS_SIZE, DEFAULT_WRITE_TIMEOUT, Protocols as WebSocketProtocols,
     ServeWebSocket, UnknownWebSocketProtocol, WebSocket, WebSocketConnection, WebSocketOptions,
-    WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsTransport,
+    WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart, WsTransport,
 };

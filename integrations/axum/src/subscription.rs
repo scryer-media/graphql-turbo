@@ -412,6 +412,8 @@ where
     fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed> {
         let message = match message {
             WsMessage::Text(text) => Message::Text(text.into()),
+            // It says that it takes none.
+            WsMessage::Part { .. } => return Err(WsClosed),
             WsMessage::Ping => Message::Ping(Bytes::new()),
             WsMessage::Pong(payload) => Message::Pong(payload),
             WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
@@ -424,6 +426,11 @@ where
 
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         self.0.as_mut().poll_flush(cx).map_err(|_| WsClosed)
+    }
+
+    /// A message of axum is always a whole one.
+    fn takes_parts(&self) -> bool {
+        false
     }
 }
 

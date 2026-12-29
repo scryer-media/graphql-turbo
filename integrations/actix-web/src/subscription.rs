@@ -18,7 +18,9 @@ use actix_ws::{CloseCode, CloseReason, Item, Message, MessageStream, ProtocolErr
 use futures_util::{Sink, Stream, ready as poll};
 use graphql_turbo::{
     AnyExecutor, Data, Executor, Result,
-    http::{WebSocketConnection, WebSocketOptions, WsClosed, WsFrame, WsMessage, WsTransport},
+    http::{
+        WebSocketConnection, WebSocketOptions, WsClosed, WsFrame, WsMessage, WsPart, WsTransport,
+    },
     runtime::TokioTimer,
 };
 
@@ -177,7 +179,6 @@ impl GraphQLSubscription {
         }
         let socket = Socket {
             session,
-            rest: web::Bytes::new(),
             frames: frames.max_frame_size(accepted.max_frame_size()),
         };
         let connection = WebSocketConnection::new(self.executor.clone(), accepted)
@@ -198,24 +199,9 @@ impl Handler<(HttpRequest, web::Payload)> for GraphQLSubscription {
     }
 }
 
-/// How long a frame is of a message that is sent in several.
-const FRAME: usize = 16 * 1024;
-
 struct Socket {
     session: Session,
-    /// What is left of a message that is sent in several frames. The session only wakes
-    /// the task when it has room for a frame, so this is how the connection notices that
-    /// the client takes some of a long message.
-    rest: web::Bytes,
     frames: MessageStream,
-}
-
-impl Socket {
-    fn send(&mut self, message: Message) -> Result<(), WsClosed> {
-        Pin::new(&mut self.session)
-            .start_send(message)
-            .map_err(|_| WsClosed)
-    }
 }
 
 impl WsTransport for Socket {
@@ -230,28 +216,19 @@ impl WsTransport for Socket {
     }
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
-        loop {
-            poll!(Pin::new(&mut self.session).poll_ready(cx)).map_err(|_| WsClosed)?;
-            if self.rest.is_empty() {
-                return Poll::Ready(Ok(()));
-            }
-            let part = self.rest.split_to(FRAME.min(self.rest.len()));
-            let item = if self.rest.is_empty() {
-                Item::Last(part)
-            } else {
-                Item::Continue(part)
-            };
-            self.send(Message::Continuation(item))?;
-        }
+        Pin::new(&mut self.session)
+            .poll_ready(cx)
+            .map_err(|_| WsClosed)
     }
 
     fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed> {
         let message = match message {
-            WsMessage::Text(text) if text.len() > FRAME => {
-                self.rest = text.into();
-                Message::Continuation(Item::FirstText(self.rest.split_to(FRAME)))
-            }
             WsMessage::Text(text) => Message::Text(text.into()),
+            WsMessage::Part { bytes, place } => Message::Continuation(match place {
+                WsPart::First => Item::FirstText(bytes),
+                WsPart::Middle => Item::Continue(bytes),
+                WsPart::Last => Item::Last(bytes),
+            }),
             WsMessage::Ping => Message::Ping(web::Bytes::new()),
             WsMessage::Pong(payload) => Message::Pong(payload),
             WsMessage::Close(code, reason) => Message::Close(Some(CloseReason {
@@ -259,13 +236,12 @@ impl WsTransport for Socket {
                 description: Some(reason),
             })),
         };
-        self.send(message)
+        Pin::new(&mut self.session)
+            .start_send(message)
+            .map_err(|_| WsClosed)
     }
 
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
-        if !self.rest.is_empty() {
-            poll!(self.poll_ready(cx))?;
-        }
         Pin::new(&mut self.session)
             .poll_flush(cx)
             .map_err(|_| WsClosed)

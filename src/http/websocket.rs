@@ -86,6 +86,16 @@ pub enum WsMessage {
     /// A text WebSocket message
     Text(String),
 
+    /// A part of a text message that has more than [`MAX_PIECE_SIZE`](crate::http::MAX_PIECE_SIZE)
+    /// bytes, as one frame. The next message is the next part, until the last one. A character
+    /// can be in two of them. Only a [`WebSocketConnection`] has it.
+    Part {
+        /// What the frame has.
+        bytes: Bytes,
+        /// Which part of the message it is.
+        place: WsPart,
+    },
+
     /// A close message with the close frame.
     Close(WsCloseCode, String),
 
@@ -98,13 +108,24 @@ pub enum WsMessage {
     Pong(Bytes),
 }
 
+/// Which part of a message a [`WsMessage::Part`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WsPart {
+    /// Its frame says that the message is text, and that there is more.
+    First,
+    /// Its frame continues the message, and there is more.
+    Middle,
+    /// Its frame continues the message and ends it.
+    Last,
+}
+
 impl WsMessage {
-    /// The text, if it is one.
+    /// The text, if it is a whole one.
     #[must_use]
     pub fn into_text(self) -> Option<String> {
         match self {
             Self::Text(text) => Some(text),
-            Self::Close(..) | Self::Ping | Self::Pong(_) => None,
+            Self::Part { .. } | Self::Close(..) | Self::Ping | Self::Pong(_) => None,
         }
     }
 
@@ -113,7 +134,7 @@ impl WsMessage {
     pub fn into_close(self) -> Option<(WsCloseCode, String)> {
         match self {
             Self::Close(code, reason) => Some((code, reason)),
-            Self::Text(_) | Self::Ping | Self::Pong(_) => None,
+            Self::Text(_) | Self::Part { .. } | Self::Ping | Self::Pong(_) => None,
         }
     }
 }

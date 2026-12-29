@@ -16,11 +16,11 @@ use std::{
 use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 
-use super::{AcceptedWebSocket, Connection, Received, WsMessage, read};
+use super::{AcceptedWebSocket, Connection, Received, WsMessage, WsPart, read};
 use crate::{
     Data, Executor,
     http::{
-        RequestOptions,
+        MAX_PIECE_SIZE, RequestOptions,
         interval::Interval,
         shutdown::{Member, Phase, Watch},
     },
@@ -90,7 +90,7 @@ pub struct WsClosed;
 /// A method that has to wait wakes the task once it can go on. For the ones that send, that
 /// is what [`write_timeout`] goes by: a client that takes
 /// some of a message wakes the task now and then, and one that takes nothing never does. So
-/// a server that only says when a whole message is out gets a long one in several frames.
+/// a long message comes as several [`WsMessage::Part`]s, each of which is a frame.
 ///
 /// For requests over HTTP see [`IncomingRequest`](crate::http::IncomingRequest).
 ///
@@ -174,6 +174,13 @@ pub trait WsTransport {
 
     /// Sends what was taken, and what the server answers itself.
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>>;
+
+    /// Whether it can send a message in several frames. It gets no [`WsMessage::Part`] if
+    /// not, and [`write_timeout`](crate::http::WebSocketOptions::write_timeout) is only for
+    /// what its own `poll_flush` notices of a long message then.
+    fn takes_parts(&self) -> bool {
+        true
+    }
 }
 
 impl<T: WsTransport + ?Sized> WsTransport for Box<T> {
@@ -191,6 +198,10 @@ impl<T: WsTransport + ?Sized> WsTransport for Box<T> {
 
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         (**self).poll_flush(cx)
+    }
+
+    fn takes_parts(&self) -> bool {
+        (**self).takes_parts()
     }
 }
 
@@ -217,6 +228,8 @@ pub struct WebSocketConnection {
 struct Outgoing {
     /// The message that waits for the transport.
     message: Option<WsMessage>,
+    /// What is left of a message that goes out in parts, once the first one is out.
+    rest: Bytes,
     /// Whether the last message is not out yet, or an answer of the server itself.
     is_sending: bool,
     /// Whether it had to wait, which says that the client took something once it is out.
@@ -445,15 +458,33 @@ impl Outgoing {
         Poll::Pending
     }
 
+    /// The message, or the next part of it.
+    fn next(&mut self, transport: &dyn WsTransport) -> Option<WsMessage> {
+        let place = match self.message.take() {
+            Some(WsMessage::Text(text))
+                if text.len() > MAX_PIECE_SIZE && transport.takes_parts() =>
+            {
+                self.rest = text.into();
+                WsPart::First
+            }
+            Some(message) => return Some(message),
+            None if self.rest.is_empty() => return None,
+            None if self.rest.len() <= MAX_PIECE_SIZE => WsPart::Last,
+            None => WsPart::Middle,
+        };
+        let bytes = self.rest.split_to(self.rest.len().min(MAX_PIECE_SIZE));
+        Some(WsMessage::Part { bytes, place })
+    }
+
     /// Hands the message over if that was not done yet, and sends it.
     fn send(
         &mut self,
         transport: &mut dyn WsTransport,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), WsClosed>> {
-        if self.message.is_some() {
+        while self.message.is_some() || !self.rest.is_empty() {
             ready!(transport.poll_ready(cx))?;
-            if let Some(message) = self.message.take() {
+            if let Some(message) = self.next(transport) {
                 transport.start_send(message)?;
             }
         }
