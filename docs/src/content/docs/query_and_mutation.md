@@ -141,6 +141,8 @@ const client = new ApolloClient({
 });
 ```
 
+For each entry with data, this handler goes through all parts that are not complete. With many of them the client is slow: about 39,000 fragments with `@defer` that are open at once took it 22 to 35 seconds of processor time. The items of a list with `@stream` do not cost this. So prefer `@stream` for a long list to `@defer` in each of its items, and keep the number of deferred fragments small.
+
 In a program, `Request::accept_parts` and `Schema::execute_stream` give a response for each part, and `Response::delivery` says what is in it:
 
 ```rust

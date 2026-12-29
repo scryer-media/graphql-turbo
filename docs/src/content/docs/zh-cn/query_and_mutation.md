@@ -141,6 +141,8 @@ const client = new ApolloClient({
 });
 ```
 
+对于每个带数据的条目，这个 handler 都会遍历所有尚未完成的部分。这样的部分很多时，客户端会很慢：同时有约 39,000 个未完成的 `@defer` 片段时，客户端用了 22 到 35 秒的处理器时间。带 `@stream` 的列表的列表项没有这个开销。因此对于长列表，请优先使用 `@stream`，而不是在每个列表项中使用 `@defer`，并保持较少的延迟片段。
+
 在程序中，`Request::accept_parts` 和 `Schema::execute_stream` 为每个部分给出一个响应，`Response::delivery` 说明其中的内容：
 
 ```rust
