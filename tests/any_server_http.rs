@@ -755,7 +755,13 @@ fn a_body_that_ended_is_left_alone() {
 /// What went wrong between the server and the client is for the application, not the client.
 #[test]
 fn a_refusal_does_not_say_why_the_body_did_not_come() {
-    for content_type in [JSON, MULTIPART] {
+    // A body in parts is read only with the feature for it.
+    let content_types: &[&str] = if cfg!(feature = "multipart") {
+        &[JSON, MULTIPART]
+    } else {
+        &[JSON]
+    };
+    for &content_type in content_types {
         let head = RequestHead {
             method: "POST",
             query: "",
