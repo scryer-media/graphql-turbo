@@ -44,7 +44,6 @@ tracing = { version = "0.1.40", optional = true, default-features = false }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 graphql-turbo = { workspace = true, features = [
     "dynamic-schema",
-    "incremental-delivery",
     "multipart",
     "persisted-queries",
 ] }
@@ -67,6 +66,9 @@ tower-http = { version = "0.7", default-features = false, features = [
 # What `cargo xtask apollo` has Apollo Client talk to.
 [[example]]
 name = "apollo"
+
+[[test]]
+name = "incremental"
 required-features = ["incremental-delivery"]
 
 [[bench]]

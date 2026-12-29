@@ -20,13 +20,16 @@ const REPOSITORY = new URL("../..", import.meta.url);
 // thing that is waited for.
 const TURNS = 5_000;
 
-/** Builds an example and gives the path of the program. */
-export async function build(integration, example) {
+/**
+ * Builds an example, with `@defer` and `@stream` or without, and gives the path of the
+ * program. It is the same path for both, so one has to be started before the next is built.
+ */
+export async function build(integration, example, { incremental = true } = {}) {
   const cargo = spawn(
     "cargo",
     [
       ...["build", "--locked", "-p", integration, "--example", example],
-      ...["--features", `${integration}/incremental-delivery`],
+      ...(incremental ? ["--features", `${integration}/incremental-delivery`] : []),
       "--message-format=json-render-diagnostics",
     ],
     { cwd: REPOSITORY, stdio: ["ignore", "pipe", "inherit"] },
@@ -144,11 +147,15 @@ export class Server {
 
   /**
    * A client, and the requests it has made. `keepBodies` keeps the text of each answer
-   * too, for which the answer is read to its end whatever the client does.
+   * too, for which the answer is read to its end whatever the client does: `received` has
+   * what is there so far. `through` can give the client another body to read. `headers` are
+   * sent with each request.
    */
   client({
     path = "/graphql",
     keepBodies = false,
+    through = (body) => body,
+    headers,
     before = [],
     link = (options) => new HttpLink(options),
     ...options
@@ -156,6 +163,7 @@ export class Server {
     const requests = [];
     const last = link({
       uri: this.url() + path,
+      headers,
       fetch: async (url, options) => {
         const request = {
           method: options.method,
@@ -167,8 +175,17 @@ export class Server {
         const response = await fetch(url, options);
         request.status = response.status;
         request.type = response.headers.get("content-type");
-        if (keepBodies) request.answer = response.clone().text();
-        return response;
+        if (!response.body) return response;
+        let body = response.body;
+        if (keepBodies) {
+          let copy;
+          [body, copy] = body.tee();
+          request.received = "";
+          request.answer = read(copy, request);
+          // It is awaited by a test that wants it, and fails if the client leaves.
+          request.answer.catch(() => {});
+        }
+        return new Response(through(body), response);
       },
     });
     const client = new ApolloClient({
@@ -192,10 +209,22 @@ export class Server {
     return results;
   }
 
+  /** The results of a subscription. */
+  subscribe(client, query, options = {}) {
+    return this.results(client.subscribe({ query, errorPolicy: "all", ...options }));
+  }
+
   /** Ends what a test has begun. */
   leave() {
     for (const results of this.observed.splice(0)) results.stop();
   }
+}
+
+/** Reads a body to its end. */
+async function read(body, request) {
+  const decoder = new TextDecoder();
+  for await (const piece of body) request.received += decoder.decode(piece, { stream: true });
+  return request.received;
 }
 
 class Results {
@@ -266,6 +295,16 @@ class Results {
     while (results.at(-1).loading);
     await this.quiet();
     return results;
+  }
+
+  /** The results of a subscription up to its end. */
+  async events() {
+    const events = [];
+    for (;;) {
+      const result = await this.next();
+      if (result.ended) return events;
+      events.push({ data: plain(result.data), error: result.error });
+    }
   }
 
   /** Nothing comes from the client without the server doing more. */

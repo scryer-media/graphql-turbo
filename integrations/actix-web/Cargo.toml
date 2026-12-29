@@ -34,7 +34,6 @@ ws = ["actix-web/ws", "dep:actix-ws", "futures-util/sink"]
 graphql-turbo = { workspace = true, features = [
     "dynamic-schema",
     "graphiql",
-    "incremental-delivery",
     "multipart",
     "persisted-queries",
 ] }
@@ -49,4 +48,7 @@ tokio = { version = "1", features = ["io-util", "test-util", "time"] }
 # What `cargo xtask apollo` has Apollo Client talk to.
 [[example]]
 name = "apollo-actix-web"
+
+[[test]]
+name = "incremental"
 required-features = ["incremental-delivery"]

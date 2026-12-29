@@ -4,7 +4,8 @@
 //! What the servers of `cargo xtask apollo` serve: one schema, once of Rust types and once
 //! built at run time. The tests hold for both.
 //!
-//! What a resolver waits for is a gate with a name, which a test opens.
+//! What a resolver waits for is a gate with a name, which a test opens. An example can be
+//! built with the feature `incremental-delivery` and without it.
 
 mod dynamic_schema;
 mod static_schema;
@@ -18,9 +19,14 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
+    time::Duration,
 };
 
-use graphql_turbo::{AnyExecutor, Result};
+use futures_util::{Stream, stream};
+use graphql_turbo::{
+    AnyExecutor, LimitMode, Result,
+    http::{MultipartResponseOptions, RequestOptions},
+};
 use tokio::sync::watch;
 
 /// The length of a response that the schema `limited` allows. Two of the texts `long` fit,
@@ -29,6 +35,14 @@ const LIMIT: usize = 25_000;
 
 /// The most items that a list has.
 const MOST: i32 = 1_000;
+
+/// How many nodes the pages have together.
+const IN_PAGES: i32 = 7;
+
+/// The limits of the schema `strict`.
+const STRICT_DEPTH: usize = 5;
+const STRICT_COMPLEXITY: usize = 20;
+const STRICT_INPUT_VALUES: usize = 10;
 
 /// Whether each gate is open. A resolver that waits at one has a receiver of it.
 #[derive(Clone, Default)]
@@ -55,6 +69,64 @@ impl Gates {
         gate.wait_for(|is_open| *is_open).await?;
         Ok(())
     }
+
+    /// The numbers up to `to`, each once the gate `{name}-{number}` is open. The gate `name`
+    /// has the subscription as one that waits for as long as it runs.
+    fn ticks(&self, name: String, to: i32) -> impl Stream<Item = i32> + use<> {
+        let running = self.with(&name, watch::Sender::subscribe);
+        stream::unfold(
+            (self.clone(), name, running, 1),
+            move |(gates, name, running, n)| async move {
+                if n > to {
+                    return None;
+                }
+                gates.wait(&name, n).await.ok()?;
+                Some((n, (gates, name, running, n + 1)))
+            },
+        )
+    }
+
+    /// Long texts without an end. The gate `name` has the subscription as `ticks` says.
+    fn flood(&self, name: &str) -> impl Stream<Item = String> + use<> {
+        let running = self.with(name, watch::Sender::subscribe);
+        stream::unfold(running, |running| async {
+            Some(("x".repeat(64 * 1024), running))
+        })
+    }
+}
+
+/// What the requests change: the names of nodes, and how often something was asked for.
+#[derive(Clone, Default)]
+struct Store(Arc<Mutex<Stored>>);
+
+#[derive(Default)]
+struct Stored {
+    names: HashMap<i32, String>,
+    counts: HashMap<String, i32>,
+}
+
+impl Store {
+    fn with<T>(&self, act: impl FnOnce(&mut Stored) -> T) -> T {
+        act(&mut self.0.lock().expect("no thread panics with the lock"))
+    }
+
+    fn name(&self, id: i32) -> String {
+        let name = self.with(|stored| stored.names.get(&id).cloned());
+        name.unwrap_or_else(|| format!("node {id}"))
+    }
+
+    fn rename(&self, id: i32, name: String) {
+        self.with(|stored| stored.names.insert(id, name));
+    }
+
+    /// One more each time.
+    fn count(&self, name: String) -> i32 {
+        self.with(|stored| {
+            let count = stored.counts.entry(name).or_default();
+            *count += 1;
+            *count
+        })
+    }
 }
 
 /// How many requests with GraphQL came.
@@ -77,17 +149,63 @@ pub struct Place {
     pub path: &'static str,
     pub gates: Gates,
     pub requests: Requests,
-    pub usual: AnyExecutor,
-    pub limited: AnyExecutor,
+    schemas: Schemas,
+}
+
+/// The schemas of one kind.
+#[derive(Clone)]
+struct Schemas {
+    usual: AnyExecutor,
+    /// With a limit for the length of a response.
+    limited: AnyExecutor,
+    /// With low limits for what a request asks for.
+    strict: AnyExecutor,
+}
+
+impl Place {
+    /// The paths with GraphQL, and what is there.
+    pub fn routes(&self) -> [(&'static str, AnyExecutor, RequestOptions); 6] {
+        let options = RequestOptions::default;
+        let parts = |parts| options().multipart_response(parts);
+        let times = MultipartResponseOptions::default;
+        let Schemas {
+            usual,
+            limited,
+            strict,
+        } = &self.schemas;
+        [
+            ("/graphql", usual.clone(), options()),
+            ("/limited", limited.clone(), options()),
+            ("/strict", strict.clone(), options()),
+            ("/batches-of-3", usual.clone(), options().max_batch_size(3)),
+            (
+                "/keepalive",
+                usual.clone(),
+                parts(times().keepalive_interval(Duration::from_millis(20))),
+            ),
+            (
+                "/write-timeout",
+                usual.clone(),
+                parts(times().write_timeout(Duration::from_millis(100))),
+            ),
+        ]
+    }
+}
+
+/// The limits for a request with this in its header `x-limits`.
+pub fn limit_mode(header: Option<&[u8]>) -> LimitMode {
+    match header {
+        Some(b"safe-max") => LimitMode::SafeMax,
+        _ => LimitMode::Strict,
+    }
 }
 
 pub fn places() -> Result<[Place; 2], Box<dyn Error>> {
-    let place = |path, gates, (usual, limited)| Place {
+    let place = |path, gates, schemas| Place {
         path,
         gates,
         requests: Requests::default(),
-        usual,
-        limited,
+        schemas,
     };
     let (one, other) = (Gates::default(), Gates::default());
     let schemas = (
@@ -122,4 +240,15 @@ fn long() -> String {
 fn repeated(text: &str, times: i32) -> String {
     let most = 8 * 1024 * 1024 / text.len().max(1);
     text.repeat(usize::try_from(times).unwrap_or(0).min(most))
+}
+
+/// Whether a text is a time, as far as the tests need it.
+fn is_time(text: &str) -> bool {
+    text.len() == 20 && text.is_ascii() && &text[10..11] == "T" && text.ends_with('Z')
+}
+
+/// The number of the object that has this name at first.
+fn node_of_name(name: &str) -> Result<i32> {
+    let number = name.strip_prefix("node ").and_then(|id| id.parse().ok());
+    number.ok_or_else(|| "there is no such node".into())
 }

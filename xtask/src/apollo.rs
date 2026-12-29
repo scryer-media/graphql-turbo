@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! `cargo xtask apollo`: has Apollo Client read what the server writes for `@defer` and
-//! `@stream`. The tests are in `tests/apollo`, and they build and start the server.
+//! `cargo xtask apollo`: has Apollo Client talk to the servers of the integrations. The
+//! tests are in `tests/apollo`, and they build and start the servers.
 
 use std::{
     path::Path,
@@ -12,8 +12,9 @@ use std::{
 const USAGE: &str = "\
 cargo xtask apollo
 
-Runs queries with @defer and @stream through Apollo Client, against an example
-server of the axum integration and one of the actix-web integration. Needs Node 24 or later, and installs the packages of
+Runs queries, mutations and subscriptions through Apollo Client, against an example
+server of the axum integration and one of the actix-web integration, each built with
+@defer and @stream and without. Needs Node 24 or later, and installs the packages of
 tests/apollo/package-lock.json from the npm registry. Not a part of `cargo xtask ci`.";
 
 pub fn apollo(mut args: impl Iterator<Item = String>) -> ExitCode {

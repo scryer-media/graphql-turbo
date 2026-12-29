@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-// Whether Apollo Client reads what the server writes for `@defer` and `@stream`.
+// Whether Apollo Client and the servers of the integrations understand each other: queries,
+// mutations and subscriptions over HTTP, and the answers in parts of `@defer` and `@stream`.
 //
 // To run it, from anywhere in the repository, with Node 24 or later:
 //
@@ -11,6 +12,8 @@
 // which builds and starts the servers: the example `apollo` of the axum integration and
 // `apollo-actix-web` of the actix-web integration. Both serve the schemas in `schema`, one
 // of Rust types and one built at run time, and all in `cases` holds for each of the four.
+// Each server is built with the feature `incremental-delivery` and without it. What needs
+// no `@defer` holds for both.
 //
 // No test waits for time to pass. A resolver waits at a gate, `{name}-{id of the object}`,
 // until the test opens it, so a test decides what the server has and what it has not.
@@ -24,7 +27,9 @@ import { after, afterEach, before, describe, test } from "node:test";
 import { clientBehaviour } from "./cases/client.js";
 import { errors } from "./cases/errors.js";
 import { forms } from "./cases/forms.js";
+import { incrementalKeepalive, withHalfClosed, withoutParts } from "./cases/keepalive.js";
 import { order } from "./cases/order.js";
+import { subscriptions } from "./cases/subscriptions.js";
 import { text } from "./cases/text.js";
 import { startClock, stopClock } from "./clock.js";
 import { Program, Server, build } from "./server.js";
@@ -37,11 +42,15 @@ const SERVERS = [
   ["graphql-turbo-actix-web", "apollo-actix-web"],
 ];
 
-for (const [integration, example] of SERVERS) {
-  describe(integration, () => {
+const ALWAYS = [subscriptions];
+const INCREMENTAL = [forms, order, errors, text, clientBehaviour, incrementalKeepalive];
+
+/** Has the cases hold for both schemas of a program. */
+function serve(name, [integration, example], options, args, cases) {
+  describe(name, () => {
     let program;
     before(async () => {
-      program = await Program.start(await build(integration, example));
+      program = await Program.start(await build(integration, example, options), args);
     });
     after(() => program?.stop());
 
@@ -49,11 +58,20 @@ for (const [integration, example] of SERVERS) {
       describe(`${schema} schema`, () => {
         const server = new Server(() => `${program.url}/${schema}`);
         afterEach(() => server.leave());
-        for (const cases of [forms, order, errors, text, clientBehaviour]) cases(server);
+        for (const hold of cases) hold(server);
       });
     }
   });
 }
+
+for (const [integration, example] of SERVERS) {
+  const without = { incremental: false };
+  const program = [integration, example];
+  serve(integration, program, {}, [], [...ALWAYS, ...INCREMENTAL]);
+  serve(`${integration} without parts`, program, without, [], [...ALWAYS, withoutParts]);
+}
+
+serve("actix-web with half-closed connections", SERVERS[1], {}, ["--half-closed"], [withHalfClosed]);
 
 describe("what is not there does not hang", () => {
   test("a server that says nothing", async () => {

@@ -15,7 +15,6 @@ use axum::{
     extract::{Path, State},
     routing::{any_service, get, post},
 };
-use graphql_turbo::AnyExecutor;
 use graphql_turbo_axum::GraphQL;
 use schema::{Gates, Place, Requests};
 use tokio::net::TcpListener;
@@ -36,18 +35,23 @@ async fn requests(State(requests): State<Requests>) -> String {
 }
 
 fn router(place: Place) -> Router {
-    let graphql = |executor: AnyExecutor| {
+    let mut router = Router::new();
+    for (path, executor, options) in place.routes() {
         let requests = place.requests.clone();
-        any_service(GraphQL::new(executor).request_data(move |_, _| requests.add()))
-    };
-    Router::new()
+        let graphql = GraphQL::new(executor).options(options);
+        let graphql = graphql.request_data(move |parts, data| {
+            requests.add();
+            let limits = parts.headers.get("x-limits");
+            data.insert(schema::limit_mode(limits.map(|value| value.as_bytes())));
+        });
+        router = router.route(path, any_service(graphql));
+    }
+    router
         .route("/open/{gate}", post(open))
         .route("/running/{gate}", get(running))
         .with_state(place.gates)
         .route("/requests", get(requests))
-        .with_state(place.requests.clone())
-        .route("/graphql", graphql(place.usual))
-        .route("/limited", graphql(place.limited))
+        .with_state(place.requests)
 }
 
 #[tokio::main(flavor = "current_thread")]
