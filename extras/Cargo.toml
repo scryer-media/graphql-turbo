@@ -2,7 +2,7 @@
 name = "graphql-turbo-extras"
 readme = "README.md"
 exclude = ["/tests/", "/benches/"]
-version = "2.0.0"
+version = "2.0.1"
 edition = "2024"
 rust-version = "1.97.0"
 authors = ["Aumetra Weisman <aumetra@cryptolab.net>", "The graphql-turbo authors"]
