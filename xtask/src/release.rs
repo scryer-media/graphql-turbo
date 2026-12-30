@@ -64,8 +64,9 @@ cargo xtask release <step>...
   package  packages and builds every crate without uploading anything
   publish  runs `check`, then uploads to crates.io what is not there yet
   notes    prints the section of CHANGELOG.md for the version
-  tag      on a clean, signed commit of main, runs `check` and `package`, then
-           creates the signed tag and pushes it, which starts the release
+
+A release is a run of the release workflow on main. No step creates or pushes a
+tag: the workflow creates it.
 
 The steps run in the order given and stop at the first that fails.";
 
@@ -91,7 +92,6 @@ pub fn release(args: impl Iterator<Item = String>) -> ExitCode {
             "package" => package_all(),
             "publish" => publish(),
             "notes" => notes(),
-            "tag" => tag(),
             other => {
                 eprintln!("release: unknown step '{other}'\n\n{USAGE}");
                 return ExitCode::from(2);
@@ -200,35 +200,6 @@ fn notes() -> Step {
         .ok_or_else(|| format!("{CHANGELOG} has no '## {version}' section"))?;
     println!("{notes}");
     Ok(())
-}
-
-fn tag() -> Step {
-    let branch = capture("git", &["branch", "--show-current"])?;
-    if branch != "main" {
-        return Err(format!("on '{branch}'; a release is made from main"));
-    }
-    let changes = capture("git", &["status", "--porcelain"])?;
-    if !changes.is_empty() {
-        return Err(format!("there are uncommitted changes:\n{changes}"));
-    }
-    run("git", &["verify-commit", "HEAD"]).map_err(|_| "HEAD is not signed")?;
-    check()?;
-    package_all()?;
-
-    let version = version()?;
-    let tag = format!("v{version}");
-    if capture("git", &["tag", "--list", &tag])?.is_empty() {
-        let message = format!("graphql-turbo {version}");
-        run("git", &["tag", "-s", &tag, "-m", &message])?;
-    } else {
-        // Left by a run that could not push it.
-        let tagged = capture("git", &["rev-parse", &format!("{tag}^{{commit}}")])?;
-        if tagged != capture("git", &["rev-parse", "HEAD"])? {
-            return Err(format!("{tag} exists and is at another commit"));
-        }
-        run("git", &["verify-tag", &tag]).map_err(|_| format!("{tag} is not signed"))?;
-    }
-    run("git", &["push", "origin", &format!("refs/tags/{tag}")])
 }
 
 /// The version of a crate's manifest.
