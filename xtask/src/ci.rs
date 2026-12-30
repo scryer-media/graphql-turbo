@@ -44,7 +44,7 @@ cargo xtask ci parts
           for iOS, and for Linux on x86 and ARM with 32 bits, with their default
           features and with all of them, for which the targets have to be
           installed. sonic-rs is left out on x86 with 32 bits, where it does not
-          compile
+          compile. With 32 bits it also builds a crate that uses every macro
   miri    runs the tests of the unsafe code in Miri, for which the toolchain
           nightly-2026-12-28 has to be installed with miri and rust-src
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
@@ -608,6 +608,12 @@ fn targets(chosen: &Chosen) -> bool {
             let check: &[&str] = &["check", "--locked", "--target", target];
             let all: &[&str] = &["--features", if sonic { &all } else { &without_sonic }];
             passed &= cargo(&[check, CRATES]) & cargo(&[check, CRATES, all]);
+            // The tables that the macros write have sizes and alignments of their own there,
+            // which the compiler looks at only for a type that has one.
+            if part == "32-bit" {
+                let consumer: &[&str] = &["-p", "graphql-turbo-consumer"];
+                passed &= cargo(&[&["build", "--locked", "--target", target], consumer]);
+            }
         }
     }
     passed
@@ -630,7 +636,8 @@ fn miri(chosen: &Chosen) -> bool {
     } else {
         "x86_64-unknown-linux-gnu"
     };
-    const TARGET_32_BIT: &str = "i686-unknown-linux-gnu";
+    // A `u64` has the alignment of a pointer on the first, and a larger one on the second.
+    const TARGETS_32_BIT: &[&str] = &["i686-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf"];
     // Miri has the vectors of ARM on any machine, but the crates in C need a compiler for it.
     const TARGET_NEON: &str = if cfg!(target_os = "macos") {
         "aarch64-apple-darwin"
@@ -692,6 +699,9 @@ fn miri(chosen: &Chosen) -> bool {
             // The benchmarks need a crate with a file in C, which includes no more than what
             // a compiler has of its own. So there need be no C library for 32 bits.
             .env("CFLAGS_i686_unknown_linux_gnu", "-ffreestanding")
+            .env("CFLAGS_armv7_unknown_linux_gnueabihf", "-ffreestanding")
+            // It compiles for ARM on any machine, and gcc does not.
+            .env("CC_armv7_unknown_linux_gnueabihf", "clang")
             // Another build than that of the tests.
             .env("CARGO_TARGET_DIR", "target/miri");
         command
@@ -720,7 +730,9 @@ fn miri(chosen: &Chosen) -> bool {
         passed &= run_with("", TARGET, MULTIPART_LIB, TESTS);
     }
     if chosen.has("lib-32-bit") {
-        passed &= run_with("", TARGET_32_BIT, MULTIPART_LIB, TESTS_32_BIT);
+        for target in TARGETS_32_BIT {
+            passed &= run_with("", target, MULTIPART_LIB, TESTS_32_BIT);
+        }
     }
     if chosen.has("tables") {
         passed &= run_with("", TARGET, TABLES, &[]);

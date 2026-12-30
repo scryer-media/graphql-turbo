@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1]
+
+### Fixed
+
+- An `InputObject` compiles on ARM with 32 bits, such as `armv7-linux-androideabi`. It was
+  the compile error `align_of::<T>() <= align_of::<Self>()` in a constant of the library.
+- A `DataLoader` with several key types keeps their requests in eight lists on targets with
+  32 bits as well. They were all in one.
+
 ## [2.0.0]
 
 This is what changed since 1.0.0. An application on async-graphql 7.x or 8.0.0-rc.5 has the

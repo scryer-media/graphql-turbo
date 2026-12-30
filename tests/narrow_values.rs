@@ -695,14 +695,16 @@ fn a_value_that_cannot_be_written() {
         change(&mut last);
         values(vec![kinds(), last])
     };
-    let changes: [(&str, fn(&mut Kinds)); 5] = [
+    let changes: &[(&str, fn(&mut Kinds))] = &[
         ("i64", |kinds| kinds.i64 = 2_147_483_648),
+        // There is no such number with 32 bits.
+        #[cfg(target_pointer_width = "64")]
         ("isize", |kinds| kinds.isize = -2_147_483_649),
         ("u32", |kinds| kinds.u32 = 2_147_483_648),
         ("u64", |kinds| kinds.u64 = u64::MAX),
         ("usize", |kinds| kinds.usize = 2_147_483_648),
     ];
-    for (name, change) in changes {
+    for &(name, change) in changes {
         // Among numbers, and among others.
         for others in ["i8 i16 i32 u8", "i8 string id text"] {
             let query = format!("{{ kinds {{ {others} {name} bool }} }}");
