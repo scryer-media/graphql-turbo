@@ -12,7 +12,12 @@ use std::{
 
 use graphql_turbo_value::__private::Spot;
 
-use super::{super::output::Kind, HeldTable, ReadTable, Reader, Reads, Shape, Slice, plain_coded};
+use super::{
+    super::output::Kind,
+    HeldTable, ReadTable, Reader, Reads, Shape, Slice,
+    held::{Sealed, words},
+    plain_coded,
+};
 use crate::{
     Enum, ID, InputObject, InputType, InputValueError, InputValueResult, Name, Output, OutputType,
     SimpleObject, Value,
@@ -44,6 +49,34 @@ fn tables_can_be_shared() {
         is_sync(fields);
     }
     let _ = (held::<1>, read::<1>);
+}
+
+/// The compiler checks the size and the alignment. A `u64` has more than that of a pointer
+/// on ARM with 32 bits.
+#[test]
+fn what_is_sealed_may_be_aligned_more_than_a_pointer() {
+    struct Part {
+        text: &'static str,
+        number: u64,
+    }
+    type SealedPart = Sealed<Part, { words::<Part>() }, { align_of::<Part>() }>;
+    static PARTS: [SealedPart; 2] = [
+        Sealed::new(Part {
+            text: "one",
+            number: 1,
+        }),
+        Sealed::new(Part {
+            text: "two",
+            number: u64::MAX,
+        }),
+    ];
+
+    let [one, two] = Sealed::all(&PARTS) else {
+        panic!("there are two");
+    };
+    assert_eq!((one.text, one.number), ("one", 1));
+    assert_eq!((two.text, two.number), ("two", u64::MAX));
+    assert!(std::ptr::eq(PARTS[1].get(), two));
 }
 
 fn size(value: &mut u8) {

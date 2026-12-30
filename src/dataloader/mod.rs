@@ -822,9 +822,12 @@ impl Slots {
     /// The slot of a key type, made with `create` the first time.
     fn get(&self, key_type: TypeId, create: &dyn Fn() -> Arc<Slot>) -> &Arc<Slot> {
         let hash = FxBuildHasher.hash_one(key_type);
-        // Of eight, the highest three bits say which.
+        // Of eight, the highest three bits say which. The hash has as many as a `usize`.
         let [first, ..] = &self.0;
-        let mut link = self.0.get((hash >> 61) as usize).unwrap_or(first);
+        let mut link = self
+            .0
+            .get((hash >> (usize::BITS - 3)) as usize)
+            .unwrap_or(first);
         loop {
             let linked = link.0.get_or_init(|| {
                 Box::new(Linked {

@@ -383,18 +383,14 @@ mod tests {
         }
 
         let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        let last = format!("#__graphql_file__:{}", usize::MAX);
+        let after_last = format!("#__graphql_file__:{}", usize::MAX as u128 + 1);
         for (file, message) in [
             ("#__graphql_file__:0", "The request has no such file"),
-            (
-                "#__graphql_file__:18446744073709551615",
-                "The request has no such file",
-            ),
+            (last.as_str(), "The request has no such file"),
             ("#__graphql_file__:x", "no file was sent for it"),
             ("#__graphql_file__:-1", "no file was sent for it"),
-            (
-                "#__graphql_file__:18446744073709551616",
-                "no file was sent for it",
-            ),
+            (after_last.as_str(), "no file was sent for it"),
             ("a.txt", "no file was sent for it"),
         ] {
             let query = format!(r#"{{ name(file: "{file}") }}"#);

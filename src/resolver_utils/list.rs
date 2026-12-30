@@ -1345,7 +1345,8 @@ fn resolve_told_item<'a>(
     }
 }
 
-#[cfg(test)]
+// The size is that with 64 bits.
+#[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use super::*;
 
@@ -1363,7 +1364,6 @@ mod tests {
 
     /// Each list of any request has this future, and some are in one of a field on the heap.
     #[test]
-    #[cfg(target_pointer_width = "64")]
     fn a_list_has_no_room_for_what_only_a_stream_needs() {
         let own = size_of::<ItemTexts<'_>>() + size_of::<SideBySide<'_>>();
         let beside = size_of_future(resolve_items) - own;
