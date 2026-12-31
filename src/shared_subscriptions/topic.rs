@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! The events of one topic, and how far each of its subscribers is.
+//! One topic: its subscribers, their groups, and what is sent to them.
 //!
 //! Nothing in here depends on the type of the events.
 
 use std::{
     any::{Any, TypeId},
-    collections::{BTreeMap, VecDeque, hash_map},
+    collections::{BTreeMap, hash_map},
     hash::{BuildHasher, Hash, Hasher},
     mem::take,
     sync::{
@@ -15,10 +15,15 @@ use std::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 
 use super::{
     Lag,
+    delivery::{Answer as _, Budget, Distinct, Mode},
+    drive::{Drive, Pacing, Wake},
+    events::{Dropped, Entry, Events, Gap, Outcome, Reader},
+    pace::{ConflationKey, Due, KeyOf, Paced, SkipCause, Skipped},
     resolution::{self, Spawner, Wait, Work},
 };
 use crate::{
@@ -34,7 +39,7 @@ use crate::{
 pub(crate) type AnyEvent = Arc<dyn Any + Send + Sync>;
 
 /// What an event comes to for a group.
-type Resolution = resolution::Resolution<Payload>;
+pub(super) type Resolution = resolution::Resolution<Payload>;
 
 /// Resolves the events of a group.
 pub(crate) trait Resolve: Send + Sync {
@@ -72,6 +77,15 @@ pub(crate) type DataFactory = Arc<dyn Fn(&dyn ScopeValue) -> Data + Send + Sync>
 pub(super) struct Settings {
     pub(super) capacity: usize,
     pub(super) lag: Lag,
+    pub(super) mode: Mode,
+    /// Between two events of a key.
+    pub(super) min_interval: Option<Duration>,
+    /// The newest events are kept for those who come later.
+    pub(super) replay: bool,
+    /// A subscriber is not sent the same answer again.
+    pub(super) distinct: bool,
+    /// The answers say how many events were not sent.
+    pub(super) notice: bool,
     /// Of the answers that are kept with the events.
     pub(super) max_bytes: usize,
     /// In a scope.
@@ -83,7 +97,6 @@ pub(super) struct Settings {
     pub(super) hashes: HashState,
     pub(super) factories: Arc<HashMap<TypeId, DataFactory>>,
     pub(super) spawner: Spawner,
-    #[expect(dead_code, reason = "nothing in a hub waits for a time yet")]
     pub(super) timer: Arc<dyn Timer>,
 }
 
@@ -96,8 +109,12 @@ pub(super) struct Counts {
     pub(super) members: AtomicUsize,
     /// Those of the members that are in no group.
     pub(super) alone: AtomicUsize,
-    /// The events that members did not get, for each of them.
+    /// The events that were no longer kept for members, for each of them.
     pub(super) lagged: AtomicU64,
+    /// Those that a newer one replaced, for each of the members.
+    pub(super) conflated: AtomicU64,
+    /// Those that were replaced while they were held, each once.
+    pub(super) paced: AtomicU64,
 }
 
 fn add(count: &AtomicUsize) {
@@ -198,87 +215,55 @@ impl Hash for ScopeOf {
     }
 }
 
-/// An event for as long as someone has not taken it.
-struct Entry {
+/// Starts the work for a group, which the first member that asks does. `None` if that is of a
+/// connection which already has an event resolved for a group.
+fn start(
+    resolver: &Arc<dyn Resolve>,
     event: AnyEvent,
-    /// How many members have yet to take it.
-    left: usize,
-    /// By the numbers of the groups. The place of one whose members all took the event stays,
-    /// so that nothing is moved for it.
-    slots: Vec<Slot>,
-    /// How long the answers in the slots are.
-    bytes: usize,
+    connection: Option<&Arc<Connection>>,
+    spawner: &Spawner,
+    keep: impl FnOnce() -> Keep,
+) -> Option<Arc<Resolution>> {
+    let resolves = match connection {
+        Some(connection) => Some(connection.resolve_shared()?),
+        None => None,
+    };
+    let work = resolver.clone().start(event);
+    // Only now, as it locks the topic when it is dropped, which is locked here.
+    let mut keep = keep();
+    let work = Box::pin(async move {
+        let _resolves = resolves;
+        let payload = work.await?;
+        keep.set(&payload);
+        Some(payload)
+    });
+    Some(Resolution::new(work, spawner.clone()))
 }
 
-struct Slot {
+/// Tells the topic what the work came to, also if it panics or is dropped.
+struct Keep {
+    topic: Weak<Topic>,
+    /// Of the event.
+    number: u64,
     group: u64,
-    left: usize,
-    resolution: Option<Arc<Resolution>>,
-    /// How long the answer is, once it is there.
-    bytes: usize,
+    outcome: Outcome,
 }
 
-impl Entry {
-    /// Counts one more member of a group.
-    fn add(&mut self, group: u64) {
-        match self.slots.binary_search_by_key(&group, |slot| slot.group) {
-            Ok(at) => self.slots[at].left += 1,
-            Err(at) => self.slots.insert(
-                at,
-                Slot {
-                    group,
-                    left: 1,
-                    resolution: None,
-                    bytes: 0,
-                },
-            ),
-        }
-    }
-
-    /// Counts one less, and gives what the group came to if that was the last. `kept` is how
-    /// long the answers of the topic are.
-    fn remove(&mut self, group: u64, kept: &mut usize) -> Option<Arc<Resolution>> {
-        let slots = &mut self.slots;
-        let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
-        let slot = &mut slots[at];
-        slot.left = slot.left.saturating_sub(1);
-        if slot.left > 0 {
-            return None;
-        }
-        let bytes = take(&mut slot.bytes);
-        self.bytes -= bytes;
-        *kept -= bytes;
-        slot.resolution.take()
-    }
-
-    /// What it comes to for a group, which starts with the first member that asks. `None` if
-    /// that is of a connection which already has an event resolved for a group.
-    fn resolution(
-        &mut self,
-        group: u64,
-        resolver: &Arc<dyn Resolve>,
-        spawner: &Spawner,
-        connection: Option<&Arc<Connection>>,
-        kept: impl FnOnce(usize) + Send + 'static,
-    ) -> Option<Arc<Resolution>> {
-        let slots = &mut self.slots;
-        let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
-        let slot = &mut slots[at].resolution;
-        if let Some(started) = slot {
-            return Some(started.clone());
-        }
-        let resolves = match connection {
-            Some(connection) => Some(connection.resolve_shared()?),
-            None => None,
+impl Keep {
+    /// A method, so that the work has all of it.
+    fn set(&mut self, payload: &Payload) {
+        self.outcome = Outcome {
+            bytes: payload.bytes(),
+            has_failed: payload.has_errors(),
         };
-        let work = resolver.clone().start(self.event.clone());
-        let work = Box::pin(async move {
-            let _resolves = resolves;
-            let payload = work.await?;
-            kept(payload.bytes());
-            Some(payload)
-        });
-        Some(slot.insert(Resolution::new(work, spawner.clone())).clone())
+    }
+}
+
+impl Drop for Keep {
+    fn drop(&mut self) {
+        if let Some(topic) = self.topic.upgrade() {
+            topic.keep(self.number, self.group, self.outcome);
+        }
     }
 }
 
@@ -290,21 +275,26 @@ struct Group {
     maker: Option<Arc<Connection>>,
 }
 
-/// How far a member is.
+/// A member, as the others see it.
 struct Place {
-    /// The number of the event that it takes next.
-    next: u64,
     group: Option<u64>,
     waker: Option<Waker>,
 }
 
-#[derive(Default)]
+/// Whether anything can be sent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Open,
+    Closed,
+    /// It is not the topic of its key any more, as it had nothing that somebody could get.
+    Gone,
+}
+
 struct State {
-    /// The number of the first entry.
-    first: u64,
-    entries: VecDeque<Entry>,
-    /// How long the answers are that are kept with them.
-    bytes: usize,
+    life: Life,
+    events: Events,
+    /// What holds events back, if the hub has an interval.
+    pacing: Option<Box<Pacing>>,
     /// By the numbers of the members. It is as long as there were members at once, until all
     /// of them are gone.
     places: Vec<Option<Place>>,
@@ -323,51 +313,112 @@ struct State {
     version: u64,
     /// Of the connection that made the topic.
     charge: Option<Charge>,
-    /// Nothing is sent any more.
-    is_closed: bool,
 }
 
-/// What is dropped once the topic is not locked, as it may be code of the application that
-/// uses the topic.
+/// What is done once the topic is not locked. This may be code of the application that uses the
+/// topic, which is so too for what is dropped.
 #[derive(Default)]
-struct Dropped {
-    _entries: Vec<Entry>,
-    _resolutions: Vec<Arc<Resolution>>,
-    _group: Option<Group>,
-    _scope: Option<ScopeOf>,
-    _charge: Option<Charge>,
-    _waker: Option<Waker>,
+pub(super) struct After {
+    dropped: Dropped,
+    group: Option<Group>,
+    scope: Option<ScopeOf>,
+    charge: Option<Charge>,
+    waker: Option<Waker>,
+    /// Of the members.
+    wakers: Vec<Waker>,
+    /// Of the task that waits for the interval, which is woken.
+    pub(super) drive: Option<Waker>,
+    /// One of that task which it does not need any more.
+    pub(super) drive_waker: Option<Waker>,
+    /// There is to be such a task.
+    pub(super) starts_drive: bool,
+    /// The events are taken out of these.
+    due: Vec<Due>,
+    /// An event that another one replaced while it was held.
+    pub(super) replaced: Option<AnyEvent>,
+}
+
+impl After {
+    fn run(mut self, topic: &Arc<Topic>) {
+        take(&mut self.wakers).into_iter().for_each(Waker::wake);
+        if let Some(waker) = self.drive.take() {
+            waker.wake();
+        }
+        if self.starts_drive {
+            Drive::spawn(topic, &topic.settings.spawner, &topic.settings.timer);
+        }
+    }
 }
 
 impl State {
-    /// The number of the next event.
-    fn end(&self) -> u64 {
-        self.first + self.entries.len() as u64
-    }
-
-    /// Where an event is in the list.
-    fn at(&self, number: u64) -> usize {
-        // There are not more entries than the capacity, which is a `usize`.
-        number.saturating_sub(self.first) as usize
-    }
-
-    /// Lets go of the oldest event, also if someone has yet to take it.
-    fn drop_first(&mut self, dropped: &mut Vec<Entry>) {
-        if let Some(entry) = self.entries.pop_front() {
-            self.first += 1;
-            self.bytes -= entry.bytes;
-            dropped.push(entry);
+    fn new(settings: &Settings) -> Self {
+        let mode = &settings.mode;
+        let pacing = |interval| Box::new(Pacing::new(interval, mode.max_keys()));
+        Self {
+            life: Life::Open,
+            events: Events::new(mode, settings.capacity, settings.max_bytes, settings.replay),
+            pacing: settings.min_interval.map(pacing),
+            places: Vec::new(),
+            free: Vec::new(),
+            members: 0,
+            last_group: 0,
+            groups: BTreeMap::new(),
+            by_key: HashMap::default(),
+            scopes: HashMap::default(),
+            makers: HashMap::default(),
+            version: 0,
+            charge: None,
         }
     }
 
-    /// Lets go of the events that all members have taken. These are the first ones.
-    fn drain(&mut self, dropped: &mut Vec<Entry>) {
-        while self.entries.front().is_some_and(|entry| entry.left == 0) {
-            self.drop_first(dropped);
+    /// Gives an event to all members.
+    fn fan_out(&mut self, key: &ConflationKey, event: AnyEvent, after: &mut After) {
+        // In the order of their numbers.
+        let groups = self.groups.iter();
+        let groups = groups.map(|(group, it)| (*group, it.members));
+        let entry = Entry::new(event, self.members, groups);
+        self.events.add(key, entry, &mut after.dropped);
+        if after.wakers.is_empty() {
+            let places = self.places.iter_mut().flatten();
+            after
+                .wakers
+                .extend(places.filter_map(|place| place.waker.take()));
         }
-        if self.entries.is_empty() {
-            self.entries = VecDeque::new();
+    }
+
+    /// Gives the events that were held to all members.
+    fn fan_out_due(&mut self, mut due: Due, after: &mut After) {
+        for Paced { key, event } in take(&mut due.events) {
+            self.fan_out(&key, event, after);
+            after.dropped.keys.push(key);
         }
+        after.due.push(due);
+    }
+
+    /// Sends an event, or holds it back.
+    fn offer(
+        &mut self,
+        key: &ConflationKey,
+        event: &mut dyn Unsent,
+        after: &mut After,
+    ) -> Result<(), Refused> {
+        // First what is older.
+        if let Some(due) = self.pacing.as_mut().map(|pacing| pacing.due()) {
+            self.fan_out_due(due, after);
+        }
+        let event = match &mut self.pacing {
+            None => event.take(),
+            Some(pacing) => pacing.offer(key, event, after)?,
+        };
+        if let Some(event) = event {
+            self.fan_out(key, event, after);
+        }
+        Ok(())
+    }
+
+    /// Whether there is something for those who come later.
+    fn has_events(&self) -> bool {
+        self.events.has_any() || self.pacing.as_ref().is_some_and(|it| it.holds())
     }
 
     /// Makes a member that is in no group one of the group with this key, and the group if
@@ -422,16 +473,12 @@ impl State {
         }
         place.group = Some(id);
         subtract(&settings.counts.alone);
-        // Those that it has yet to take.
-        let taken = place.next.saturating_sub(self.first) as usize;
-        for entry in self.entries.iter_mut().skip(taken) {
-            entry.add(id);
-        }
+        self.events.join(&joined.reader, id);
         true
     }
 
     /// A member leaves its group, which goes with the last one.
-    fn leave(&mut self, settings: &Settings, id: u64, dropped: &mut Dropped) {
+    fn leave(&mut self, settings: &Settings, id: u64, after: &mut After) {
         let Some(group) = self.groups.get_mut(&id) else {
             return;
         };
@@ -442,6 +489,7 @@ impl State {
         let Some(group) = self.groups.remove(&id) else {
             return;
         };
+        self.events.forget_group(id, &mut after.dropped);
         self.version += 1;
         subtract(&settings.counts.groups);
         self.by_key.remove(&group.key);
@@ -449,7 +497,7 @@ impl State {
         {
             *groups.get_mut() -= 1;
             if *groups.get() == 0 {
-                dropped._scope = Some(groups.remove_entry().0);
+                after.scope = Some(groups.remove_entry().0);
             }
         }
         if let Some(maker) = &group.maker
@@ -461,12 +509,7 @@ impl State {
                 made.remove();
             }
         }
-        dropped._group = Some(group);
-    }
-
-    fn take_wakers(&mut self) -> Vec<Waker> {
-        let places = self.places.iter_mut().flatten();
-        places.filter_map(|place| place.waker.take()).collect()
+        after.group = Some(group);
     }
 }
 
@@ -476,6 +519,8 @@ pub(crate) struct Topic {
     settings: Settings,
     /// For one of several topics.
     among: Option<Among>,
+    /// What there is room for of the answers that members remember, if they do.
+    remembered: Option<Arc<Budget>>,
 }
 
 /// What a topic is among.
@@ -535,10 +580,41 @@ impl Drop for Charge {
     }
 }
 
+/// Why an event was not sent.
+pub(super) enum Refused {
+    /// Nothing is sent any more.
+    Closed,
+    /// See [`Life::Gone`].
+    Gone,
+    /// The interval has not passed for as many other keys as there may be.
+    TooManyKeys,
+}
+
+/// An event that is to be sent, as the topic sees it.
+pub(super) trait Unsent {
+    /// Calls code of the application.
+    fn key(&self, key_of: &KeyOf) -> ConflationKey;
+
+    /// The event, once. It is asked only if there is someone to have it.
+    fn take(&mut self) -> Option<AnyEvent>;
+}
+
+impl<T: Send + Sync + 'static> Unsent for Option<T> {
+    fn key(&self, key_of: &KeyOf) -> ConflationKey {
+        self.as_ref()
+            .map_or(ConflationKey::WHOLE_TOPIC, |event| key_of.of(event))
+    }
+
+    fn take(&mut self) -> Option<AnyEvent> {
+        Some(Arc::new(Self::take(self)?))
+    }
+}
+
 impl Topic {
     pub(super) fn new(settings: Settings, among: Option<Among>) -> Self {
         Self {
-            state: Mutex::default(),
+            state: Mutex::new(State::new(&settings)),
+            remembered: settings.distinct.then(|| Budget::new(settings.max_bytes)),
             settings,
             among,
         }
@@ -553,92 +629,133 @@ impl Topic {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn is_empty(&self) -> bool {
-        self.state().members == 0
+    /// How many members there are for an event. `None` if nobody is to have it, now or later.
+    fn members_for(&self, state: &State) -> Result<Option<usize>, Refused> {
+        match state.life {
+            Life::Open => {}
+            Life::Closed => return Err(Refused::Closed),
+            Life::Gone => return Err(Refused::Gone),
+        }
+        let is_for_some = state.members > 0 || self.settings.replay;
+        Ok(is_for_some.then_some(state.members))
     }
 
-    /// Sends what `take` gives, which is asked only if there is a member. Says how many get
-    /// it, or `None` if nothing is sent any more.
-    pub(super) fn send(&self, take: &mut dyn FnMut() -> Option<AnyEvent>) -> Option<usize> {
+    /// Sends an event, and says how many members there are.
+    pub(super) fn send(self: &Arc<Self>, event: &mut dyn Unsent) -> Result<usize, Refused> {
+        // Before the topic is locked, as this is code of the application.
+        let key = match self.settings.mode.key_of() {
+            None => ConflationKey::WHOLE_TOPIC,
+            Some(key_of) => {
+                if self.members_for(&self.state())?.is_none() {
+                    return Ok(0);
+                }
+                event.key(key_of)
+            }
+        };
+        let mut after = After::default();
+        let sent = {
+            let mut state = self.state();
+            let Some(members) = self.members_for(&state)? else {
+                return Ok(0);
+            };
+            state.offer(&key, event, &mut after).map(|()| members)
+        };
+        if after.replaced.is_some() {
+            let paced = &self.settings.counts.paced;
+            paced.fetch_add(1, Ordering::Relaxed);
+        }
+        after.run(self);
+        sent
+    }
+
+    /// Takes note of what an event came to for a group.
+    fn keep(&self, number: u64, group: u64, outcome: Outcome) {
         let mut dropped = Dropped::default();
         let mut state = self.state();
-        if state.is_closed {
+        state.events.resolved(number, group, outcome, &mut dropped);
+        drop(state);
+    }
+
+    /// Sends what is due, for the task that waits for it. `None` if nothing is held any more,
+    /// and the task is to end. Otherwise it is woken if the time changes.
+    pub(super) fn drive(self: &Arc<Self>, told: Duration, waker: &Waker) -> Option<Wake> {
+        let mut after = After::default();
+        let wake = {
+            let mut state = self.state();
+            let (due, wake) = state.pacing.as_mut()?.drive(told, waker, &mut after);
+            state.fan_out_due(due, &mut after);
+            wake
+        };
+        after.run(self);
+        wake
+    }
+
+    /// The task that waits is gone, so nothing can be held. What is goes out now.
+    pub(super) fn drive_ended(self: &Arc<Self>) {
+        let mut after = After::default();
+        {
+            let mut state = self.state();
+            let Some(pacing) = &mut state.pacing else {
+                return;
+            };
+            let due = pacing.ended(&mut after);
+            state.fan_out_due(due, &mut after);
+        }
+        after.run(self);
+    }
+
+    /// Ends the streams of all members once they have what was sent so far, with what was held
+    /// back of it. Returns whether there were any.
+    pub(super) fn close(self: &Arc<Self>) -> bool {
+        let mut after = After::default();
+        let had_members = {
+            let mut state = self.state();
+            let state = &mut *state;
+            if let Some(pacing) = &mut state.pacing {
+                let due = pacing.flush(&mut after);
+                state.fan_out_due(due, &mut after);
+            }
+            state.life = Life::Closed;
+            state.events.end_replay(&mut after.dropped);
+            let places = state.places.iter_mut().flatten();
+            after
+                .wakers
+                .extend(places.filter_map(|place| place.waker.take()));
+            state.members > 0
+        };
+        after.run(self);
+        had_members
+    }
+
+    /// Without members, it is not the topic of its key any more, unless `keeps_events` and
+    /// there are some for those who come later. Returns whether it is gone, or `None` if there
+    /// are members.
+    fn retire(&self, keeps_events: bool) -> Option<bool> {
+        let mut state = self.state();
+        if state.members > 0 {
             return None;
         }
-        let members = state.members;
-        if members == 0 {
-            return Some(0);
+        let is_gone = !(keeps_events && state.has_events());
+        if is_gone {
+            state.life = Life::Gone;
         }
-        let event = take()?;
-        if state.entries.len() >= self.settings.capacity {
-            state.drop_first(&mut dropped._entries);
-        }
-        // In the order of their numbers.
-        let groups = state.groups.iter();
-        let slots = groups.map(|(group, it)| Slot {
-            group: *group,
-            left: it.members,
-            resolution: None,
-            bytes: 0,
-        });
-        let entry = Entry {
-            event,
-            left: state.members,
-            slots: slots.collect(),
-            bytes: 0,
-        };
-        state.entries.push_back(entry);
-        let wakers = state.take_wakers();
-        drop(state);
-        wakers.into_iter().for_each(Waker::wake);
-        Some(members)
+        Some(is_gone)
     }
 
-    /// Counts the answer of a group while members have yet to take it. If there are too many
-    /// bytes, the oldest events go, but not the last one.
-    fn keep(&self, number: u64, group: u64, bytes: usize) {
-        let mut dropped = Dropped::default();
-        let mut state = self.state();
-        let state = &mut *state;
-        if number < state.first {
-            return;
-        }
-        let at = state.at(number);
-        let Some(entry) = state.entries.get_mut(at) else {
-            return;
-        };
-        let slots = &mut entry.slots;
-        let Ok(at) = slots.binary_search_by_key(&group, |slot| slot.group) else {
-            return;
-        };
-        if slots[at].left == 0 {
-            return;
-        }
-        slots[at].bytes = bytes;
-        entry.bytes += bytes;
-        state.bytes += bytes;
-        while state.bytes > self.settings.max_bytes && state.entries.len() > 1 {
-            state.drop_first(&mut dropped._entries);
-        }
-    }
-
-    /// Ends the streams of all members once they have what was sent so far.
-    pub(super) fn close(&self) {
-        let mut state = self.state();
-        state.is_closed = true;
-        let wakers = state.take_wakers();
-        drop(state);
-        wakers.into_iter().for_each(Waker::wake);
-    }
-
-    /// One more member, which gets what is sent from here on.
+    /// One more member, which gets what is sent from here on, after what is kept for it.
     pub(super) fn subscribe(self: Arc<Self>, scope: Arc<dyn ScopeValue>) -> Member {
         let mut state = self.state();
-        if state.is_closed {
+        if state.life != Life::Open {
             return Member::failed(closed());
         }
+        let reader = state.events.reader();
+        let notice = self.settings.notice.then(|| {
+            Box::new(Notice {
+                skipped: Skipped::default(),
+                paced: state.pacing.as_ref().map_or(0, |it| it.replaced()),
+            })
+        });
         let place = Place {
-            next: state.end(),
             group: None,
             waker: None,
         };
@@ -663,6 +780,8 @@ impl Topic {
         Member(MemberState::In(Joined {
             topic: self,
             number,
+            reader,
+            notice,
             scope,
             connection: None,
             wants: None,
@@ -684,11 +803,21 @@ enum MemberState {
 struct Joined {
     topic: Arc<Topic>,
     number: usize,
+    reader: Reader,
+    notice: Option<Box<Notice>>,
     scope: Arc<dyn ScopeValue>,
     /// The WebSocket connection it is of, if any.
     connection: Option<Arc<Connection>>,
     /// The group that it is in once there is room.
     wants: Option<Wants>,
+}
+
+/// What a member was not sent since the last answer that said so.
+struct Notice {
+    skipped: Skipped,
+    /// [`Pacing::replaced`] when it was looked at last. For a new member these are the events
+    /// that were replaced before it came.
+    paced: u64,
 }
 
 struct Wants {
@@ -709,6 +838,8 @@ pub(crate) struct Taken {
     pub(crate) event: AnyEvent,
     /// For a member of a group. `None` if it is to resolve the event itself.
     pub(crate) resolution: Option<Wait<Payload>>,
+    /// The key of the event, if [`Distinct`] needs it.
+    pub(crate) key: Option<ConflationKey>,
 }
 
 impl Member {
@@ -740,6 +871,25 @@ impl Member {
         };
         let scope: &dyn Any = &**scope;
         topic.settings.factories.get(&scope.type_id()).cloned()
+    }
+
+    /// Knows what the member was sent, if it is not to be sent the same again.
+    pub(crate) fn distinct(&self) -> Option<Distinct<Payload>> {
+        let MemberState::In(Joined { topic, .. }) = &self.0 else {
+            return None;
+        };
+        let budget = topic.remembered.as_ref()?;
+        let max_keys = topic.settings.mode.max_keys();
+        Some(Distinct::new(max_keys, budget.clone()))
+    }
+
+    /// What the member was not sent, if it is to be told. It is up to the caller to start anew
+    /// once it was.
+    pub(crate) fn skipped(&mut self) -> Option<&mut Skipped> {
+        match &mut self.0 {
+            MemberState::In(joined) => Some(&mut joined.notice.as_mut()?.skipped),
+            MemberState::Failed(_) => None,
+        }
     }
 
     /// Says which WebSocket connection it is of. Fails if that made too many of the topics.
@@ -817,58 +967,84 @@ impl Joined {
 
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Next>> {
         drop(self.join_again());
-        let mut dropped = Dropped::default();
+        let mut after = After::default();
         let mut state = self.topic.state();
         let state = &mut *state;
-        let end = state.end();
+        let settings = &self.topic.settings;
+        let mut gap = Gap::default();
+        let number = state.events.next(&mut self.reader, &mut gap);
+        if gap != Gap::default() {
+            let counts = &settings.counts;
+            counts.lagged.fetch_add(gap.lagged, Ordering::Relaxed);
+            counts.conflated.fetch_add(gap.conflated, Ordering::Relaxed);
+            if gap.lagged > 0 && settings.lag == Lag::End {
+                if let Some(number) = number {
+                    // It is taken, though nobody gets it.
+                    let group = state.places.get(self.number).and_then(Option::as_ref);
+                    let group = group.and_then(|place| place.group);
+                    state.events.take(number, group, &mut after.dropped);
+                }
+                return Poll::Ready(Some(Next::Failed(too_far_behind())));
+            }
+        }
+        if let Some(notice) = &mut self.notice {
+            let replaced = state.pacing.as_ref().map_or(0, |it| it.replaced());
+            let paced = replaced - std::mem::replace(&mut notice.paced, replaced);
+            for (cause, count) in [
+                (SkipCause::Lagged, gap.lagged),
+                (SkipCause::Conflated, gap.conflated),
+                (SkipCause::Paced, paced),
+            ] {
+                notice.skipped.add(cause, count);
+            }
+        }
         let Some(Some(place)) = state.places.get_mut(self.number) else {
             return Poll::Ready(None);
         };
-        if place.next < state.first {
-            let lagged = &self.topic.settings.counts.lagged;
-            lagged.fetch_add(state.first - place.next, Ordering::Relaxed);
-            match self.topic.settings.lag {
-                Lag::Skip => place.next = state.first,
-                Lag::End => return Poll::Ready(Some(Next::Failed(too_far_behind()))),
-            }
-        }
-        if place.next >= end {
-            if state.is_closed {
+        let Some(number) = number else {
+            if state.life != Life::Open {
                 return Poll::Ready(None);
             }
             let waits = place.waker.as_ref();
             if !waits.is_some_and(|waker| waker.will_wake(cx.waker())) {
-                dropped._waker = place.waker.replace(cx.waker().clone());
+                after.waker = place.waker.replace(cx.waker().clone());
             }
             return Poll::Pending;
-        }
-        let at = place.next.saturating_sub(state.first) as usize;
-        let Some(entry) = state.entries.get_mut(at) else {
+        };
+        let group = place.group;
+        let key = match settings.distinct {
+            true => state.events.key(number).cloned(),
+            false => None,
+        };
+        let Some(entry) = state.events.get(number) else {
             return Poll::Ready(None);
         };
-        let group = place
-            .group
-            .and_then(|id| Some((id, state.groups.get(&id)?)));
-        let resolution = group.and_then(|(id, group)| {
-            let spawner = &self.topic.settings.spawner;
-            let connection = self.connection.as_ref();
-            let (topic, number) = (Arc::downgrade(&self.topic), place.next);
-            let kept = move |bytes| {
-                if let Some(topic) = topic.upgrade() {
-                    topic.keep(number, id, bytes);
-                }
-            };
-            let resolution = entry.resolution(id, &group.resolver, spawner, connection, kept);
-            dropped
-                ._resolutions
-                .extend(entry.remove(id, &mut state.bytes));
-            resolution.map(Resolution::wait)
-        });
-        place.next += 1;
-        entry.left -= 1;
         let event = entry.event.clone();
-        state.drain(&mut dropped._entries);
-        Poll::Ready(Some(Next::Event(Taken { event, resolution })))
+        let of_group = group.and_then(|id| Some((id, state.groups.get(&id)?)));
+        let resolution = of_group.and_then(|(id, group)| {
+            let slot = entry.resolution(id)?;
+            if slot.is_none() {
+                let keep = || Keep {
+                    topic: Arc::downgrade(&self.topic),
+                    number,
+                    group: id,
+                    outcome: Outcome {
+                        bytes: 0,
+                        has_failed: true,
+                    },
+                };
+                let connection = self.connection.as_ref();
+                let spawner = &settings.spawner;
+                *slot = start(&group.resolver, event.clone(), connection, spawner, keep);
+            }
+            slot.clone().map(Resolution::wait)
+        });
+        state.events.take(number, group, &mut after.dropped);
+        Poll::Ready(Some(Next::Event(Taken {
+            event,
+            resolution,
+            key,
+        })))
     }
 }
 
@@ -895,7 +1071,7 @@ fn too_far_behind() -> Error {
 
 impl Drop for Joined {
     fn drop(&mut self) {
-        let mut dropped = Dropped::default();
+        let mut after = After::default();
         let is_empty = {
             let mut state = self.topic.state();
             let state = &mut *state;
@@ -904,34 +1080,34 @@ impl Drop for Joined {
             };
             state.members -= 1;
             state.free.push(self.number);
-            let at = state.at(place.next);
-            for entry in state.entries.iter_mut().skip(at) {
-                entry.left -= 1;
-                if let Some(id) = place.group {
-                    dropped
-                        ._resolutions
-                        .extend(entry.remove(id, &mut state.bytes));
-                }
-            }
-            state.drain(&mut dropped._entries);
+            let dropped = &mut after.dropped;
+            state.events.leave(&self.reader, place.group, dropped);
             let settings = &self.topic.settings;
             subtract(&settings.counts.members);
             match place.group {
-                Some(id) => state.leave(settings, id, &mut dropped),
+                Some(id) => state.leave(settings, id, &mut after),
                 None => subtract(&settings.counts.alone),
             }
+            after.waker = place.waker;
             if state.members == 0 {
                 subtract(&settings.counts.topics);
-                dropped._charge = state.charge.take();
+                after.charge = state.charge.take();
                 state.scopes = HashMap::default();
                 state.makers = HashMap::default();
                 state.places = Vec::new();
                 state.free = Vec::new();
                 state.by_key = HashMap::default();
+                // What is held is for nobody.
+                if !settings.replay
+                    && let Some(pacing) = &mut state.pacing
+                {
+                    let due = pacing.flush(&mut after);
+                    after.due.push(due);
+                }
             }
             state.members == 0
         };
-        drop(dropped);
+        after.run(&self.topic);
         if is_empty && let Some(among) = &self.topic.among {
             (among.on_empty)();
         }
@@ -949,10 +1125,51 @@ pub(super) struct Topics<K> {
 }
 
 struct AllTopics<K> {
-    by_key: HashMap<K, Arc<Topic>>,
+    by_key: HashMap<K, TopicOf>,
+    /// The keys of the topics that are only there for the events that they keep, by when they
+    /// were last of use.
+    idle: BTreeMap<u64, K>,
+    /// The last time that a topic was.
+    time: u64,
     /// Nothing is sent any more.
     is_closed: bool,
 }
+
+/// The topic of a key.
+struct TopicOf {
+    topic: Arc<Topic>,
+    /// Its time in [`AllTopics::idle`], if it has no members.
+    idle: Option<u64>,
+}
+
+impl<K: Clone + Eq + Hash> AllTopics<K> {
+    /// The topic of a key is only there for its events, and was of use now. Gives a key to drop
+    /// once nothing is locked.
+    fn set_idle(&mut self, key: &K) -> Option<K> {
+        let of_key = self.by_key.get_mut(key)?;
+        self.time += 1;
+        let before = of_key.idle.replace(self.time);
+        self.idle.insert(self.time, key.clone());
+        before.and_then(|time| self.idle.remove(&time))
+    }
+
+    /// Makes room for one more topic, and gives what is to be dropped for it once nothing is
+    /// locked.
+    fn make_room(&mut self, max_topics: usize) -> Result<Option<(K, TopicOf)>, Full> {
+        if self.by_key.len() < max_topics {
+            return Ok(None);
+        }
+        let (_, key) = self.idle.pop_first().ok_or(Full)?;
+        let removed = self.by_key.remove_entry(&key);
+        if let Some((_, of_key)) = &removed {
+            of_key.topic.retire(false);
+        }
+        Ok(removed)
+    }
+}
+
+/// There are as many topics as there may be, and all have members.
+struct Full;
 
 /// All of the topics are closed.
 pub(super) struct Closed;
@@ -966,6 +1183,8 @@ impl<K> Topics<K> {
         Self {
             all: Mutex::new(AllTopics {
                 by_key: HashMap::default(),
+                idle: BTreeMap::new(),
+                time: 0,
                 is_closed: false,
             }),
             settings,
@@ -983,72 +1202,123 @@ impl<K> Topics<K> {
 
     /// Ends the streams of all topics, and lets go of them. There are none after this.
     pub(super) fn close(&self) {
-        let topics = {
+        let (topics, idle) = {
             let mut all = self.all();
             all.is_closed = true;
-            take(&mut all.by_key)
+            (take(&mut all.by_key), take(&mut all.idle))
         };
-        topics.values().for_each(|topic| topic.close());
+        for of_key in topics.values() {
+            of_key.topic.close();
+        }
+        drop(idle);
     }
 }
 
 impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
-    pub(super) fn get(&self, key: &K) -> Result<Option<Arc<Topic>>, Closed> {
-        let all = self.all();
-        match all.is_closed {
-            true => Err(Closed),
-            false => Ok(all.by_key.get(key).cloned()),
-        }
-    }
-
-    /// Ends the streams of one topic. Whoever subscribes to its key next has a new one.
-    /// Returns whether there was one.
-    pub(super) fn close_topic(&self, key: &K) -> bool {
-        let removed = self.all().by_key.remove_entry(key);
-        if let Some((_, topic)) = &removed {
-            topic.close();
-        }
-        removed.is_some()
-    }
-
-    pub(super) fn subscribe(self: &Arc<Self>, key: &K, scope: Arc<dyn ScopeValue>) -> Member {
+    /// The topic that an event is sent to. `None` if nobody is to have the event. If events
+    /// are kept for those who come later, there is one also without members.
+    pub(super) fn get(self: &Arc<Self>, key: &K) -> Result<Option<Arc<Topic>>, Closed> {
+        let _key;
+        let _topic;
         let mut all = self.all();
         if all.is_closed {
-            return Member::failed(closed());
+            return Err(Closed);
         }
-        let by_key = &mut all.by_key;
-        if let Some(topic) = by_key.get(key) {
-            // It stays, as nobody takes it out while this is locked.
-            return topic.clone().subscribe(scope);
+        if let Some(of_key) = all.by_key.get(key) {
+            let topic = of_key.topic.clone();
+            _key = match of_key.idle {
+                Some(_) => all.set_idle(key),
+                None => None,
+            };
+            return Ok(Some(topic));
         }
-        if by_key.len() >= self.max_topics {
-            return Member::failed(too_many_topics());
+        if !self.settings.replay {
+            return Ok(None);
         }
+        let Ok(removed) = all.make_room(self.max_topics) else {
+            return Ok(None);
+        };
+        _topic = removed;
+        let topic = self.add(&mut all, key);
+        _key = all.set_idle(key);
+        Ok(Some(topic))
+    }
+
+    /// Makes the topic of a key that has none.
+    fn add(self: &Arc<Self>, all: &mut AllTopics<K>, key: &K) -> Arc<Topic> {
         let (topics, own) = (Arc::downgrade(self), key.clone());
         let among = Among {
             on_empty: Box::new(move || Self::remove(&topics, &own)),
             makers: self.makers.clone(),
         };
         let topic = Arc::new(Topic::new(self.settings.clone(), Some(among)));
-        by_key.insert(key.clone(), topic.clone());
-        topic.subscribe(scope)
+        let of_key = TopicOf {
+            topic: topic.clone(),
+            idle: None,
+        };
+        all.by_key.insert(key.clone(), of_key);
+        topic
     }
 
-    /// Takes out the topic of a key, unless someone subscribed meanwhile.
+    /// Ends the streams of one topic, and forgets its events. Whoever subscribes to its key
+    /// next has a new one. Returns whether there were members.
+    pub(super) fn close_topic(&self, key: &K) -> bool {
+        let (removed, _idle) = {
+            let mut all = self.all();
+            let removed = all.by_key.remove_entry(key);
+            let idle = removed.as_ref().and_then(|(_, of_key)| of_key.idle);
+            let idle = idle.and_then(|time| all.idle.remove(&time));
+            (removed, idle)
+        };
+        removed.is_some_and(|(_, of_key)| of_key.topic.close())
+    }
+
+    pub(super) fn subscribe(self: &Arc<Self>, key: &K, scope: Arc<dyn ScopeValue>) -> Member {
+        let _key;
+        let _topic;
+        let mut all = self.all();
+        if all.is_closed {
+            return Member::failed(closed());
+        }
+        if let Some(of_key) = all.by_key.get_mut(key) {
+            let (topic, idle) = (of_key.topic.clone(), of_key.idle.take());
+            _key = idle.and_then(|time| all.idle.remove(&time));
+            // It stays, as nobody takes it out while this is locked.
+            return topic.subscribe(scope);
+        }
+        let Ok(removed) = all.make_room(self.max_topics) else {
+            return Member::failed(too_many_topics());
+        };
+        _topic = removed;
+        self.add(&mut all, key).subscribe(scope)
+    }
+
+    /// The last member of a topic is gone. It stays if it has events for those who come later.
+    /// Someone may have subscribed meanwhile.
     fn remove(topics: &Weak<Self>, key: &K) {
         let Some(topics) = topics.upgrade() else {
             return;
         };
+        let _key;
+        let _topic;
         let mut all = topics.all();
-        let by_key = &mut all.by_key;
-        let is_empty = by_key.get(key).is_some_and(|topic| topic.is_empty());
-        let removed = is_empty.then(|| by_key.remove_entry(key));
-        // It has room for as many as there ever were.
-        if by_key.is_empty() {
-            *by_key = HashMap::default();
+        let Some(of_key) = all.by_key.get(key) else {
+            return;
+        };
+        match of_key.topic.retire(topics.settings.replay) {
+            None => return,
+            Some(false) => {
+                _key = all.set_idle(key);
+                return;
+            }
+            Some(true) => {}
         }
-        drop(all);
-        // The key may be code of the application.
-        drop(removed);
+        let idle = of_key.idle;
+        _key = idle.and_then(|time| all.idle.remove(&time));
+        _topic = all.by_key.remove_entry(key);
+        // It has room for as many as there ever were.
+        if all.by_key.is_empty() {
+            all.by_key = HashMap::default();
+        }
     }
 }

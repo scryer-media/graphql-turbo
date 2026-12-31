@@ -494,7 +494,7 @@ fn one_topic_or_all_of_them_are_closed() {
     let topic = |id: i32| format!("subscription {{ topic(id: {id}) {{ number }} }}");
     let send = |id: i32, number: i32| {
         let sent = test.hubs.topics.send(&id, test.job(number));
-        sent.map(Delivery::subscribers)
+        sent.map(Sent::subscribers)
     };
     let mut all = [1, 1, 2].map(|id| test.subscribe(topic(id)));
     assert_eq!(send(1, 5).unwrap(), 2);
@@ -1286,6 +1286,29 @@ fn a_connection_makes_few_of_the_topics() {
     let mut again = connect(&test, &[(0..16).map(query).collect()]);
     assert_eq!(sent(&mut again[0]), [""; 0]);
     assert_eq!(test.hubs.topics.stats().topics, 20);
+}
+
+/// Nor does it push out the events that are kept for others, however often it tries.
+#[test]
+fn a_connection_pushes_out_few_of_the_topics() {
+    let options = SharedOptions::new(8, Lag::Skip).max_topics(40).replay();
+    let test = Test::with(options, |schema| schema);
+    for id in 0..40 {
+        test.hubs.topics.send(&id, test.job(id)).unwrap();
+    }
+    let query = |id| format!("subscription {{ topic(id: {id}) {{ number }} }}");
+    let mut sockets = connect(&test, &[(100..200).map(query).collect()]);
+    let refused = sent(&mut sockets[0]);
+    assert_eq!(refused.len(), 84);
+    assert_eq!(test.hubs.topics.stats().topics, 16);
+    drop(sockets);
+    // One more had to go for those that were refused. The oldest are gone.
+    let is_kept = |id: &i32| {
+        let mut responses = test.schema.execute_stream(query(*id)).boxed();
+        poll(&mut responses).is_some()
+    };
+    let kept: Vec<_> = (0..40).filter(is_kept).collect();
+    assert_eq!(kept, (17..40).collect::<Vec<_>>());
 }
 
 /// Before the next event, and with no event lost or twice.

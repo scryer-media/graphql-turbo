@@ -13,12 +13,14 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use super::{
     SharedStream,
+    delivery::Delivery,
     resolution::Spawner,
-    topic::{Closed, Counts, DataFactory, ScopeValue, Settings, Topic, Topics},
+    topic::{Closed, Counts, DataFactory, Refused, ScopeValue, Settings, Topic, Topics},
 };
 use crate::{
     Data, ServerError,
@@ -47,12 +49,16 @@ pub enum Lag {
 pub struct SharedOptions<T> {
     capacity: usize,
     lag: Lag,
+    delivery: Delivery<T>,
+    min_interval: Duration,
+    replay: bool,
+    distinct: bool,
+    report_skipped: bool,
     max_bytes: usize,
     max_groups: usize,
     max_scopes: usize,
     max_topics: usize,
     factories: HashMap<TypeId, DataFactory>,
-    events: PhantomData<fn(T)>,
 }
 
 impl<T> SharedOptions<T> {
@@ -66,13 +72,106 @@ impl<T> SharedOptions<T> {
         Self {
             capacity: capacity.max(1),
             lag,
+            delivery: Delivery::Every,
+            min_interval: Duration::ZERO,
+            replay: false,
+            distinct: false,
+            report_skipped: false,
             max_bytes: 64 * 1024 * 1024,
             max_groups: 64,
             max_scopes: 10_000,
             max_topics: 10_000,
             factories: HashMap::default(),
-            events: PhantomData,
         }
+    }
+
+    /// Which events a subscriber gets that is slower than they are sent. The default is
+    /// [`Delivery::Every`].
+    pub fn delivery(mut self, delivery: Delivery<T>) -> Self {
+        self.delivery = delivery;
+        self
+    }
+
+    /// Sends subscribers at most one event in an interval, or one for each key with
+    /// [`Delivery::latest_by_key`]. The default of 0 sends all of them at once.
+    ///
+    /// The first event goes out as it is sent. Of those that come within the interval after it,
+    /// the newest goes out when the interval is over, and then the next one starts. So the last
+    /// event of all is never lost, and those before it are neither resolved nor kept.
+    ///
+    /// The timer of the hub waits for it, in a task that the spawner of the hub starts. A topic
+    /// has one while an event is held back. If the spawner refuses the task or drops it, the
+    /// events that are held go out at once. So they do when the hub is closed. Without
+    /// subscribers they are dropped, unless there is a [`replay`](Self::replay).
+    ///
+    /// A topic knows the intervals of as many keys as `max_keys` of
+    /// [`Delivery::latest_by_key`]. If there is one more, the event is not sent, see
+    /// [`NotSent::TooManyKeys`].
+    pub const fn min_interval(mut self, interval: Duration) -> Self {
+        self.min_interval = interval;
+        self
+    }
+
+    /// Keeps the newest event of a topic for those who subscribe later, or that of each key
+    /// with [`Delivery::latest_by_key`]. It is the first that a new subscriber gets, before the
+    /// events that are sent after it came. None is lost between them, and none comes twice.
+    ///
+    /// With an [interval](Self::min_interval) this is the newest event that went out, and not
+    /// one that is held back. It is resolved for the new subscriber as any other, or not again
+    /// if its group is there and has the answer already.
+    ///
+    /// So an event is kept also if there are no subscribers when it is sent. A [`SharedTopics`]
+    /// then has a topic for each key that an event was sent to. These count for
+    /// [`max_topics`](Self::max_topics) too. If there are as many, the one without subscribers
+    /// that was not used for the longest time is forgotten with its events, and if all have
+    /// subscribers, an event for another key is not kept.
+    pub const fn replay(mut self) -> Self {
+        self.replay = true;
+        self
+    }
+
+    /// Does not send a subscriber the same answer twice in a row, or twice in a row for a key
+    /// with [`Delivery::latest_by_key`].
+    ///
+    /// The `data` of the two is compared, byte by byte, and not what extensions put beside it.
+    /// An answer with errors is always sent, and so is the one after it. Events that a client
+    /// has asked for by their numbers or times always differ.
+    ///
+    /// For this a subscriber keeps a link to the answer that it was sent last, which is there
+    /// once for a group, and that of up to `max_keys` keys. The answers that are kept for this
+    /// have at most [`max_bytes`](Self::max_bytes) bytes together, beside those that wait. After
+    /// one for which there is no room, the next is sent in any case.
+    ///
+    /// It is for fields with `#[graphql(shared)]`, also if the subscriber resolves the events
+    /// itself. Others have no answers of a hub, and get all events.
+    pub const fn distinct(mut self) -> Self {
+        self.distinct = true;
+        self
+    }
+
+    /// Tells a client how many events it was not sent since its last answer. If there were any,
+    /// the next answer has this in its `extensions`, with only the causes that there were:
+    ///
+    /// ```json
+    /// {
+    ///   "skippedEvents": [
+    ///     { "count": 3, "cause": "LAGGED" },
+    ///     { "count": 12, "cause": "CONFLATED" },
+    ///     { "count": 5, "cause": "PACED" }
+    ///   ]
+    /// }
+    /// ```
+    ///
+    /// `LAGGED` are those that were no longer kept when the subscriber came to them, see
+    /// [`Lag::Skip`]. `CONFLATED` are those for which it got a newer one, see [`Delivery`], and
+    /// `PACED` are those that were replaced within an [interval](Self::min_interval). An event
+    /// from before the client subscribed does not count, nor one whose answer is not sent as
+    /// it is the [same](Self::distinct).
+    ///
+    /// It is for fields with `#[graphql(shared)]`. Without this, an answer says nothing of it.
+    pub const fn report_skipped(mut self) -> Self {
+        self.report_skipped = true;
+        self
     }
 
     /// How long the answers may be together that a topic keeps for subscribers that have yet to
@@ -81,7 +180,8 @@ impl<T> SharedOptions<T> {
     /// If they are longer, the topic lets go of its oldest events, and [`Lag`] says what becomes
     /// of the subscribers that needed them. The last event is always kept, with an answer for
     /// each group, so this alone can be longer. The events themselves are not counted, only by
-    /// the capacity.
+    /// the capacity. With [`Delivery::latest_by_key`] it is the oldest events with answers that
+    /// go.
     pub const fn max_bytes(mut self, bytes: usize) -> Self {
         self.max_bytes = bytes;
         self
@@ -147,6 +247,11 @@ impl<T> SharedOptions<T> {
         let settings = Settings {
             capacity: self.capacity,
             lag: self.lag,
+            mode: self.delivery.into_mode(),
+            min_interval: Some(self.min_interval).filter(|interval| !interval.is_zero()),
+            replay: self.replay,
+            distinct: self.distinct,
+            notice: self.report_skipped,
             max_bytes: self.max_bytes,
             max_groups: self.max_groups,
             max_scopes: self.max_scopes,
@@ -163,6 +268,7 @@ impl<T> SharedOptions<T> {
 impl<T> Clone for SharedOptions<T> {
     fn clone(&self) -> Self {
         Self {
+            delivery: self.delivery.clone(),
             factories: self.factories.clone(),
             ..*self
         }
@@ -174,6 +280,11 @@ impl<T> Debug for SharedOptions<T> {
         f.debug_struct("SharedOptions")
             .field("capacity", &self.capacity)
             .field("lag", &self.lag)
+            .field("delivery", &self.delivery)
+            .field("min_interval", &self.min_interval)
+            .field("replay", &self.replay)
+            .field("distinct", &self.distinct)
+            .field("report_skipped", &self.report_skipped)
             .field("max_bytes", &self.max_bytes)
             .field("max_groups", &self.max_groups)
             .field("max_scopes", &self.max_scopes)
@@ -182,15 +293,16 @@ impl<T> Debug for SharedOptions<T> {
     }
 }
 
-/// What became of an event that was sent.
+/// That an event was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Delivery {
+pub struct Sent {
     subscribers: usize,
 }
 
-impl Delivery {
+impl Sent {
     /// How many subscribers the event is for, which is how many there were. One that leaves,
-    /// or that is too far behind, does not get it after all.
+    /// or that is too far behind, does not get it after all. If the event is held back for
+    /// [`SharedOptions::min_interval`], a newer one may still replace it.
     #[must_use]
     pub const fn subscribers(self) -> usize {
         self.subscribers
@@ -217,6 +329,12 @@ pub struct SharedStats {
     /// How many events were not there any more when a subscriber came to them, counted for
     /// each subscriber since the hub was made. See [`Lag`].
     pub events_lagged: u64,
+    /// How many events were not sent to a subscriber as a newer one had come before it was
+    /// ready for them, counted for each subscriber since the hub was made. See [`Delivery`].
+    pub events_conflated: u64,
+    /// How many events were replaced by a newer one within an interval, before they were sent
+    /// to anybody. Each is counted once. See [`SharedOptions::min_interval`].
+    pub events_paced: u64,
 }
 
 impl SharedStats {
@@ -228,36 +346,53 @@ impl SharedStats {
             members: of(&counts.members),
             members_alone: of(&counts.alone),
             events_lagged: counts.lagged.load(Ordering::Relaxed),
+            events_conflated: counts.conflated.load(Ordering::Relaxed),
+            events_paced: counts.paced.load(Ordering::Relaxed),
         }
     }
 }
 
-/// The event was not sent, as the hub is closed.
-pub struct HubClosed<T> {
-    event: T,
+/// Why an event was not sent, with the event.
+#[non_exhaustive]
+pub enum NotSent<T> {
+    /// The hub is closed.
+    Closed(T),
+    /// There were events of as many other keys within the last
+    /// [interval](SharedOptions::min_interval) as [`Delivery::latest_by_key`] allows, and there
+    /// was none of this one. Nobody gets the event. It can be sent again later.
+    TooManyKeys(T),
 }
 
-impl<T> HubClosed<T> {
+impl<T> NotSent<T> {
     /// The event.
     #[must_use]
     pub fn into_event(self) -> T {
-        self.event
+        match self {
+            Self::Closed(event) | Self::TooManyKeys(event) => event,
+        }
     }
 }
 
-impl<T> Debug for HubClosed<T> {
+impl<T> Debug for NotSent<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HubClosed").finish_non_exhaustive()
+        let name = match self {
+            Self::Closed(_) => "Closed",
+            Self::TooManyKeys(_) => "TooManyKeys",
+        };
+        f.debug_tuple(name).finish_non_exhaustive()
     }
 }
 
-impl<T> Display for HubClosed<T> {
+impl<T> Display for NotSent<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str("the hub is closed")
+        f.write_str(match self {
+            Self::Closed(_) => "the hub is closed",
+            Self::TooManyKeys(_) => "there are events of too many keys within the interval",
+        })
     }
 }
 
-impl<T> Error for HubClosed<T> {}
+impl<T> Error for NotSent<T> {}
 
 /// Events of one topic for any number of subscribers.
 ///
@@ -288,8 +423,8 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     /// as with a `DataLoader`. If it refuses the task or drops it, the subscribers get an error
     /// with the code [`SharedEventFailed`](crate::ErrorCode::SharedEventFailed) for this event.
     ///
-    /// The timer, such as a `TokioTimer`, is for options that hold an event back for a time.
-    /// There are none so far, so nothing waits for it today.
+    /// The timer, such as a `TokioTimer`, is for [`SharedOptions::min_interval`]. Without that
+    /// nothing waits for it.
     #[must_use]
     pub fn new<S, TR>(spawner: S, timer: TR, options: SharedOptions<T>) -> Self
     where
@@ -304,13 +439,16 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     }
 
     /// Sends an event to all who have subscribed so far, and says how many these are. It waits
-    /// for none of them, and without subscribers it only drops the event.
+    /// for none of them, and without subscribers it only drops the event, unless the hub has a
+    /// [`replay`](SharedOptions::replay).
     ///
     /// # Errors
     ///
-    /// The hub is closed. The error has the event.
-    pub fn send(&self, event: T) -> Result<Delivery, HubClosed<T>> {
-        send(&self.hub.0, event)
+    /// The hub is closed, or the event has one key too many. The error has the event.
+    pub fn send(&self, event: T) -> Result<Sent, NotSent<T>> {
+        let mut event = Some(event);
+        let sent = self.hub.0.send(&mut event);
+        outcome(sent, event)
     }
 
     /// Ends the streams of all subscribers, once they have what was sent so far. After this
@@ -341,12 +479,12 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     }
 }
 
-fn send<T: Send + Sync + 'static>(topic: &Topic, event: T) -> Result<Delivery, HubClosed<T>> {
-    let mut event = Some(event);
-    let sent = topic.send(&mut || Some(Arc::new(event.take()?)));
+/// The event is there if it was refused.
+fn outcome<T>(sent: Result<usize, Refused>, event: Option<T>) -> Result<Sent, NotSent<T>> {
     match (sent, event) {
-        (None, Some(event)) => Err(HubClosed { event }),
-        (sent, _) => Ok(Delivery {
+        (Err(Refused::Closed | Refused::Gone), Some(event)) => Err(NotSent::Closed(event)),
+        (Err(Refused::TooManyKeys), Some(event)) => Err(NotSent::TooManyKeys(event)),
+        (sent, _) => Ok(Sent {
             subscribers: sent.unwrap_or_default(),
         }),
     }
@@ -369,7 +507,8 @@ impl<T> Debug for SharedEvents<T> {
 
 /// Events of many topics, each of which has a key.
 ///
-/// There is something for a key only while it has subscribers. Its clones are the same
+/// There is something for a key only while it has subscribers, or events that are kept for
+/// those who come later, see [`SharedOptions::replay`]. Its clones are the same
 /// topics. The streams of the subscribers end as those of a [`SharedEvents`] do. Topics that a
 /// schema has a clone of have to be closed for that, with [`close`](Self::close), or one of
 /// them with [`close_topic`](Self::close_topic). See the [module](super) for what is shared.
@@ -408,18 +547,28 @@ where
     }
 
     /// Sends an event to all who have subscribed to the key so far, and says how many these
-    /// are. It waits for none of them, and without subscribers it only drops the event.
+    /// are. It waits for none of them, and without subscribers it only drops the event, unless
+    /// the topics have a [`replay`](SharedOptions::replay).
     ///
     /// # Errors
     ///
-    /// All of the topics are closed. The error has the event.
-    pub fn send(&self, key: &K, event: T) -> Result<Delivery, HubClosed<T>> {
-        let nobody = Delivery { subscribers: 0 };
-        match self.topics.0.get(key) {
-            Err(Closed) => Err(HubClosed { event }),
-            Ok(None) => Ok(nobody),
-            // Only this topic can have been closed meanwhile, which nobody is subscribed to.
-            Ok(Some(topic)) => Ok(send(&topic, event).unwrap_or(nobody)),
+    /// All of the topics are closed, or the event has one key too many of
+    /// [`Delivery::latest_by_key`]. The error has the event.
+    pub fn send(&self, key: &K, event: T) -> Result<Sent, NotSent<T>> {
+        let mut event = Some(event);
+        loop {
+            let sent = match self.topics.0.get(key) {
+                Err(Closed) => Err(Refused::Closed),
+                Ok(None) => Ok(0),
+                Ok(Some(topic)) => match topic.send(&mut event) {
+                    // Its last subscriber left after it was found. There may be another one.
+                    Err(Refused::Gone) => continue,
+                    // Only this one was, by `close_topic`. To whom it was sent is over.
+                    Err(Refused::Closed) => Ok(0),
+                    sent => sent,
+                },
+            };
+            return outcome(sent, event);
         }
     }
 
@@ -431,8 +580,9 @@ where
     }
 
     /// Ends the streams of those who have subscribed to the key, once they have what was sent
-    /// so far. The key can be used again: whoever subscribes to it next waits for new events.
-    /// Returns whether there were subscribers.
+    /// so far. The key can be used again: whoever subscribes to it next waits for new events,
+    /// as those that [`SharedOptions::replay`] kept are forgotten too. Returns whether there
+    /// were subscribers.
     pub fn close_topic(&self, key: &K) -> bool {
         self.topics.0.close_topic(key)
     }

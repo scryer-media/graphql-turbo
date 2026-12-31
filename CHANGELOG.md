@@ -155,16 +155,23 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
   part. The resolvers of each event of the field have the scope and what
   `SharedOptions::data` makes as data. Those of a shared event have no data of a request or a
   connection, so a resolver that reads such data needs `shared = false`. A hub takes a spawner
-  and a timer, as a `DataLoader` does. Nothing waits for the timer yet. A shared event is resolved
-  on a task of its own. If a resolver panics there, each subscriber gets an error for that
-  event, and the next one. The number of events that are kept, the bytes of their answers, and
+  and a timer, as a `DataLoader` does. A shared event is resolved on a task of its own. If a
+  resolver panics there, each subscriber gets an error for that event, and the next one. The number of events that are kept, the bytes of their answers, and
   the number of groups and of topics are bounded, and `Lag` says what becomes of a subscriber
-  that is too far behind. `send` says how many subscribers an event is for. `close` ends the streams of a hub, which
-  a hub in a schema needs, and `SharedTopics::close_topic` those of one key. `stats` returns
+  that is too far behind. `send` returns `Sent`, which says how many subscribers
+  an event is for, or `NotSent` with the event. `close` ends the streams of a hub, which a hub
+  in a schema needs, and `SharedTopics::close_topic` those of one key. `stats` returns
   how many topics, groups and subscribers there are, and how many of these share nothing.
   `Schema::check_shared_subscription` is for tests, and tells why a query is not shared. The
   new error codes are `TOO_MANY_SUBSCRIPTION_TOPICS`, `SUBSCRIPTION_LAGGED`,
   `SHARED_EVENT_FAILED` and `SUBSCRIPTION_CLOSED`.
+- Options of `SharedOptions` for events of which only the newest ones matter, all off by
+  default. `delivery` takes a `Delivery`: with `Latest` only the newest event waits for a slow
+  subscriber, and with `latest_by_key` the newest of each key. `min_interval` sends at most one
+  event in a time, or one for each key. `replay` gives a new subscriber the newest events first.
+  `distinct` does not send a subscriber the same answer again. With `report_skipped`, the
+  `extensions` of an answer have `skippedEvents`, which says how many events the client was not
+  sent, and why. `stats` counts these too.
 - `SubscriptionField::shared` and `Field::not_shared` of a dynamic schema, for the same.
 - `ExtensionFactory::event_sharing` returns an `EventSharing`: whether subscribers can share
   events in a schema with this extension, and if so, whether its `resolve` is called once for

@@ -8,7 +8,7 @@ use std::{
     fmt::Write,
     future::{Future, poll_fn},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use super::{
@@ -29,8 +29,8 @@ use crate::{
     resolver_utils::{Told, pin},
     response_stream::send,
     shared_subscriptions::{
-        AnyEvent, DataFactory, GroupKey, Member, Next, NotShared, PerSubscriberCause, Resolve,
-        ScopeValue, Taken, Work,
+        self, AnyEvent, Budget, ConflationKey, DataFactory, Distinct, GroupKey, Member, Next,
+        NotShared, PerSubscriberCause, Remembered, Resolve, ScopeValue, Skipped, Taken, Work,
     },
     validation::Limits,
 };
@@ -41,6 +41,24 @@ pub(crate) struct Payload {
     data: Value,
     errors: Vec<ServerError>,
     counters: Counters,
+    /// The room that it has among the answers that subscribers remember, or `None` if there
+    /// was none.
+    remembered: OnceLock<Option<Remembered>>,
+}
+
+impl shared_subscriptions::Answer for Payload {
+    fn has_errors(&self) -> bool {
+        !self.errors.is_empty()
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        self.data.is_same_text(&other.data)
+    }
+
+    fn remember(&self, budget: &Arc<Budget>) -> bool {
+        let remember = || budget.remember(self.data.json_len());
+        self.remembered.get_or_init(remember).is_some()
+    }
 }
 
 impl Payload {
@@ -286,6 +304,7 @@ impl<K: EventKind> GroupResolver<K> {
             data: response.data.share(),
             errors: response.errors,
             counters,
+            remembered: OnceLock::new(),
         })
     }
 
@@ -347,13 +366,18 @@ pub(super) async fn run_shared<K: EventKind>(
     // Dropped last, see `Answering`.
     let mut answering = env.room().is_some().then(|| env.answering());
     let mut env = env.clone();
+    let mut distinct = member.distinct();
     while let Some(next) = poll_fn(|cx| member.poll_next(cx)).await {
         let is_last = matches!(next, Next::Failed(_));
         env.start_event();
         let mut respond = {
             let env = &env;
             let field = MessageField { ctx, env, told };
-            pin(field.respond_shared::<K>(next, view, &data))
+            let before = ToldBefore {
+                distinct: distinct.as_mut(),
+                skipped: member.skipped(),
+            };
+            pin(field.respond_shared::<K>(next, view, &data, before))
         };
         match &mut answering {
             Some(answering) => answering.run(&env, Pin::new(&mut respond)).await,
@@ -365,6 +389,52 @@ pub(super) async fn run_shared<K: EventKind>(
     }
 }
 
+/// What decides whether a subscriber gets an answer, and what it is told with it.
+struct ToldBefore<'a> {
+    distinct: Option<&'a mut Distinct<Payload>>,
+    skipped: Option<&'a mut Skipped>,
+}
+
+impl ToldBefore<'_> {
+    /// `None` if the subscriber has this answer already. `payload` is what it is made of, if
+    /// the event was resolved for a group.
+    fn tell(
+        self,
+        mut response: Response,
+        key: Option<&ConflationKey>,
+        payload: Option<Arc<Payload>>,
+    ) -> Option<Response> {
+        if let Some(distinct) = self.distinct {
+            if response.errors.is_empty() {
+                // An extension may have put something else there.
+                let payload = payload.filter(|payload| payload.data.is_same_text(&response.data));
+                let payload = payload.unwrap_or_else(|| {
+                    let data = std::mem::take(&mut response.data).share();
+                    response.data = data.clone();
+                    Arc::new(Payload {
+                        data,
+                        errors: Vec::new(),
+                        counters: Counters::default(),
+                        remembered: OnceLock::new(),
+                    })
+                });
+                if !distinct.changed(key, &payload) {
+                    return None;
+                }
+            } else {
+                distinct.forget(key);
+            }
+        }
+        if let Some(skipped) = self.skipped
+            && let Some((name, value)) = skipped.entry()
+        {
+            *skipped = Skipped::default();
+            response = response.extension(name, value);
+        }
+        Some(response)
+    }
+}
+
 impl MessageField<'_> {
     /// `own_data` is for a subscriber that resolves the event itself.
     async fn respond_shared<K: EventKind>(
@@ -372,28 +442,43 @@ impl MessageField<'_> {
         next: Next,
         view: K::View,
         own_data: &(dyn Fn() -> Data + Sync),
+        before: ToldBefore<'_>,
     ) {
         let (extensions, field) = (&self.env.extensions, &self);
+        let key = match &next {
+            Next::Event(taken) => taken.key.clone(),
+            Next::Failed(_) => None,
+        };
+        let mut payload = None;
+        let resolved = &mut payload;
         let response = if extensions.is_empty() {
-            field.answer_shared::<K>(next, view, own_data, None).await
+            let answer = field.answer_shared::<K>(next, view, own_data, None, resolved);
+            answer.await
         } else {
             let run = |data: Option<Data>| async move {
-                field.answer_shared::<K>(next, view, own_data, data).await
+                let answer = field.answer_shared::<K>(next, view, own_data, data, resolved);
+                answer.await
             };
             let name = self.env.prepared.name.as_deref();
             extensions.execute(name, run).await
         };
-        send(response).await;
+        if let Some(response) = before.tell(response, key.as_ref(), payload) {
+            send(response).await;
+        }
     }
 
+    /// `resolved` gets what a group has together.
     async fn answer_shared<K: EventKind>(
         &self,
         next: Next,
         view: K::View,
         own_data: &(dyn Fn() -> Data + Sync),
         execute_data: Option<Data>,
+        resolved: &mut Option<Arc<Payload>>,
     ) -> Response {
-        let Taken { event, resolution } = match next {
+        let Taken {
+            event, resolution, ..
+        } = match next {
             Next::Event(taken) => taken,
             Next::Failed(err) => return self.failed(err),
         };
@@ -409,6 +494,7 @@ impl MessageField<'_> {
             let mut response = Response::new(payload.data.clone());
             response.errors.clone_from(&payload.errors);
             self.env.finish_shared(&payload.counters);
+            *resolved = Some(payload);
             return response;
         }
         // What the members of a group see is there here too, with the data of the request behind

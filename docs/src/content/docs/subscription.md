@@ -190,8 +190,8 @@ schema.check_shared_subscription(query).await.unwrap();
 let mut responses = schema.execute_stream(Request::new(query).data(Tenant(1))).boxed();
 # assert!(futures_util::FutureExt::now_or_never(responses.next()).is_none());
 // Without a subscriber to this key, it would only drop the event.
-let delivery = jobs.send(&7, Progress { percent: 40 }).unwrap();
-assert_eq!(delivery.subscribers(), 1);
+let sent = jobs.send(&7, Progress { percent: 40 }).unwrap();
+assert_eq!(sent.subscribers(), 1);
 let response = responses.next().await.unwrap();
 assert_eq!(response.data, value!({ "jobProgress": { "percent": 40 } }));
 # }
@@ -203,7 +203,9 @@ The resolvers below the field see the data of the schema and the scope, as `ctx.
 
 > **A resolver below a shared field that reads data of the request or the connection must have `shared = false`.** While an event is resolved for several subscribers there is no such data: `ctx.data` returns the usual error for data that does not exist, and `ctx.data_opt` returns `None`. A subscriber that resolves its events itself has the data, so without the mark the same query gets one answer or the other.
 
-A shared event is resolved on a task of its own, which the spawner of the hub starts. That is the first argument of `SharedTopics::new` and `SharedEvents::new`, and the same as for a [`DataLoader`](dataloader.md): `TokioSpawner::current()` with the feature `tokio`, and an implementation of `runtime::Spawn` for another runtime. The second one is a timer, as there. It is for options that hold an event back for a time; there are none so far, and nothing waits for it. So a resolver does not see the task-locals, the thread-locals or the current tracing span of any subscriber. To have a span around the work, or a task-local in it, give the hub a `Spawn` of your own that wraps the future and passes it to the other spawner; the documentation of the module `shared_subscriptions` has one for a span.
+A shared event is resolved on a task of its own, which the spawner of the hub starts. That is the first argument of `SharedTopics::new` and `SharedEvents::new`, and the same as for a [`DataLoader`](dataloader.md): `TokioSpawner::current()` with the feature `tokio`, and an implementation of `runtime::Spawn` for another runtime. The second one is a timer, as there. Only a hub with a [minimum interval](#only-the-newest-events) waits for it.
+
+As the task is that of no subscriber, a resolver there does not see the task-locals, the thread-locals or the current tracing span of any of them. To have a span around the work, or a task-local in it, give the hub a `Spawn` of your own that wraps the future and passes it to the other spawner; the documentation of the module `shared_subscriptions` has one for a span.
 
 Resolvers that compute for long hold up a thread of the runtime there as anywhere else. A `Spawn` that runs the future on a pool of threads for blocking work, such as `spawn_blocking` of Tokio with `Handle::block_on` in it, keeps them off those threads. It has its costs: a thread for as long as each event is resolved, also while its resolvers wait, from a pool that has a limit and that the program uses for other things, and work that goes on when all subscribers have left. So use it only for a hub whose resolvers compute more than they wait.
 
@@ -221,17 +223,121 @@ One event is also not shared if the subscriber is the first to ask for it while 
 
 This happens in the task of the subscriber, as with any other subscription, whose task-locals and span the resolvers then see.
 
-`Schema::check_shared_subscription` tells which of these it is, except for the number of groups. A subscriber that found no room looks for its group again before each event. `NotShared::PerSubscriber` has the field and the cause. Use it in the tests of your application. In production, `stats` of a hub returns the number of its topics, groups and subscribers, of the subscribers in no group, and of the events that were gone before a subscriber got them.
+`Schema::check_shared_subscription` tells which of these it is, except for the number of groups. A subscriber that found no room looks for its group again before each event. `NotShared::PerSubscriber` has the field and the cause. Use it in the tests of your application. In production, `stats` of a hub returns the number of its topics, groups and subscribers, of the subscribers in no group, and of the events that a subscriber did not get.
 
 A hub keeps the events that some subscriber has yet to take, up to the capacity in its `SharedOptions`. It keeps their answers with them, up to `SharedOptions::max_bytes` for a topic, which is 64 MiB by default. If they are longer, the oldest events go before the capacity is reached, but never the last one. `send` waits for nobody. `Lag` says what happens to a subscriber that is further behind: with `Lag::Skip` it goes on with the oldest event that is kept, and with `Lag::End` its subscription ends with the error `SUBSCRIPTION_LAGGED`. A `SharedTopics` has a topic for a key only while someone is subscribed to it, and at most `max_topics` of them, which is 10,000 by default. One WebSocket connection can make a 32nd of them, or 16 if that is more. More are refused with `TOO_MANY_SUBSCRIPTION_TOPICS`.
 
-`send` returns how many subscribers the event is for, or `HubClosed` with the event after `close`. **Close a hub that a schema has, as in the example, when the application stops or has no more events.** Then the streams of the subscribers end once they have what was sent, and a new subscription fails with `SUBSCRIPTION_CLOSED`. To drop your own handle is not enough: a running subscription keeps its schema, and so the hub in it. `SharedTopics::close_topic` ends the subscriptions to one key, which can be used again.
+`send` returns how many subscribers the event is for, or `NotSent::Closed` with the event after `close`. **Close a hub that a schema has, as in the example, when the application stops or has no more events.** Then the streams of the subscribers end once they have what was sent, and a new subscription fails with `SUBSCRIPTION_CLOSED`. To drop your own handle is not enough: a running subscription keeps its schema, and so the hub in it. `SharedTopics::close_topic` ends the subscriptions to one key, which can be used again.
 
 - A resolver with side effects runs once for all who share the event.
 - An [extension](extensions.md) has its `execute` called for each subscriber, around the shared answer, and its `resolve` once for all of them or not at all, [as it says](extensions_inner_working.md#events-for-many-subscribers).
 - What an answer uses up of the [limits](limits.md) counts for each subscriber, as if it had resolved the event itself.
 - `subscription_events_at_once` has no effect on a field with `shared`. The events are resolved and sent in the order of the hub.
 - In a dynamic schema, `SubscriptionField::shared` is such a field, and `Field::not_shared` marks one that differs between subscribers.
+
+### Only the newest events
+
+A subscriber that is slower than the events gets all of them late, or loses the oldest ones. If a newer event says all that an older one did, such as a price, it is better to leave out the older one. The options of the hub say how. All of them are off by default, and can be used together:
+
+| Option of `SharedOptions` | What it does |
+|---|---|
+| `delivery(Delivery::Latest)` | Only the newest event waits for a slow subscriber |
+| `delivery(Delivery::latest_by_key(max_keys, key))` | The newest event of each key waits for it |
+| `min_interval(duration)` | Sends at most one event in this time, or one for each key. The newest of those that came meanwhile follows when the time is over |
+| `replay()` | A new subscriber first gets the newest event, or that of each key, and then those that come |
+| `distinct()` | Does not send a subscriber the same answer twice in a row, or twice in a row for a key |
+| `report_skipped()` | Tells the client how many events it was not sent |
+
+A price ticker uses all of them:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use std::time::Duration;
+# use graphql_turbo::{
+#     futures_util::StreamExt,
+#     runtime::{TokioSpawner, TokioTimer},
+#     shared_subscriptions::*,
+#     *,
+# };
+#[derive(SimpleObject)]
+struct Price {
+    symbol: &'static str,
+    cents: u32,
+}
+
+struct Subscription {
+    prices: SharedEvents<Price>,
+}
+
+#[Subscription]
+impl Subscription {
+    #[graphql(shared)]
+    async fn prices(&self) -> SharedStream<Price> {
+        self.prices.subscribe()
+    }
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+// No more than 1,000 symbols, and four prices a second for each.
+let options = SharedOptions::new(32, Lag::Skip)
+    .delivery(Delivery::latest_by_key(1_000, |price: &Price| price.symbol))
+    .min_interval(Duration::from_millis(250))
+    .replay()
+    .distinct()
+    .report_skipped();
+let prices = SharedEvents::new(TokioSpawner::current(), TokioTimer::default(), options);
+let subscription = Subscription { prices: prices.clone() };
+let schema = Schema::new(Query, EmptyMutation, subscription).unwrap();
+let send = |symbol, cents| prices.send(Price { symbol, cents }).unwrap();
+
+// Nobody is there yet. The first price of each symbol goes out at once, and is kept.
+send("ABC", 100);
+send("XYZ", 700);
+
+let query = "subscription { prices { symbol cents } }";
+let mut responses = schema.execute_stream(query).boxed();
+let mut next = async || responses.next().await.unwrap();
+assert_eq!(next().await.data, value!({ "prices": { "symbol": "ABC", "cents": 100 } }));
+assert_eq!(next().await.data, value!({ "prices": { "symbol": "XYZ", "cents": 700 } }));
+
+// Within the 250 milliseconds only the last one counts.
+send("ABC", 101);
+send("ABC", 102);
+let response = next().await;
+assert_eq!(response.data, value!({ "prices": { "symbol": "ABC", "cents": 102 } }));
+assert_eq!(
+    response.extensions["skippedEvents"],
+    value!([{ "count": 1, "cause": "PACED" }]),
+);
+# }
+```
+
+What an answer says is never changed, and none of this changes who shares it. For the order:
+
+- By default, and with `Delivery::Latest`, a subscriber gets the events in the order in which they are sent.
+- With `latest_by_key`, it gets those of each key in their order. A key that waits keeps its place when there is a newer event of it, so a key with many events does not hold up the others.
+
+The keys come from your events, so `max_keys` bounds them. If some subscriber has yet to take the events of more keys, the oldest event goes, and `Lag` says what happens to that subscriber. If more keys than that have events within one interval, `send` returns `NotSent::TooManyKeys` with the event, which nobody gets.
+
+The minimum interval is for all subscribers, and an event that is replaced within it is not even resolved. If the hub is closed, or the runtime drops the task that waits, what is held goes out at once.
+
+With `replay`, a hub keeps its newest event also if nobody is subscribed. A `SharedTopics` then has a topic for each key that you send an event to. These count for `max_topics`, and the ones that were not used for the longest time are forgotten first, never one with subscribers. `close_topic` forgets the event of a key.
+
+`distinct` compares the `data` of the answers, and an answer with errors is always sent. For the client, the notice of `report_skipped` is in the `extensions` of the next answer after the events that were left out:
+
+```json
+{
+  "data": { "prices": { "symbol": "ABC", "cents": 102 } },
+  "extensions": { "skippedEvents": [{ "count": 1, "cause": "PACED" }] }
+}
+```
+
+The causes are `LAGGED` for events that were no longer kept, `CONFLATED` for those that a newer one replaced before the subscriber was ready, and `PACED` for those within an interval. Both options are for fields with `#[graphql(shared)]`, as only these have an answer of the hub.
 
 ## Serving them
 

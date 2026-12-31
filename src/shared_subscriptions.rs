@@ -56,7 +56,7 @@
 //! The spawner is what a `DataLoader` takes too: with the feature `tokio` it is a
 //! `TokioSpawner`, and for another runtime an implementation of
 //! [`Spawn`](crate::runtime::Spawn). A hub takes a [`Timer`](crate::runtime::Timer) with it,
-//! which nothing waits for today.
+//! which only [`SharedOptions::min_interval`] waits for.
 //!
 //! A resolver with side effects runs once for a group, and not for each subscriber. If it
 //! panics, it is not called again: each member gets an error with the code
@@ -114,7 +114,7 @@
 //! A hub in the subscription root is there as long as the schema, and each running
 //! subscription keeps that. So an application that stops, or that has no more events, says so
 //! with [`SharedEvents::close`] or [`SharedTopics::close`]: then the streams end, and
-//! `send` returns [`HubClosed`]. To drop its own handle does not do this.
+//! `send` returns [`NotSent::Closed`]. To drop its own handle does not do this.
 //!
 //! # When an event is not shared
 //!
@@ -155,6 +155,35 @@
 //! be shared, and `Tracing` has the spans of the fields once. With `ApolloTracing` no event is
 //! shared, as each response has the times of its own resolvers.
 //!
+//! # Only the newest events
+//!
+//! By default each subscriber gets all events. The options say what else it may be: only the
+//! newest one, or that of each key, for a subscriber that is slow ([`SharedOptions::delivery`]);
+//! no more than one in a time ([`SharedOptions::min_interval`]); the newest ones first for a new
+//! subscriber ([`SharedOptions::replay`]); no answer twice in a row
+//! ([`SharedOptions::distinct`]). They say which events a subscriber is sent, and never change
+//! what is in an answer. They hold for each subscriber, in a group or not. An extension is called
+//! for an answer that `distinct` does not send in the end, as it is part of what is compared.
+//!
+//! The order is
+//!
+//! - with [`Delivery::Every`] that in which the events are sent;
+//! - with [`Delivery::Latest`] the same, with those left out for which there was a newer one;
+//! - with [`Delivery::latest_by_key`] the same for each key. The keys come in the order in which
+//!   they began to wait. For this, those of all events that came since the subscriber looked last
+//!   are in the order of their newest events. When a key begins to wait, it goes behind at most
+//!   `max_keys` others.
+//!
+//! With an interval, an event is sent when it goes out. What is held goes out before a newer event
+//! of any key does if its time has come.
+//!
+//! To send an event takes time for each group and to wake each subscriber that waits, and nothing
+//! else for a subscriber, in all of these. With keys, there is the search for one among them, which
+//! is logarithmic. A subscriber then goes over the keys that had events since it looked last. One
+//! that keeps up has no memory for keys; one that does not has about 30 bytes for each key that
+//! waits for it. With `distinct` it has a link to the last answer, or about 150 bytes for each
+//! key, of up to `max_keys`.
+//!
 //! # Limits
 //!
 //! What an answer uses up is measured once, and counts for each member as if it had resolved
@@ -176,19 +205,31 @@
 use std::marker::PhantomData;
 
 #[cfg(feature = "resolvers")]
+mod delivery;
+#[cfg(feature = "resolvers")]
+mod drive;
+#[cfg(feature = "resolvers")]
+mod events;
+#[cfg(feature = "resolvers")]
 mod hub;
+#[cfg(feature = "resolvers")]
 mod pace;
-mod room;
 #[cfg(feature = "resolvers")]
 mod resolution;
 #[cfg(feature = "resolvers")]
 mod topic;
 
 #[cfg(feature = "resolvers")]
+pub(crate) use delivery::{Answer, Budget, Distinct, Remembered};
+#[cfg(feature = "resolvers")]
+pub use delivery::{ByKey, Delivery};
+#[cfg(feature = "resolvers")]
 pub use hub::{
-    Delivery, HubClosed, Lag, NotShared, PerSubscriberCause, SharedEvents, SharedOptions,
-    SharedStats, SharedTopics,
+    Lag, NotSent, NotShared, PerSubscriberCause, Sent, SharedEvents, SharedOptions, SharedStats,
+    SharedTopics,
 };
+#[cfg(feature = "resolvers")]
+pub(crate) use pace::{ConflationKey, Skipped};
 #[cfg(feature = "resolvers")]
 pub(crate) use resolution::Work;
 #[cfg(feature = "resolvers")]
