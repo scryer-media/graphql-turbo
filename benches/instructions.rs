@@ -1590,14 +1590,15 @@ fn shared(row: &Held) {
     use futures_channel::mpsc;
     use graphql_turbo::{
         runtime::{FutureObj, Spawn, SpawnError, Timer},
-        shared_subscriptions::{Lag, SharedEvents, SharedOptions, SharedStream},
+        shared_subscriptions::{Delivery, Lag, SharedEvents, SharedOptions, SharedStream},
     };
 
     /// How often the resolver waits.
     const WAITS: usize = 4;
 
+    /// With its key.
     #[derive(Clone)]
-    struct Waiting(Held);
+    struct Waiting(Held, usize);
 
     #[Object]
     impl Waiting {
@@ -1672,7 +1673,7 @@ fn shared(row: &Held) {
         }
     }
 
-    /// Nothing in a hub waits for a time.
+    /// Nothing in these hubs waits for a time.
     struct NoTimer;
 
     impl Timer for NoTimer {
@@ -1693,6 +1694,33 @@ fn shared(row: &Held) {
             }
         }
     }
+
+    let new = |options| {
+        let tasks = Tasks::default();
+        let hub = SharedEvents::new(tasks.clone(), NoTimer, options);
+        let senders = Senders::default();
+        let root = Hub(hub.clone(), senders.clone());
+        let schema = Schema::build(Pages(row.clone()), EmptyMutation, root)
+            .document_cache(cache())
+            .finish()
+            .unwrap();
+        (tasks, hub, senders, schema)
+    };
+    let start = |schema: &Schema<Pages, EmptyMutation, Hub>, query, subscribers| {
+        let queue = Queue::default();
+        let all: Vec<_> = (0..subscribers)
+            .map(|at| {
+                let task = Arc::new(Task {
+                    at,
+                    is_queued: AtomicBool::new(false),
+                    queue: queue.clone(),
+                });
+                let waker = Waker::from(task.clone());
+                (schema.execute_stream(query).boxed(), task, waker)
+            })
+            .collect();
+        (queue, all)
+    };
 
     for (name, query, subscribers, times) in [
         (
@@ -1715,26 +1743,8 @@ fn shared(row: &Held) {
             12,
         ),
     ] {
-        let tasks = Tasks::default();
-        let hub = SharedEvents::new(tasks.clone(), NoTimer, SharedOptions::new(1, Lag::Skip));
-        let senders = Senders::default();
-        let root = Hub(hub.clone(), senders.clone());
-        let schema = Schema::build(Pages(row.clone()), EmptyMutation, root)
-            .document_cache(cache())
-            .finish()
-            .unwrap();
-        let queue = Queue::default();
-        let mut all: Vec<_> = (0..subscribers)
-            .map(|at| {
-                let task = Arc::new(Task {
-                    at,
-                    is_queued: AtomicBool::new(false),
-                    queue: queue.clone(),
-                });
-                let waker = Waker::from(task.clone());
-                (schema.execute_stream(query).boxed(), task, waker)
-            })
-            .collect();
+        let (tasks, hub, senders, schema) = new(SharedOptions::new(1, Lag::Skip));
+        let (queue, mut all) = start(&schema, query, subscribers);
         let mut run = |at: usize| {
             let (responses, task, waker) = &mut all[at];
             task.is_queued.store(false, Ordering::Relaxed);
@@ -1752,9 +1762,9 @@ fn shared(row: &Held) {
         };
         assert_eq!((0..subscribers).map(&mut run).sum::<usize>(), 0);
         measure(name, times, || {
-            hub.send(Waiting(row.clone())).unwrap();
+            hub.send(Waiting(row.clone(), 0)).unwrap();
             for sender in &*senders.lock().unwrap() {
-                sender.unbounded_send(Waiting(row.clone())).unwrap();
+                sender.unbounded_send(Waiting(row.clone(), 0)).unwrap();
             }
             let mut answers = 0;
             loop {
@@ -1766,6 +1776,57 @@ fn shared(row: &Held) {
                 tasks.run();
             }
             assert_eq!(answers, subscribers);
+        });
+    }
+
+    // Four events with two keys. A tenth of the subscribers look only after the last one.
+    let options = || SharedOptions::new(8, Lag::Skip);
+    let by_key = Delivery::latest_by_key(8, |event: &Waiting| event.1);
+    for (name, options, of_slow) in [
+        ("every-10000", options(), 4),
+        ("latest-10000", options().delivery(Delivery::Latest), 1),
+        ("by-key-10000", options().delivery(by_key), 2),
+    ] {
+        let subscribers = 10_000;
+        let (tasks, hub, _senders, schema) = new(options);
+        let query = "subscription { shared { a b c } }";
+        let (queue, mut all) = start(&schema, query, subscribers);
+        let mut run = |at: usize| {
+            let (responses, task, waker) = &mut all[at];
+            task.is_queued.store(false, Ordering::Relaxed);
+            let mut answers = 0;
+            while let Poll::Ready(response) = responses
+                .as_mut()
+                .poll_next(&mut TaskContext::from_waker(waker))
+            {
+                let response = response.unwrap();
+                assert!(response.is_ok());
+                black_box(serde_json::to_vec(&response).unwrap());
+                answers += 1;
+            }
+            answers
+        };
+        assert_eq!((0..subscribers).map(&mut run).sum::<usize>(), 0);
+        measure(name, 3, || {
+            let mut answers = 0;
+            let mut slow = Vec::new();
+            for event in 0..4 {
+                hub.send(Waiting(row.clone(), event % 2)).unwrap();
+                loop {
+                    let mut woken = std::mem::take(&mut *queue.lock().unwrap());
+                    if event < 3 {
+                        slow.extend(woken.extract_if(.., |at| *at % 10 == 0));
+                    } else {
+                        woken.append(&mut slow);
+                    }
+                    if woken.is_empty() {
+                        break;
+                    }
+                    answers += woken.into_iter().map(&mut run).sum::<usize>();
+                    tasks.run();
+                }
+            }
+            assert_eq!(answers, subscribers / 10 * (9 * 4 + of_slow));
         });
     }
 }
