@@ -1588,7 +1588,10 @@ fn shared(row: &Held) {
     };
 
     use futures_channel::mpsc;
-    use graphql_turbo::shared_subscriptions::{Lag, SharedEvents, SharedStream};
+    use graphql_turbo::{
+        runtime::{FutureObj, Spawn, SpawnError},
+        shared_subscriptions::{Lag, SharedEvents, SharedOptions, SharedStream},
+    };
 
     /// How often the resolver waits.
     const WAITS: usize = 4;
@@ -1657,6 +1660,28 @@ fn shared(row: &Held) {
         }
     }
 
+    /// The tasks of the hub, each polled until it is done: what its resolvers wait for wakes
+    /// them at once.
+    #[derive(Clone, Default)]
+    struct Tasks(Arc<Mutex<Vec<FutureObj<'static, ()>>>>);
+
+    impl Spawn for Tasks {
+        fn spawn_obj(&self, future: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+            self.0.lock().unwrap().push(future);
+            Ok(())
+        }
+    }
+
+    impl Tasks {
+        fn run(&self) {
+            let tasks = std::mem::take(&mut *self.0.lock().unwrap());
+            for mut task in tasks {
+                let mut cx = TaskContext::from_waker(Waker::noop());
+                while std::pin::Pin::new(&mut task).poll(&mut cx).is_pending() {}
+            }
+        }
+    }
+
     for (name, query, subscribers, times) in [
         (
             "shared-1000",
@@ -1678,7 +1703,8 @@ fn shared(row: &Held) {
             12,
         ),
     ] {
-        let hub = SharedEvents::new(1, Lag::Skip);
+        let tasks = Tasks::default();
+        let hub = SharedEvents::new(tasks.clone(), SharedOptions::new(1, Lag::Skip));
         let senders = Senders::default();
         let root = Hub(hub.clone(), senders.clone());
         let schema = Schema::build(Pages(row.clone()), EmptyMutation, root)
@@ -1725,6 +1751,7 @@ fn shared(row: &Held) {
                     break;
                 }
                 answers += woken.into_iter().map(&mut run).sum::<usize>();
+                tasks.run();
             }
             assert_eq!(answers, subscribers);
         });

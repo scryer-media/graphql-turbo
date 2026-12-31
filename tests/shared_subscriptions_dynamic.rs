@@ -14,6 +14,12 @@ use graphql_turbo::{
     shared_subscriptions::*, value,
 };
 
+#[path = "support/tasks.rs"]
+#[allow(dead_code)]
+mod tasks;
+
+use tasks::Tasks;
+
 type Hub = SharedEvents<FieldValue<'static>>;
 
 /// The events whose number was asked for.
@@ -94,9 +100,16 @@ fn schema(hub: &Hub, calls: &Calls) -> Schema {
 
 type Responses = BoxStream<'static, Response>;
 
+/// Asks, and again once the tasks went on. `None` if there is nothing yet.
 fn poll(responses: &mut Responses) -> Option<Response> {
-    let polled = responses.next().now_or_never()?;
-    Some(polled.expect("there is a next one"))
+    loop {
+        if let Some(polled) = responses.next().now_or_never() {
+            return Some(polled.expect("there is a next one"));
+        }
+        if !Tasks::run() {
+            return None;
+        }
+    }
 }
 
 fn subscribe(schema: &Schema, request: impl Into<Request>) -> Responses {
@@ -111,7 +124,10 @@ fn read(response: &Response) -> Value {
 
 #[test]
 fn an_event_is_resolved_once_for_all_who_ask_for_the_same() {
-    let (hub, calls) = (Hub::new(4, Lag::End), Calls::default());
+    let (hub, calls) = (
+        Hub::new(Tasks, SharedOptions::new(4, Lag::End)),
+        Calls::default(),
+    );
     let schema = schema(&hub, &calls);
     for (query, name, resolved) in [
         ("subscription { job { number } }", "job", vec![3]),
@@ -134,7 +150,10 @@ fn an_event_is_resolved_once_for_all_who_ask_for_the_same() {
 
 #[test]
 fn what_is_not_the_same_for_all_is_not_shared() {
-    let (hub, calls) = (Hub::new(4, Lag::End), Calls::default());
+    let (hub, calls) = (
+        Hub::new(Tasks, SharedOptions::new(4, Lag::End)),
+        Calls::default(),
+    );
     let schema = schema(&hub, &calls);
     let cause = |cause: &str, field: &str| {
         Err(format!(
@@ -185,7 +204,10 @@ fn what_is_not_the_same_for_all_is_not_shared() {
 
 #[test]
 fn an_error_of_the_resolver_or_the_hub_is_the_last_response() {
-    let (hub, calls) = (Hub::new(1, Lag::End), Calls::default());
+    let (hub, calls) = (
+        Hub::new(Tasks, SharedOptions::new(1, Lag::End)),
+        Calls::default(),
+    );
     let schema = schema(&hub, &calls);
     let query = "subscription { job { number } }";
     let mut refused = schema

@@ -195,6 +195,10 @@ wire_names! {
     /// A subscriber of shared events is so far behind that some that it has not got are no
     /// longer kept, and `Lag::End` ends its subscription.
     SubscriptionLagged = "SUBSCRIPTION_LAGGED",
+    /// An event that is resolved for several subscribers has no answer: a resolver panicked, or
+    /// the spawner of the hub refused the task for it or dropped it. The subscription goes on
+    /// with the next event.
+    SharedEventFailed = "SHARED_EVENT_FAILED",
     /// A subscription to shared events after the application closed their hub.
     SubscriptionClosed = "SUBSCRIPTION_CLOSED",
     /// The requests of the operations over one connection hold more bytes than
@@ -344,6 +348,7 @@ macro_rules! limit_kinds {
                     | Self::TooManyOperations
                     | Self::TooManySubscriptionTopics
                     | Self::SubscriptionLagged
+                    | Self::SharedEventFailed
                     | Self::SubscriptionClosed
                     | Self::OperationsTooLarge
                     | Self::BatchTooLarge
@@ -479,9 +484,10 @@ impl ErrorCode {
             | Self::BatchNotSupported
             | Self::IntrospectionDisabled
             | Self::PersistedQueryNotInList => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::InternalServerError | Self::DataNotLoaded | Self::UploadStorageFailed => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::InternalServerError
+            | Self::DataNotLoaded
+            | Self::SharedEventFailed
+            | Self::UploadStorageFailed => StatusCode::INTERNAL_SERVER_ERROR,
             Self::SchemaOnly => StatusCode::NOT_IMPLEMENTED,
             Self::ServerShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,

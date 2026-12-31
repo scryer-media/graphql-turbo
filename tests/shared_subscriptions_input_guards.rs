@@ -12,6 +12,12 @@ use std::sync::{Arc, Mutex};
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 use graphql_turbo::{shared_subscriptions::*, *};
 
+#[path = "support/tasks.rs"]
+#[allow(dead_code)]
+mod tasks;
+
+use tasks::Tasks;
+
 /// What the guards and the resolvers write down. It is data of the schema, so that a guard
 /// that is asked for nobody in particular is there too.
 #[derive(Clone, Default)]
@@ -187,9 +193,16 @@ impl Subscription {
 
 type Responses = BoxStream<'static, Response>;
 
+/// Asks, and again once the tasks went on. `None` if there is nothing yet.
 fn poll(responses: &mut Responses) -> Option<Response> {
-    let polled = responses.next().now_or_never()?;
-    Some(polled.expect("there is a next one"))
+    loop {
+        if let Some(polled) = responses.next().now_or_never() {
+            return Some(polled.expect("there is a next one"));
+        }
+        if !Tasks::run() {
+            return None;
+        }
+    }
 }
 
 fn read(response: &Response) -> Value {
@@ -238,7 +251,10 @@ fn not_shared(field: &str) -> String {
 
 #[test]
 fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
-    let (hub, log) = (SharedEvents::new(2, Lag::End), Log::default());
+    let (hub, log) = (
+        SharedEvents::new(Tasks, SharedOptions::new(2, Lag::End)),
+        Log::default(),
+    );
     let schema = schema(&hub, &log);
     let deep = "{ middle: { deep: { secret: true } } }";
     let directive = "the field `Job.plain` is not the same for all subscribers: it has the \
@@ -288,7 +304,10 @@ fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
 /// in it changes nothing.
 #[test]
 fn a_field_without_a_guarded_input_is_shared() {
-    let (hub, log) = (SharedEvents::new(2, Lag::End), Log::default());
+    let (hub, log) = (
+        SharedEvents::new(Tasks, SharedOptions::new(2, Lag::End)),
+        Log::default(),
+    );
     let schema = schema(&hub, &log);
     for (field, shared) in [
         ("plain(size: 1)", true),
@@ -320,7 +339,10 @@ fn a_field_without_a_guarded_input_is_shared() {
 /// guards asked there. Who is refused is no subscriber, and the others share the events.
 #[test]
 fn a_shared_field_asks_the_guards_of_its_own_inputs_for_each_subscriber() {
-    let (hub, log) = (SharedEvents::new(2, Lag::End), Log::default());
+    let (hub, log) = (
+        SharedEvents::new(Tasks, SharedOptions::new(2, Lag::End)),
+        Log::default(),
+    );
     let schema = schema(&hub, &log);
     for arguments in ["outer: { middle: { deep: { secret: true } } }", "after: 1"] {
         let query = format!("subscription {{ jobs({arguments}) {{ plain }} }}");
@@ -360,8 +382,8 @@ mod with_a_dynamic_schema {
     use graphql_turbo::dynamic::*;
 
     use super::{
-        FutureExt, Lag, Log, SharedEvents, StreamExt, Viewer, ask, each_is_asked, not_shared, poll,
-        read, resolved, value,
+        FutureExt, Lag, Log, SharedEvents, SharedOptions, StreamExt, Tasks, Viewer, ask,
+        each_is_asked, not_shared, poll, read, resolved, value,
     };
 
     type Hub = SharedEvents<FieldValue<'static>>;
@@ -415,7 +437,10 @@ mod with_a_dynamic_schema {
 
     #[test]
     fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
-        let (hub, log) = (Hub::new(2, Lag::End), Log::default());
+        let (hub, log) = (
+            Hub::new(Tasks, SharedOptions::new(2, Lag::End)),
+            Log::default(),
+        );
         let schema = schema(&hub, &log);
         for (field, name) in [
             ("argument(most: 1)", "Job.argument"),
@@ -440,7 +465,10 @@ mod with_a_dynamic_schema {
 
     #[test]
     fn a_shared_field_asks_the_guards_of_its_own_inputs_for_each_subscriber() {
-        let (hub, log) = (Hub::new(2, Lag::End), Log::default());
+        let (hub, log) = (
+            Hub::new(Tasks, SharedOptions::new(2, Lag::End)),
+            Log::default(),
+        );
         let schema = schema(&hub, &log);
         for arguments in ["most: 1", "filter: { secret: 1 }"] {
             let query = format!("subscription {{ jobs({arguments}) {{ plain }} }}");

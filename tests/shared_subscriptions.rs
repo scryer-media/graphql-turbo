@@ -36,8 +36,16 @@ use tokio::sync::Semaphore;
 #[path = "support/socket.rs"]
 #[allow(dead_code)]
 mod socket;
+#[path = "support/tasks.rs"]
+#[allow(dead_code)]
+mod tasks;
 
 use socket::Socket;
+use tasks::Tasks;
+
+tokio::task_local! {
+    static OF_TASK: &'static str;
+}
 
 /// What the resolvers did.
 #[derive(Default)]
@@ -162,6 +170,10 @@ impl Job {
 
     async fn open(&self) -> Open {
         Open { id: self.number }
+    }
+
+    async fn of_task(&self) -> &'static str {
+        OF_TASK.try_with(|name| *name).unwrap_or("nobody")
     }
 
     async fn panics(&self) -> i32 {
@@ -304,11 +316,19 @@ impl Test {
     }
 
     fn with(options: SharedOptions<Job>, set: impl FnOnce(Builder) -> Builder) -> Self {
+        Self::with_spawner(Tasks, options, set)
+    }
+
+    fn with_spawner(
+        spawner: impl Spawn + Send + Sync + 'static,
+        options: SharedOptions<Job>,
+        set: impl FnOnce(Builder) -> Builder,
+    ) -> Self {
         let hubs = Hubs {
-            jobs: SharedEvents::with_options(options.clone()),
-            topics: SharedTopics::new(options),
-            behind: SharedEvents::new(1, Lag::Skip),
-            parts: SharedEvents::new(1, Lag::Skip),
+            jobs: SharedEvents::new(spawner, options.clone()),
+            topics: SharedTopics::new(Tasks, options),
+            behind: SharedEvents::new(Tasks, SharedOptions::new(1, Lag::Skip)),
+            parts: SharedEvents::new(Tasks, SharedOptions::new(1, Lag::Skip)),
         };
         let schema = Schema::build(Query, EmptyMutation, Subscription(hubs.clone()))
             .document_cache(DocumentCacheOptions::default())
@@ -351,10 +371,16 @@ impl Test {
     }
 }
 
-/// Asks once. `None` if there is nothing yet.
+/// Asks, and again once the tasks went on. `None` if there is nothing yet.
 fn poll(responses: &mut Responses) -> Option<Response> {
-    let polled = responses.next().now_or_never()?;
-    Some(polled.expect("there is a next one"))
+    loop {
+        if let Some(polled) = responses.next().now_or_never() {
+            return Some(polled.expect("there is a next one"));
+        }
+        if !Tasks::run() {
+            return None;
+        }
+    }
 }
 
 fn is_over(responses: &mut Responses) -> bool {
@@ -402,7 +428,7 @@ fn an_event_is_resolved_once_for_all_who_ask_for_the_same() {
 /// The streams end when no more events can be sent, after those that were.
 #[test]
 fn the_streams_end_with_the_hub() {
-    let jobs = SharedEvents::new(4, Lag::Skip);
+    let jobs = SharedEvents::new(Tasks, SharedOptions::new(4, Lag::Skip));
     let mut events = jobs.subscribe();
     let other = jobs.clone();
     drop(jobs);
@@ -412,7 +438,7 @@ fn the_streams_end_with_the_hub() {
     assert_eq!(*first.unwrap().unwrap(), 1);
     assert!(events.next().now_or_never().unwrap().is_none());
 
-    let topics = SharedTopics::new(SharedOptions::new(4, Lag::Skip));
+    let topics = SharedTopics::new(Tasks, SharedOptions::new(4, Lag::Skip));
     let mut events = topics.subscribe(&"a");
     assert_eq!(topics.send(&"a", 1).unwrap().subscribers(), 1);
     assert_eq!(topics.send(&"b", 2).unwrap().subscribers(), 0);
@@ -871,6 +897,7 @@ fn who_leaves_strands_nobody() {
     assert_eq!((test.seen.take_calls(), test.seen.waiting()), (vec![1], 1));
     // This is the one that began.
     drop(all.remove(0));
+    assert!(!Tasks::run());
     assert_eq!(test.seen.waiting(), 1);
     test.gate.add_permits(1);
     for responses in &mut all {
@@ -925,47 +952,31 @@ impl Task {
     }
 }
 
-/// A resolver that waits wakes who goes on with it, and not all who wait for the answer.
+/// What a resolver waits for wakes the task of the hub, and no subscriber.
 #[test]
-fn a_step_does_not_wake_all() {
+fn a_step_wakes_no_subscriber() {
     let test = Test::new();
     let query = "subscription { job { steps } }";
     let all = test.subscribe_all(100, query);
     let mut all: Vec<_> = all.into_iter().map(Task::new).collect();
+    let before: usize = all.iter().map(Task::wakes).sum();
     test.send(10);
-    let mut answers: Vec<_> = all.iter_mut().filter_map(Task::run).collect();
-    for _ in 0..10 {
-        test.gate.add_permits(1);
-        answers.extend(all.iter_mut().filter_map(Task::run));
-    }
-    answers.extend(all.iter_mut().filter_map(Task::run));
-    assert_eq!(answers.len(), 100);
-    for response in &answers {
-        assert_eq!(read(response), value!({ "job": { "steps": 10 } }));
-    }
-    assert_eq!(test.seen.take_calls(), [10]);
-    // One for the event and one for the answer, and two at most for each step.
-    let wakes: usize = all.iter().map(Task::wakes).sum();
-    assert!(wakes <= 2 * 100 + 2 * 10, "{wakes}");
-}
-
-/// The clients of all that were woken take nothing, so nothing polls them. The next event
-/// shows that.
-#[test]
-fn the_next_event_brings_on_what_is_stuck() {
-    let test = Test::new();
-    let all = test.subscribe_all(4, "subscription { job { steps } }");
-    let mut all: Vec<_> = all.into_iter().map(Task::new).collect();
-    test.send(1);
     assert!(all.iter_mut().all(|one| one.run().is_none()));
-    test.gate.add_permits(1);
-    let woken = |one: &Task| one.wakes() > one.seen;
-    let (stuck, mut others): (Vec<_>, Vec<_>) = all.into_iter().partition(woken);
-    assert_eq!((stuck.len(), others.len()), (2, 2));
-    test.send(2);
-    let answers: Vec<_> = others.iter_mut().filter_map(Task::run).collect();
-    assert_eq!(answers.len(), 2);
-    assert_eq!(read(&answers[0]), value!({ "job": { "steps": 1 } }));
+    // One task for all of them.
+    assert_eq!(Tasks::count(), 1);
+    for _ in 0..10 {
+        assert!(all.iter_mut().all(|one| one.run().is_none()));
+        test.gate.add_permits(1);
+        Tasks::run();
+    }
+    for one in &mut all {
+        let response = one.run().expect("it was woken");
+        assert_eq!(read(&response), value!({ "job": { "steps": 10 } }));
+    }
+    assert_eq!((test.seen.take_calls(), Tasks::count()), (vec![10], 0));
+    // Each was woken for the event, and for the answer.
+    let wakes: usize = all.iter().map(Task::wakes).sum();
+    assert_eq!(wakes - before, 2 * 100);
 }
 
 #[test]
@@ -978,9 +989,13 @@ fn the_work_is_dropped_with_the_last_who_waits() {
     assert_eq!(test.seen.waiting(), 1);
     drop(all.remove(0));
     drop(all.remove(0));
+    assert!(!Tasks::run());
     assert_eq!(test.seen.waiting(), 1);
     drop(all);
+    // The task is woken, and has nothing to do any more.
+    assert!(Tasks::run());
     assert_eq!((test.seen.take_calls(), test.seen.waiting()), (vec![1], 0));
+    assert_eq!(Tasks::count(), 0);
     // The hub goes on.
     let mut next = test.subscribe(NUMBER);
     test.send(2);
@@ -1175,18 +1190,116 @@ fn the_errors_have_the_same_paths_for_all() {
     assert_eq!(test.seen.take_calls(), [2]);
 }
 
-/// A panic is where it would be without the others, and none of them waits for good.
+/// The error of an event that was not resolved for a group.
+fn assert_failed(responses: &mut Responses) {
+    let response = poll(responses).expect("there is a response");
+    assert_eq!(read(&response), Value::Null);
+    let [err] = &response.errors[..] else {
+        panic!("{:?}", response.errors)
+    };
+    assert_eq!(err.code, Some(ErrorCode::SharedEventFailed));
+    assert_eq!(err.message, "The event could not be resolved.");
+    assert_eq!(err.path(), [PathSegment::Field("job".into())]);
+}
+
+/// What a resolver did before it panicked is done once.
 #[test]
-fn a_panic_is_that_of_each_member() {
+fn a_panic_ends_an_event_for_all() {
     let test = Test::new();
-    let mut all = test.subscribe_all(2, "subscription { job { panics } }");
+    let mut all = test.subscribe_all(3, "subscription { job { panics } }");
     test.send(13);
+    test.send(1);
+    all.iter_mut().for_each(assert_failed);
+    assert_eq!(test.seen.take_calls(), [13]);
     for responses in &mut all {
-        let polled = std::panic::AssertUnwindSafe(|| poll(responses));
-        assert!(std::panic::catch_unwind(polled).is_err());
+        assert_eq!(data(responses), value!({ "job": { "panics": 1 } }));
     }
-    // Once together, and then for each.
-    assert_eq!(test.seen.take_calls(), [13, 13, 13]);
+    assert_eq!(test.seen.take_calls(), [1]);
+}
+
+/// Without a group it is a panic of the subscriber, as with any other subscription.
+#[test]
+fn a_panic_outside_of_a_group_is_that_of_the_subscriber() {
+    let options = SharedOptions::new(8, Lag::Skip).max_groups(0);
+    let test = Test::with(options, |schema| schema);
+    let mut responses = test.subscribe("subscription { job { panics } }");
+    test.send(13);
+    let polled = std::panic::AssertUnwindSafe(|| poll(&mut responses));
+    assert!(std::panic::catch_unwind(polled).is_err());
+}
+
+#[test]
+fn a_task_that_is_dropped_ends_an_event_for_all() {
+    let test = Test::new();
+    let mut all = test.subscribe_all(3, LATER);
+    test.send(1);
+    assert!(all.iter_mut().all(|one| poll(one).is_none()));
+    assert_eq!(test.seen.waiting(), 1);
+    Tasks::drop_all();
+    assert_eq!(test.seen.waiting(), 0);
+    all.iter_mut().for_each(assert_failed);
+    test.send(2);
+    test.gate.add_permits(1);
+    for responses in &mut all {
+        assert_eq!(data(responses), value!({ "job": { "later": 2 } }));
+    }
+    assert_eq!(test.seen.take_calls(), [1, 2]);
+}
+
+/// Refuses every second task.
+#[derive(Default)]
+struct Refuses(AtomicUsize);
+
+impl Spawn for Refuses {
+    fn spawn_obj(&self, future: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        match self.0.fetch_add(1, Ordering::SeqCst) % 2 {
+            0 => Err(SpawnError::shutdown()),
+            _ => Tasks.spawn_obj(future),
+        }
+    }
+}
+
+#[test]
+fn a_task_that_is_refused_ends_an_event_for_all() {
+    let options = SharedOptions::new(8, Lag::Skip);
+    let test = Test::with_spawner(Refuses::default(), options, |schema| schema);
+    let mut all = test.subscribe_all(3, NUMBER);
+    test.send(1);
+    test.send(2);
+    all.iter_mut().for_each(assert_failed);
+    for responses in &mut all {
+        assert_eq!(data(responses), number("job", 2));
+    }
+    assert_eq!(test.seen.take_calls(), [2]);
+}
+
+/// Whoever comes first, the resolvers of a group see the task of the hub, and those of a
+/// subscriber on its own see its task.
+#[test]
+fn no_task_local_of_a_subscriber_is_shared() {
+    for (groups, expected) in [(1, ["nobody", "nobody"]), (0, ["one", "two"])] {
+        let options = SharedOptions::new(8, Lag::Skip).max_groups(groups);
+        let test = Test::with(options, |schema| schema);
+        let query = "subscription { job { ofTask } }";
+        let mut all =
+            ["one", "two"].map(|name| (name, OF_TASK.sync_scope(name, || test.subscribe(query))));
+        test.send(1);
+        // Both of them ask before the task runs.
+        let ask = |responses: &mut Responses| responses.next().now_or_never().flatten();
+        let mut found = all
+            .each_mut()
+            .map(|(name, responses)| OF_TASK.sync_scope(*name, || ask(responses)));
+        Tasks::run();
+        for ((name, responses), found) in all.iter_mut().zip(&mut found) {
+            if found.is_none() {
+                *found = OF_TASK.sync_scope(*name, || ask(responses));
+            }
+        }
+        for (response, name) in found.iter().zip(expected) {
+            let response = response.as_ref().expect("there is a response");
+            assert_eq!(read(response), value!({ "job": { "ofTask": name } }));
+        }
+    }
 }
 
 /// Counts the hooks of a request, which add to its response.
@@ -1258,9 +1371,20 @@ fn events_at_once_change_nothing_for_a_shared_field() {
     assert_eq!(test.seen.take_calls(), [1, 2, 3]);
 }
 
+/// The one of the library needs the feature `tokio`.
+struct OnTokio;
+
+impl Spawn for OnTokio {
+    fn spawn_obj(&self, future: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        tokio::spawn(future);
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn over_websockets() {
-    let test = Test::new();
+    let options = SharedOptions::new(8, Lag::Skip);
+    let test = Test::with_spawner(OnTokio, options, |schema| schema);
     let mut sockets = Vec::new();
     for id in ["1", "2", "3"] {
         let (sender, receiver) = futures_channel::mpsc::unbounded();
@@ -1333,6 +1457,10 @@ async fn over_multipart_responses() {
     }
     test.send(1);
     for parts in &mut answers {
+        assert!(parts.next().now_or_never().is_none());
+    }
+    Tasks::run();
+    for parts in &mut answers {
         let mut text = Vec::new();
         while let Some(part) = parts.next().now_or_never() {
             text.extend_from_slice(part.unwrap().as_ref());
@@ -1342,4 +1470,23 @@ async fn over_multipart_responses() {
         assert_eq!(text.matches(expected).count(), 1, "{text}");
     }
     assert_eq!(test.seen.take_calls(), [1]);
+}
+
+#[cfg(feature = "tokio")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_the_tasks_of_tokio() {
+    let options = SharedOptions::new(8, Lag::Skip);
+    let spawner = graphql_turbo::runtime::TokioSpawner::current();
+    let test = Test::with_spawner(spawner, options, |schema| schema);
+    let mut all = test.subscribe_all(20, LATER);
+    let events: Vec<_> = (1..=3).collect();
+    events.iter().for_each(|event| test.send(*event));
+    test.gate.add_permits(3);
+    let readers = all.iter_mut().map(|one| one.take(3).collect::<Vec<_>>());
+    for responses in futures_util::future::join_all(readers).await {
+        for (event, response) in events.iter().zip(&responses) {
+            assert_eq!(read(response), value!({ "job": { "later": (*event) } }));
+        }
+    }
+    assert_eq!(test.seen.take_calls(), [1, 2, 3]);
 }

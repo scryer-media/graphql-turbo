@@ -14,9 +14,10 @@ use std::{
 
 use super::{
     SharedStream,
+    resolution::Spawner,
     topic::{Closed, DataFactory, ScopeValue, Settings, Topic, Topics},
 };
-use crate::{Data, ServerError, hash::HashMap, registry::UnsharedBy};
+use crate::{Data, ServerError, hash::HashMap, registry::UnsharedBy, runtime::Spawn};
 
 /// What becomes of a subscriber that is so far behind that the oldest event it has not got is
 /// no longer kept.
@@ -106,12 +107,13 @@ impl<T> SharedOptions<T> {
         self
     }
 
-    fn settings(self) -> (Settings, usize) {
+    fn settings(self, spawner: Spawner) -> (Settings, usize) {
         let settings = Settings {
             capacity: self.capacity,
             lag: self.lag,
             max_groups: self.max_groups,
             factories: Arc::new(self.factories),
+            spawner,
         };
         (settings, self.max_topics)
     }
@@ -201,17 +203,18 @@ impl Drop for Hub {
 }
 
 impl<T: Send + Sync + 'static> SharedEvents<T> {
-    /// A hub that keeps up to `capacity` events for subscribers that have yet to take them.
-    /// See [`SharedOptions::new`].
+    /// A hub that keeps to these options.
+    ///
+    /// Each event that is resolved for a group runs on a task that the spawner starts, such as
+    /// a [`TokioSpawner`](https://docs.rs/graphql-turbo/latest/graphql_turbo/runtime/struct.TokioSpawner.html),
+    /// as with a `DataLoader`. If it refuses the task or drops it, the subscribers get an error
+    /// with the code [`SharedEventFailed`](crate::ErrorCode::SharedEventFailed) for this event.
     #[must_use]
-    pub fn new(capacity: usize, lag: Lag) -> Self {
-        Self::with_options(SharedOptions::new(capacity, lag))
-    }
-
-    /// The same with more options.
-    #[must_use]
-    pub fn with_options(options: SharedOptions<T>) -> Self {
-        let (settings, _) = options.settings();
+    pub fn new<S>(spawner: S, options: SharedOptions<T>) -> Self
+    where
+        S: Spawn + Send + Sync + 'static,
+    {
+        let (settings, _) = options.settings(Arc::new(spawner));
         Self {
             hub: Arc::new(Hub(Arc::new(Topic::new(settings, None)))),
             events: PhantomData,
@@ -301,10 +304,13 @@ where
     K: Clone + Eq + Hash + Send + Sync + 'static,
     T: Send + Sync + 'static,
 {
-    /// Topics that each keep to these options.
+    /// Topics that each keep to these options. The spawner is that of [`SharedEvents::new`].
     #[must_use]
-    pub fn new(options: SharedOptions<T>) -> Self {
-        let (settings, max_topics) = options.settings();
+    pub fn new<S>(spawner: S, options: SharedOptions<T>) -> Self
+    where
+        S: Spawn + Send + Sync + 'static,
+    {
+        let (settings, max_topics) = options.settings(Arc::new(spawner));
         Self {
             topics: Arc::new(Handle(Arc::new(Topics::new(settings, max_topics)))),
             events: PhantomData,

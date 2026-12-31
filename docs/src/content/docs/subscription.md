@@ -145,7 +145,7 @@ Each subscriber usually has a stream of its own, and each event is resolved for 
 ```rust
 # extern crate graphql_turbo;
 # extern crate tokio;
-use graphql_turbo::{futures_util::StreamExt, shared_subscriptions::*, *};
+use graphql_turbo::{futures_util::StreamExt, runtime::TokioSpawner, shared_subscriptions::*, *};
 
 #[derive(SimpleObject)]
 struct Progress {
@@ -173,7 +173,7 @@ impl Subscription {
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 # #[tokio::main]
 # async fn main() {
-let jobs = SharedTopics::new(SharedOptions::new(32, Lag::Skip));
+let jobs = SharedTopics::new(TokioSpawner::current(), SharedOptions::new(32, Lag::Skip));
 let subscription = Subscription { jobs: jobs.clone() };
 let schema = Schema::new(Query, EmptyMutation, subscription).unwrap();
 let query = "subscription { jobProgress(id: 7) { percent } }";
@@ -197,12 +197,18 @@ The resolvers below the field see the data of the schema and the scope, as `ctx.
 
 > **A resolver below a shared field that reads data of the request or the connection must have `shared = false`.** While an event is resolved for several subscribers there is no such data: `ctx.data` returns the usual error for data that does not exist, and `ctx.data_opt` returns `None`. A subscriber that resolves its events itself has the data, so without the mark the same query gets one answer or the other.
 
+A shared event is resolved on a task of its own, which the spawner of the hub starts. That is the first argument of `SharedTopics::new` and `SharedEvents::new`, and the same as for a [`DataLoader`](dataloader.md): `TokioSpawner::current()` with the feature `tokio`, and an implementation of `runtime::Spawn` for another runtime. So a resolver does not see the task-locals, the thread-locals or the current tracing span of any subscriber. To have a span around the work, or a task-local in it, give the hub a `Spawn` of your own that wraps the future and passes it to the other spawner; the documentation of the module `shared_subscriptions` has one for a span.
+
+If a resolver panics, or the runtime drops the task, each subscriber that waits for the event gets an error with the code `SHARED_EVENT_FAILED`, and its subscription goes on with the next event. The event is not resolved again.
+
 A subscriber resolves its events itself, with the data of its request beside that of its scope, if
 
 - its selection has a field with a [guard](field_guard.md), one that can take an [input with a guard](field_guard.md#the-fields-of-an-input-object), or a field or type with `shared = false`, also behind an interface;
 - its selection has a [custom directive](custom_directive.md);
 - the topic has more groups than `SharedOptions::max_groups` allows, which is 64 by default;
 - it came with files, or an [extension](extensions.md) replaced its document.
+
+This happens in the task of the subscriber, as with any other subscription, whose task-locals and span the resolvers then see.
 
 `Schema::check_shared_subscription` tells which of these it is, except for the number of groups: `NotShared::PerSubscriber` has the field and the cause. Use it in the tests of your application, as nothing else says that a query is no longer shared.
 

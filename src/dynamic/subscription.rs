@@ -136,10 +136,12 @@ impl SubscriptionField {
     /// [`shared_subscriptions`](crate::shared_subscriptions).
     ///
     /// ```
-    /// # #[cfg(feature = "resolvers")] {
-    /// use graphql_turbo::{dynamic::*, shared_subscriptions::*};
+    /// # #[cfg(all(feature = "resolvers", feature = "tokio"))] {
+    /// use graphql_turbo::{dynamic::*, runtime::TokioSpawner, shared_subscriptions::*};
     ///
-    /// let ticks: SharedEvents<FieldValue<'static>> = SharedEvents::new(16, Lag::Skip);
+    /// let options = SharedOptions::new(16, Lag::Skip);
+    /// let ticks: SharedEvents<FieldValue<'static>> =
+    ///     SharedEvents::new(TokioSpawner::default(), options);
     /// let hub = ticks.clone();
     /// let field = SubscriptionField::shared("ticks", TypeRef::named_nn(TypeRef::INT), move |_| {
     ///     let events = hub.subscribe();

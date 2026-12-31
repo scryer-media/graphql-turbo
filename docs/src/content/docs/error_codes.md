@@ -130,4 +130,5 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | --- | --- | --- |
 | `INTERNAL_SERVER_ERROR` | 500 | The server is at fault, not the request. |
 | `DATA_NOT_LOADED` | 500 | A `DataLoader` ended without a result. |
+| `SHARED_EVENT_FAILED` | — | A resolver panicked for an event of a [shared subscription](subscription.md#one-event-for-many-subscribers), or its task was dropped. The subscription goes on. |
 | `SCHEMA_ONLY` | 501 | The program was built [without the resolvers](sdl_export.md#a-build-without-the-resolvers). |

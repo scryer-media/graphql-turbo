@@ -47,12 +47,24 @@
 //!
 //! # Who resolves an event
 //!
-//! There is no task for it. The first member of a group that gets to an event starts to
-//! resolve it, and goes on with it each time that it can. The others are woken when the answer
-//! is there. If a member is dropped meanwhile, another one goes on from where it was, and once
-//! all of them are gone the work is dropped. A second member is woken each time that the work
-//! can go on, so that a client that takes nothing does not hold up the others. A resolver with
-//! side effects runs once for a group, and not for each subscriber.
+//! A task of its own, which the first member of a group that gets to the event starts with the
+//! spawner of the hub. The members are woken once, when the answer is there. When the last one
+//! that waits for it is gone, the task is woken and ends. Each member gets the events in the
+//! order of the hub, one after the other, so a group has no more tasks at once than members,
+//! and mostly one.
+//!
+//! The spawner is what a `DataLoader` takes too: with the feature `tokio` it is a
+//! `TokioSpawner`, and for another runtime an implementation of
+//! [`Spawn`](crate::runtime::Spawn).
+//!
+//! A resolver with side effects runs once for a group, and not for each subscriber. If it
+//! panics, it is not called again: each member gets an error with the code
+//! [`SharedEventFailed`](crate::ErrorCode::SharedEventFailed) for this event, and its
+//! subscription goes on with the next one. The same happens if the spawner refuses the task,
+//! or if the runtime drops it.
+//!
+//! A subscriber that is in no group resolves its events in its own task, as with any other
+//! subscription, and a panic is one of that task.
 //!
 //! # What a resolver sees
 //!
@@ -66,6 +78,32 @@
 //! `Context::data_opt` has `None`. A subscriber that resolves an event itself has it, as guards
 //! need it. So without the mark such a resolver answers differently in a group and outside of
 //! one, and which of them it is depends on what others ask for.
+//!
+//! **What belongs to a task is not there either**: task-locals, thread-locals and the current
+//! tracing span of a subscriber do not reach the resolvers of a group, as these run on a task of
+//! the hub. In a subscriber that is in no group they run in its own task, and see what is there.
+//! A span or a task-local for the shared work is put around it by the spawner:
+//!
+#![cfg_attr(all(feature = "resolvers", feature = "tracing"), doc = "```rust")]
+#![cfg_attr(
+    not(all(feature = "resolvers", feature = "tracing")),
+    doc = "```rust,ignore"
+)]
+//! use graphql_turbo::runtime::{FutureObj, Spawn, SpawnError};
+//! use tracing::Instrument;
+//!
+//! struct InSpan<S>(S);
+//!
+//! impl<S: Spawn> Spawn for InSpan<S> {
+//!     fn spawn_obj(&self, future: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+//!         let future = future.instrument(tracing::info_span!(parent: None, "shared event"));
+//!         self.0.spawn_obj(FutureObj::new(Box::pin(future)))
+//!     }
+//! }
+//! ```
+//!
+//! The spawner itself is called in the task of a subscriber, so `parent: None` keeps the span
+//! of that one out.
 //!
 //! The resolver of the subscription field itself, its arguments and the guards of both belong
 //! to one subscriber as with any other subscription, and see its data.

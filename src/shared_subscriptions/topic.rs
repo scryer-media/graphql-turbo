@@ -16,15 +16,14 @@ use std::{
 
 use super::{
     Lag,
-    resolution::{self, Wait, Work},
+    resolution::{self, Spawner, Wait, Work},
 };
 use crate::{Data, Error, ErrorCode, Name, hash::HashMap, subscription::Payload};
 
 /// An event, without its type.
 pub(crate) type AnyEvent = Arc<dyn Any + Send + Sync>;
 
-/// What an event comes to for a group. `None` if resolving it panicked: then each member
-/// does it for itself.
+/// What an event comes to for a group.
 type Resolution = resolution::Resolution<Payload>;
 
 /// Resolves the events of a group.
@@ -65,6 +64,7 @@ pub(super) struct Settings {
     pub(super) lag: Lag,
     pub(super) max_groups: usize,
     pub(super) factories: Arc<HashMap<TypeId, DataFactory>>,
+    pub(super) spawner: Spawner,
 }
 
 /// What subscribers have in common that get the same bytes.
@@ -161,14 +161,13 @@ impl Entry {
         &mut self,
         group: u64,
         resolver: &Arc<dyn Resolve>,
-        begun: &mut Vec<Weak<Resolution>>,
+        spawner: &Spawner,
     ) -> Option<Arc<Resolution>> {
         let slots = &mut self.slots;
         let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
         let started = slots[at].resolution.get_or_insert_with(|| {
-            let resolution = Resolution::new(resolver.clone().start(self.event.clone()));
-            begun.push(Arc::downgrade(&resolution));
-            resolution
+            let work = resolver.clone().start(self.event.clone());
+            Resolution::new(work, spawner.clone())
         });
         Some(started.clone())
     }
@@ -203,8 +202,6 @@ struct State {
     last_group: u64,
     groups: BTreeMap<u64, Group>,
     by_key: HashMap<Arc<GroupKey>, u64>,
-    /// What was not done at the last event, and what has begun since.
-    begun: Vec<Weak<Resolution>>,
     /// Nothing is sent any more.
     is_closed: bool,
 }
@@ -304,12 +301,7 @@ impl Topic {
             slots: slots.collect(),
         };
         state.entries.push_back(entry);
-        let mut wakers = state.take_wakers();
-        // Whoever was to go on with one of these may never do so.
-        state.begun.retain(|begun| {
-            let overdue = begun.upgrade().and_then(|begun| begun.overdue());
-            overdue.map(|overdue| wakers.extend(overdue)).is_some()
-        });
+        let wakers = state.take_wakers();
         drop(state);
         wakers.into_iter().for_each(Waker::wake);
         Some(members)
@@ -501,7 +493,8 @@ impl Joined {
             .group
             .and_then(|id| Some((id, state.groups.get(&id)?)));
         let resolution = group.and_then(|(id, group)| {
-            let resolution = entry.resolution(id, &group.resolver, &mut state.begun);
+            let spawner = &self.topic.settings.spawner;
+            let resolution = entry.resolution(id, &group.resolver, spawner);
             dropped._resolutions.extend(entry.remove(id));
             resolution.map(Resolution::wait)
         });
@@ -562,7 +555,6 @@ impl Drop for Joined {
                 state.places = Vec::new();
                 state.free = Vec::new();
                 state.by_key = HashMap::default();
-                state.begun = Vec::new();
             }
             state.members == 0
         };

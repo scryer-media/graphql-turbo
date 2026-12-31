@@ -16,8 +16,8 @@ use super::{
     start::{EventKind, SharedSource},
 };
 use crate::{
-    Context, Data, Name, Positioned, QueryPathNode, QueryPathSegment, Response, SchemaEnv,
-    ServerError, Value, Variables,
+    Context, Data, Error, ErrorCode, Name, Positioned, QueryPathNode, QueryPathSegment, Response,
+    SchemaEnv, ServerError, Value, Variables,
     budget::{Answer, Counters, Requested},
     context::{QueryEnv, QueryEnvInner, Seldom, SharedData},
     document_cache::{Prepared, PreparedOperation},
@@ -294,7 +294,8 @@ impl<K: EventKind> GroupResolver<K> {
 /// Answers a subscriber of a hub, whose events are resolved for all of its group if it is in
 /// one.
 ///
-/// To drop it strands nobody: whoever else waits for the event goes on with it.
+/// To drop it strands nobody: the others go on to wait for the task that resolves the event,
+/// which ends with the last of them.
 pub(super) async fn run_shared<K: EventKind>(
     ctx: &Context<'_>,
     env: &QueryEnv,
@@ -362,15 +363,17 @@ impl MessageField<'_> {
     ) -> Response {
         let Taken { event, resolution } = match next {
             Next::Event(taken) => taken,
-            Next::Failed(err) => {
-                let ctx = self.context(None);
-                let err = ctx.set_error_path(err.into_server_error(self.ctx.item.pos));
-                return self.response(&ctx, Err(err));
-            }
+            Next::Failed(err) => return self.failed(err),
         };
-        if let Some(resolution) = resolution
-            && let Some(payload) = resolution.await
-        {
+        if let Some(resolution) = resolution {
+            // It is not resolved again here. What the resolvers did before a panic would be done
+            // once more for each member, only to panic again.
+            let Some(payload) = resolution.await else {
+                return self.failed(Error::coded(
+                    ErrorCode::SharedEventFailed,
+                    "The event could not be resolved.",
+                ));
+            };
             let mut response = Response::new(payload.data.clone());
             response.errors.clone_from(&payload.errors);
             self.env.finish_shared(&payload.counters);
@@ -386,5 +389,12 @@ impl MessageField<'_> {
         let own: Pin<Box<dyn Future<Output = Response> + Send + '_>> =
             Box::pin(self.execute::<K>(&message, Some(&data)));
         own.await
+    }
+
+    /// There is no event, only an error.
+    fn failed(&self, err: Error) -> Response {
+        let ctx = self.context(None);
+        let err = ctx.set_error_path(err.into_server_error(self.ctx.item.pos));
+        self.response(&ctx, Err(err))
     }
 }

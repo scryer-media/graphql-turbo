@@ -31,7 +31,7 @@ The filter function should be synchronous.
 | deprecation | Field deprecation reason                                                                                                                        | string | Y        |
 | guard       | Field of guard *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/field_guard.md)*                                         | string | Y        |
 | skip_object_guard | Do not ask the guard of the whole subscription for this field                                                                                                              | bool   | Y        |
-| shared            | Resolve each event once for all subscribers that ask for the same. The resolver returns a `SharedStream`. Needs the feature `shared-subscriptions`.                        | bool   | Y        |
+| shared            | Resolve each event once for all subscribers that ask for the same, on a task of its own. The resolver returns a `SharedStream`. Needs the feature `shared-subscriptions`. | bool   | Y        |
 | visible     | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/visibility.md).* | bool   | Y        |
 | visible     | Call the specified function. If the return value is `false`, it will not be displayed in introspection.                                         | string | Y        |
 | complexity  | Custom field complexity. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/depth_and_complexity.md).*                     | bool   | Y        |

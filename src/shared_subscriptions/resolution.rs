@@ -3,14 +3,13 @@
 
 //! What one event comes to for a group, while its members wait for it.
 //!
-//! There is no task for the work. A member polls it when it asks and the work can go on, and
-//! nobody polls it twice for nothing. Each time that the work can go on, two members at most
-//! are woken: the one that polled it last, and another one, as nobody knows whether the task of
-//! a member is polled at all. One whose client takes nothing is not, and would hold up the
-//! others. All of them are woken once when the work is done.
+//! The work runs on a task of its own, which the first member that waits spawns. The members
+//! never poll it. Each of them is woken once, when it is done.
 //!
-//! To drop a member that waits is cancel-safe. The work stays here for the others, and is
-//! dropped with the last of them and the topic.
+//! The members own the work: the task has a weak link to where the outcome goes. Once nobody
+//! waits for that any more, the task is woken, drops the work and ends. A task that is refused,
+//! or dropped before it is done, tells the members so. To drop a member that waits is
+//! cancel-safe.
 
 use std::{
     future::Future,
@@ -18,158 +17,50 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Poll, Waker},
 };
 
-use futures_util::future::BoxFuture;
+use futures_util::{
+    future::BoxFuture,
+    task::{AtomicWaker, FutureObj, Spawn},
+};
 
-/// `None` if it cannot be resolved for all of them.
+/// `None` if there is no answer.
 pub(crate) type Work<T> = BoxFuture<'static, Option<T>>;
+
+/// What the tasks are spawned with.
+pub(crate) type Spawner = Arc<dyn Spawn + Send + Sync>;
 
 pub(crate) struct Resolution<T> {
     state: Mutex<State<T>>,
-    /// What the work is polled with. It does not keep the work, which may keep it.
-    waker: Waker,
+    /// Of the task, which has nothing to do once nobody waits.
+    task: AtomicWaker,
 }
 
 struct State<T> {
     stage: Stage<T>,
-    /// Whether the work can go on since it was polled last.
-    is_ready: bool,
-    /// Who polled it last, if that one still waits.
-    driver: Option<usize>,
-    waiting: Waiting,
+    /// Those that wait, each at a place of its own.
+    waiting: Vec<Option<Waker>>,
+    free: Vec<usize>,
 }
 
 enum Stage<T> {
-    Work(Work<T>),
-    /// Someone polls the work now.
-    Polled,
+    /// Nobody has waited for it yet.
+    New(Work<T>, Spawner),
+    Running,
+    /// `None` if the work panicked, was dropped or could not be spawned.
     Done(Option<Arc<T>>),
 }
 
-/// The members that wait, each at a place of its own.
-#[derive(Default)]
-struct Waiting {
-    places: Vec<Place>,
-    free: Vec<usize>,
-    /// Where to look for the next one to wake, so that it is not always the same.
-    next: usize,
-}
-
-enum Place {
-    Free,
-    /// It was woken, and has not asked since.
-    Woken,
-    Waits(Waker),
-}
-
-impl Waiting {
-    /// Returns what was there, which is dropped once nothing is locked: a waker may be the last
-    /// of its task.
-    fn wait(&mut self, place: &mut Option<usize>, waker: &Waker) -> Option<Place> {
-        let known = place.and_then(|at| self.places.get_mut(at));
-        if let Some(known) = known {
-            if matches!(known, Place::Waits(known) if known.will_wake(waker)) {
-                return None;
-            }
-            return Some(replace(known, Place::Waits(waker.clone())));
-        }
-        let at = self.free.pop().unwrap_or(self.places.len());
-        *place = Some(at);
-        let waits = Place::Waits(waker.clone());
-        match self.places.get_mut(at) {
-            Some(free) => return Some(replace(free, waits)),
-            None => self.places.push(waits),
-        }
-        None
-    }
-
-    fn leave(&mut self, at: usize) -> Option<Place> {
-        let left = replace(self.places.get_mut(at)?, Place::Free);
-        self.free.push(at);
-        Some(left)
-    }
-
-    fn wake(&mut self, at: usize) -> Option<Waker> {
-        let place = self.places.get_mut(at)?;
-        match replace(place, Place::Woken) {
-            Place::Waits(waker) => Some(waker),
-            other => {
-                *place = other;
-                None
-            }
-        }
-    }
-
-    /// The next one that waits, if any does.
-    fn wake_next(&mut self) -> Option<Waker> {
-        let count = self.places.len();
-        for _ in 0..count {
-            let at = self.next % count;
-            self.next = at + 1;
-            if let Some(waker) = self.wake(at) {
-                return Some(waker);
-            }
-        }
-        None
-    }
-
-    fn wake_all(&mut self) -> Vec<Waker> {
-        (0..self.places.len())
-            .filter_map(|at| self.wake(at))
-            .collect()
-    }
-}
-
-impl<T> State<T> {
-    /// Who goes on with the work.
-    fn wake_some(&mut self) -> [Option<Waker>; 2] {
-        let driver = self.driver.and_then(|at| self.waiting.wake(at));
-        [driver, self.waiting.wake_next()]
-    }
-}
-
-fn wake(wakers: impl IntoIterator<Item = Waker>) {
-    wakers.into_iter().for_each(Waker::wake);
-}
-
-/// Says that the work can go on.
-struct GoesOn<T>(Weak<Resolution<T>>);
-
-impl<T: Send + Sync + 'static> Wake for GoesOn<T> {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        let Some(resolution) = self.0.upgrade() else {
-            return;
-        };
-        let wakers = {
-            let mut state = resolution.state();
-            let is_known = replace(&mut state.is_ready, true);
-            match state.stage {
-                // Who polls it now looks at this after that.
-                _ if is_known => return,
-                Stage::Polled | Stage::Done(_) => return,
-                Stage::Work(_) => state.wake_some(),
-            }
-        };
-        wake(wakers.into_iter().flatten());
-    }
-}
-
 impl<T: Send + Sync + 'static> Resolution<T> {
-    pub(crate) fn new(work: Work<T>) -> Arc<Self> {
-        Arc::new_cyclic(|this| Self {
+    pub(crate) fn new(work: Work<T>, spawner: Spawner) -> Arc<Self> {
+        Arc::new(Self {
             state: Mutex::new(State {
-                stage: Stage::Work(work),
-                is_ready: true,
-                driver: None,
-                waiting: Waiting::default(),
+                stage: Stage::New(work, spawner),
+                waiting: Vec::new(),
+                free: Vec::new(),
             }),
-            waker: Arc::new(GoesOn(this.clone())).into(),
+            task: AtomicWaker::new(),
         })
     }
 
@@ -186,65 +77,70 @@ impl<T: Send + Sync + 'static> Resolution<T> {
         }
     }
 
-    /// Everyone who waits, if the work can go on and nobody has done so yet. This is for when
-    /// something else has shown that time went by. `None` once it is done.
-    pub(super) fn overdue(&self) -> Option<Vec<Waker>> {
-        let mut state = self.state();
-        match state.stage {
-            Stage::Work(_) if state.is_ready => Some(state.waiting.wake_all()),
-            Stage::Work(_) | Stage::Polled => Some(Vec::new()),
-            Stage::Done(_) => None,
-        }
-    }
-
-    /// Polls the work once, which the caller took out.
-    fn go_on(&self, mut work: Work<T>) {
-        let mut polled = Polled {
-            resolution: self,
-            work: None,
-            outcome: None,
-        };
-        let mut cx = Context::from_waker(&self.waker);
-        // Those that wait for a work that panicked would do so for good.
-        let poll = catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(&mut cx)));
-        polled.outcome = match poll {
-            Ok(Poll::Pending) => {
-                polled.work = Some(work);
+    /// Tells all who wait. The first outcome counts.
+    fn finish(&self, outcome: Option<T>) {
+        let waiting = {
+            let mut state = self.state();
+            if matches!(state.stage, Stage::Done(_)) {
                 return;
             }
-            Ok(Poll::Ready(outcome)) => outcome.map(Arc::new),
-            Err(_) => None,
+            state.stage = Stage::Done(outcome.map(Arc::new));
+            state.free = Vec::new();
+            take(&mut state.waiting)
         };
-        // Code of the application may run in this.
-        drop(work);
+        waiting.into_iter().flatten().for_each(Waker::wake);
     }
 }
 
-/// The work while it is polled. Whatever happens, nobody waits for good after that.
-struct Polled<'a, T: Send + Sync + 'static> {
-    resolution: &'a Resolution<T>,
-    /// If it goes on later. Without it the work is done.
-    work: Option<Work<T>>,
-    outcome: Option<Arc<T>>,
+impl<T> Drop for Resolution<T> {
+    fn drop(&mut self) {
+        self.task.wake();
+    }
 }
 
-impl<T: Send + Sync + 'static> Drop for Polled<'_, T> {
-    fn drop(&mut self) {
-        let mut state = self.resolution.state();
-        if let Some(work) = self.work.take() {
-            state.stage = Stage::Work(work);
-            // It could go on again before it was back.
-            let wakers = state.is_ready.then(|| state.wake_some());
-            drop(state);
-            return wake(wakers.into_iter().flatten().flatten());
+/// What is spawned.
+struct Task<T: Send + Sync + 'static> {
+    work: Option<Work<T>>,
+    resolution: Weak<Resolution<T>>,
+}
+
+impl<T: Send + Sync + 'static> Future for Task<T> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let Self { work, resolution } = &mut *self;
+        let Some(resolution) = resolution.upgrade() else {
+            *work = None;
+            return Poll::Ready(());
+        };
+        // Before the work is polled: if the last member leaves meanwhile, the resolution is
+        // dropped at the end of this, which wakes the task.
+        resolution.task.register(cx.waker());
+        // The members are told of a panic. It is not one of whoever runs the task.
+        let poll = catch_unwind(AssertUnwindSafe(|| {
+            let poll = work.as_mut().map(|work| work.as_mut().poll(cx));
+            if !matches!(poll, Some(Poll::Pending)) {
+                *work = None;
+            }
+            poll
+        }));
+        match poll {
+            Ok(Some(Poll::Pending)) => return Poll::Pending,
+            Ok(Some(Poll::Ready(outcome))) => resolution.finish(outcome),
+            Ok(None) | Err(_) => resolution.finish(None),
         }
-        state.stage = Stage::Done(self.outcome.take());
-        // This is who polled it, and it asks again at once.
-        let own = state.driver.take().and_then(|at| state.waiting.wake(at));
-        let wakers = state.waiting.wake_all();
-        drop(state);
-        drop(own);
-        wake(wakers);
+        Poll::Ready(())
+    }
+}
+
+impl<T: Send + Sync + 'static> Drop for Task<T> {
+    fn drop(&mut self) {
+        // Code of the application may run in this, and must not keep the members waiting.
+        let work = self.work.take();
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(work)));
+        if let Some(resolution) = self.resolution.upgrade() {
+            resolution.finish(None);
+        }
     }
 }
 
@@ -260,56 +156,72 @@ impl<T: Send + Sync + 'static> Future for Wait<T> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let Self { resolution, place } = &mut *self;
-        // Dropped once nothing is locked.
+        // A waker may be the last of its task, so it is dropped once nothing is locked.
         let _waited;
-        let work = {
+        let new = {
             let mut state = resolution.state();
             let state = &mut *state;
             if let Stage::Done(outcome) = &state.stage {
                 return Poll::Ready(outcome.clone());
             }
-            _waited = state.waiting.wait(place, cx.waker());
-            if !state.is_ready {
-                return Poll::Pending;
-            }
-            match replace(&mut state.stage, Stage::Polled) {
-                Stage::Work(work) => {
-                    state.is_ready = false;
-                    state.driver = *place;
-                    work
-                }
-                other => {
-                    state.stage = other;
-                    return Poll::Pending;
-                }
+            _waited = state.wait(place, cx.waker());
+            match replace(&mut state.stage, Stage::Running) {
+                Stage::New(work, spawner) => Some((work, spawner)),
+                Stage::Running | Stage::Done(_) => None,
             }
         };
-        resolution.go_on(work);
+        let Some((work, spawner)) = new else {
+            return Poll::Pending;
+        };
+        let task = Task {
+            work: Some(work),
+            resolution: Arc::downgrade(resolution),
+        };
+        // A task that is refused is dropped, which says so.
+        let _ = spawner.spawn_obj(FutureObj::new(Box::pin(task)));
         match &resolution.state().stage {
             Stage::Done(outcome) => Poll::Ready(outcome.clone()),
-            Stage::Work(_) | Stage::Polled => Poll::Pending,
+            Stage::New(..) | Stage::Running => Poll::Pending,
         }
+    }
+}
+
+impl<T> State<T> {
+    /// Returns the waker that was there.
+    fn wait(&mut self, place: &mut Option<usize>, waker: &Waker) -> Option<Waker> {
+        let known = place.and_then(|at| self.waiting.get_mut(at));
+        if let Some(known) = known {
+            let is_same = known.as_ref().is_some_and(|known| known.will_wake(waker));
+            return if is_same {
+                None
+            } else {
+                known.replace(waker.clone())
+            };
+        }
+        let at = self.free.pop().unwrap_or(self.waiting.len());
+        *place = Some(at);
+        match self.waiting.get_mut(at) {
+            Some(free) => return free.replace(waker.clone()),
+            None => self.waiting.push(Some(waker.clone())),
+        }
+        None
     }
 }
 
 impl<T: Send + Sync + 'static> Drop for Wait<T> {
     fn drop(&mut self) {
-        let Some(at) = take(&mut self.place) else {
+        let Some(at) = self.place.take() else {
             return;
         };
-        let (left, next) = {
+        let left = {
             let mut state = self.resolution.state();
-            if state.driver == Some(at) {
-                state.driver = None;
+            let left = state.waiting.get_mut(at).and_then(Option::take);
+            if left.is_some() {
+                state.free.push(at);
             }
-            let left = state.waiting.leave(at);
-            // If it was to go on with the work, another one does.
-            let is_left = matches!(state.stage, Stage::Work(_)) && state.is_ready;
-            let next = is_left.then(|| state.waiting.wake_next()).flatten();
-            (left, next)
+            left
         };
         drop(left);
-        wake(next);
     }
 }
 
@@ -318,7 +230,10 @@ mod tests {
     use std::{
         future::poll_fn,
         sync::atomic::{AtomicUsize, Ordering},
+        task::Wake,
     };
+
+    use futures_util::task::SpawnError;
 
     use super::*;
 
@@ -336,12 +251,10 @@ mod tests {
             waker.expect("the work waits").wake();
         }
 
-        /// A work of so many steps, and how often it was polled.
-        fn work(self: &Arc<Self>, count: usize) -> (Arc<Resolution<usize>>, Arc<AtomicUsize>) {
-            let (steps, polls) = (self.clone(), Arc::<AtomicUsize>::default());
-            let polled = polls.clone();
+        /// A work of so many steps.
+        fn work(self: &Arc<Self>, count: usize, tasks: &Tasks) -> Arc<Resolution<usize>> {
+            let steps = self.clone();
             let work = poll_fn(move |cx| {
-                polled.fetch_add(1, Ordering::Relaxed);
                 let mut steps = steps.0.lock().unwrap();
                 steps.1 = Some(cx.waker().clone());
                 match steps.0 == count {
@@ -349,24 +262,60 @@ mod tests {
                     false => Poll::Pending,
                 }
             });
-            (Resolution::new(Box::pin(work)), polls)
+            Resolution::new(Box::pin(work), Arc::new(tasks.clone()))
         }
     }
 
-    /// A task of its own for each member. It is asked only when it was woken.
+    /// Counts how often it was woken.
     #[derive(Default)]
-    struct Task(AtomicUsize);
+    struct Wakes(AtomicUsize);
 
-    impl Wake for Task {
+    impl Wakes {
+        fn count(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Wake for Wakes {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
 
+    type Spawned = (FutureObj<'static, ()>, Arc<Wakes>);
+
+    /// Keeps the tasks, which the test runs.
+    #[derive(Clone, Default)]
+    struct Tasks(Arc<Mutex<Vec<Spawned>>>);
+
+    impl Spawn for Tasks {
+        fn spawn_obj(&self, future: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+            self.0.lock().unwrap().push((future, Arc::default()));
+            Ok(())
+        }
+    }
+
+    impl Tasks {
+        /// Polls all of them.
+        fn run(&self) {
+            let mut tasks = take(&mut *self.0.lock().unwrap());
+            tasks.retain_mut(|(future, wakes)| {
+                let waker = Waker::from(wakes.clone());
+                Pin::new(future)
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            });
+            self.0.lock().unwrap().extend(tasks);
+        }
+
+        fn count(&self) -> usize {
+            self.0.lock().unwrap().len()
+        }
+    }
+
     struct Member {
         wait: Wait<usize>,
-        task: Arc<Task>,
-        seen: usize,
+        wakes: Arc<Wakes>,
         outcome: Option<Option<usize>>,
     }
 
@@ -374,128 +323,127 @@ mod tests {
         fn new(resolution: &Arc<Resolution<usize>>) -> Self {
             let mut member = Self {
                 wait: resolution.clone().wait(),
-                task: Arc::default(),
-                seen: 0,
+                wakes: Arc::default(),
                 outcome: None,
             };
             member.poll();
             member
         }
 
-        fn wakes(&self) -> usize {
-            self.task.0.load(Ordering::Relaxed)
-        }
-
         fn poll(&mut self) {
-            self.seen = self.wakes();
-            let waker = Waker::from(self.task.clone());
+            let waker = Waker::from(self.wakes.clone());
             let wait = Pin::new(&mut self.wait);
             if let Poll::Ready(outcome) = wait.poll(&mut Context::from_waker(&waker)) {
                 self.outcome = Some(outcome.map(|it| *it));
             }
         }
-
-        fn run(&mut self) {
-            if self.outcome.is_none() && self.wakes() > self.seen {
-                self.poll();
-            }
-        }
     }
 
     #[test]
-    fn a_step_wakes_two_and_the_end_wakes_all() {
-        let steps = Arc::<Steps>::default();
-        let (resolution, polls) = steps.work(10);
+    fn each_is_woken_once() {
+        let (steps, tasks) = (Arc::<Steps>::default(), Tasks::default());
+        let resolution = steps.work(10, &tasks);
         let mut all: Vec<_> = (0..100).map(|_| Member::new(&resolution)).collect();
+        assert_eq!(tasks.count(), 1);
+        tasks.run();
         for _ in 0..10 {
+            // One that asks for no reason, and one that leaves and gives its place to another.
+            all[0].poll();
+            all.pop();
+            all.push(Member::new(&resolution));
+            assert!(all.iter().all(|it| it.wakes.count() == 0));
             steps.step();
-            all.iter_mut().for_each(Member::run);
+            tasks.run();
         }
-        // The last one to step did not have to be woken for the end, but two may have been.
-        all.iter_mut().for_each(Member::run);
-        assert!(all.iter().all(|it| it.outcome == Some(Some(10))));
-        // Each step was polled once, and the start.
-        assert_eq!(polls.load(Ordering::Relaxed), 11);
-        let wakes: usize = all.iter().map(Member::wakes).sum();
-        assert!(wakes <= 100 + 2 * 10, "{wakes}");
-        // Nobody was woken for each step.
-        assert!(all.iter().skip(1).all(|it| it.wakes() <= 2));
-    }
-
-    /// Whoever polls the work leaves after each number of steps, woken for the next one or not.
-    #[test]
-    fn another_one_goes_on_if_one_leaves() {
-        for at in 0..=3 {
-            for is_woken in [false, true] {
-                let steps = Arc::<Steps>::default();
-                let (resolution, _) = steps.work(3);
-                let mut all: Vec<_> = (0..4).map(|_| Member::new(&resolution)).collect();
-                for step in 0..=3 {
-                    if step == at {
-                        if is_woken && step < 3 {
-                            steps.step();
-                        }
-                        // The first one has polled it so far, as it is asked first.
-                        drop(all.remove(0));
-                        all.iter_mut().for_each(Member::run);
-                        if is_woken {
-                            continue;
-                        }
-                    }
-                    if step < 3 {
-                        steps.step();
-                    }
-                    all.iter_mut().for_each(Member::run);
-                }
-                all.iter_mut().for_each(Member::run);
-                assert!(
-                    all.iter().all(|it| it.outcome == Some(Some(3))),
-                    "{at}, {is_woken}"
-                );
-            }
+        assert_eq!(tasks.count(), 0);
+        for member in &mut all {
+            assert_eq!(member.wakes.count(), 1);
+            member.poll();
+            assert_eq!(member.outcome, Some(Some(10)));
         }
-    }
-
-    /// The one that polled it last is there, but nothing asks it any more.
-    #[test]
-    fn one_that_is_not_asked_holds_up_nobody() {
-        let steps = Arc::<Steps>::default();
-        let (resolution, polls) = steps.work(3);
-        let mut all: Vec<_> = (0..5).map(|_| Member::new(&resolution)).collect();
-        let mut stuck = Vec::new();
-        for step in 1..=3 {
-            steps.step();
-            let is_woken = |it: &Member| it.wakes() > it.seen;
-            assert_eq!(all.iter().filter(|it| is_woken(it)).count(), 2);
-            // Each time it is the first of those that were woken.
-            let first = all.iter().position(is_woken).unwrap();
-            stuck.push(all.remove(first));
-            all.iter_mut().for_each(Member::run);
-            assert_eq!(polls.load(Ordering::Relaxed), step + 1);
-        }
-        all.iter_mut().for_each(Member::run);
-        assert_eq!(all.len(), 2);
-        assert!(all.iter().all(|it| it.outcome == Some(Some(3))));
+        // One that comes later need not wait.
+        assert_eq!(Member::new(&resolution).outcome, Some(Some(10)));
     }
 
     #[test]
-    fn a_panic_is_told_to_all() {
-        let work = poll_fn(|_| panic!("this is what the test is about"));
-        let resolution = Resolution::<usize>::new(Box::pin(work));
+    fn a_task_that_is_gone_is_told_to_all() {
+        let (steps, tasks) = (Arc::<Steps>::default(), Tasks::default());
+        let resolution = steps.work(1, &tasks);
+        let mut all: Vec<_> = (0..3).map(|_| Member::new(&resolution)).collect();
+        tasks.run();
+        let dropped = take(&mut *tasks.0.lock().unwrap());
+        drop(dropped);
+        for member in &mut all {
+            assert_eq!(member.wakes.count(), 1);
+            member.poll();
+            assert_eq!(member.outcome, Some(None));
+        }
+    }
+
+    struct Refuses;
+
+    impl Spawn for Refuses {
+        fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+            Err(SpawnError::shutdown())
+        }
+    }
+
+    #[test]
+    fn a_task_that_is_refused_is_told_to_all() {
+        let work = poll_fn(|_| Poll::Ready(Some(1)));
+        let resolution = Resolution::new(Box::pin(work), Arc::new(Refuses));
         let all: Vec<_> = (0..3).map(|_| Member::new(&resolution)).collect();
         assert!(all.iter().all(|it| it.outcome == Some(None)));
     }
 
-    /// Also if what wakes it is a part of the work.
+    /// Whoever runs the tasks does not see it.
     #[test]
-    fn the_work_goes_with_the_last_who_has_it() {
-        let steps = Arc::<Steps>::default();
-        let (resolution, _) = steps.work(1);
-        let all: Vec<_> = (0..3).map(|_| Member::new(&resolution)).collect();
+    fn a_panic_is_told_to_all() {
+        let tasks = Tasks::default();
+        let work = poll_fn(|_| panic!("this is what the test is about"));
+        let resolution = Resolution::<usize>::new(Box::pin(work), Arc::new(tasks.clone()));
+        let mut all: Vec<_> = (0..3).map(|_| Member::new(&resolution)).collect();
+        tasks.run();
+        assert_eq!(tasks.count(), 0);
+        all.iter_mut().for_each(Member::poll);
+        assert!(all.iter().all(|it| it.outcome == Some(None)));
+    }
+
+    /// The last one that leaves wakes the task, which drops the work and ends.
+    #[test]
+    fn the_work_goes_with_the_last_who_waits() {
+        let (steps, tasks) = (Arc::<Steps>::default(), Tasks::default());
+        let resolution = steps.work(1, &tasks);
+        let mut all: Vec<_> = (0..3).map(|_| Member::new(&resolution)).collect();
+        drop(resolution);
+        tasks.run();
+        let wakes = tasks.0.lock().unwrap()[0].1.clone();
+        drop(all.split_off(1));
+        assert_eq!(wakes.count(), 0);
         // The steps are there twice: here, and in the work.
         assert_eq!(Arc::strong_count(&steps), 2);
-        drop((resolution, all));
-        assert_eq!(Arc::strong_count(&steps), 1);
-        steps.step();
+        drop(all);
+        assert_eq!(wakes.count(), 1);
+        tasks.run();
+        assert_eq!((tasks.count(), Arc::strong_count(&steps)), (0, 1));
+    }
+
+    /// The same if the last one leaves while the work is polled.
+    #[test]
+    fn the_last_can_leave_while_the_work_runs() {
+        let tasks = Tasks::default();
+        let last = Arc::<Mutex<Option<Member>>>::default();
+        let leaves = last.clone();
+        let work = poll_fn(move |_| {
+            drop(leaves.lock().unwrap().take());
+            Poll::Pending
+        });
+        let resolution = Resolution::<usize>::new(Box::pin(work), Arc::new(tasks.clone()));
+        *last.lock().unwrap() = Some(Member::new(&resolution));
+        drop(resolution);
+        tasks.run();
+        assert_eq!(tasks.0.lock().unwrap()[0].1.count(), 1);
+        tasks.run();
+        assert_eq!((tasks.count(), Arc::strong_count(&last)), (0, 1));
     }
 }
