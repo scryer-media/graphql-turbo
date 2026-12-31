@@ -323,3 +323,120 @@ async fn called<'a>(
 fn internal(ctx: &Context<'_>, message: &'static str) -> ServerError {
     ServerError::coded(ErrorCode::InternalServerError, message, Some(ctx.item.pos))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::pending,
+        pin::pin,
+        sync::{Arc, atomic::AtomicUsize, mpsc},
+        task::Wake,
+    };
+
+    use super::*;
+    use crate::{
+        EmptyMutation, EmptySubscription, Object, Schema, SimpleObject,
+        resolver_utils::container::RustObject, value,
+    };
+
+    #[derive(SimpleObject)]
+    #[graphql(internal)]
+    struct Item {
+        id: i32,
+    }
+
+    /// Tells that it is dropped.
+    struct Tells(mpsc::Sender<&'static str>);
+
+    impl Drop for Tells {
+        fn drop(&mut self) {
+            let _ = self.0.send("dropped");
+        }
+    }
+
+    /// Counts how often it wakes something.
+    #[derive(Default)]
+    struct Woken(AtomicUsize);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl Woken {
+        fn count(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    struct Query(mpsc::Sender<&'static str>);
+
+    #[Object(internal)]
+    impl Query {
+        /// Never returns.
+        #[graphql(entity, batch)]
+        async fn items(&self, id: Vec<i32>) -> Vec<Item> {
+            let _tells = Tells(self.0.clone());
+            let _ = self.0.send("called");
+            pending::<()>().await;
+            id.into_iter().map(|id| Item { id }).collect()
+        }
+
+        /// Whether the call of `items` can be dropped by the one that makes it.
+        async fn drops(&self, ctx: &Context<'_>) -> bool {
+            drops(ObjectRef::Rust(RustObject::Dyn(self)), ctx);
+            true
+        }
+    }
+
+    fn drops(root: ObjectRef<'_>, ctx: &Context<'_>) {
+        let item = |id: i32| Any(value!({ "__typename": "Item", "id": id }));
+        let representations = [item(1), item(2), item(3)];
+        let contexts;
+        let batches = Batches::find(root, ctx, &representations);
+        contexts = batches.contexts(ctx);
+        let paths = [0, 1, 2].map(|at| ctx.with_index(at));
+        let entity = |at: usize| {
+            let entity = batches.entity(at, &contexts).unwrap();
+            entity.resolve(&paths[at])
+        };
+
+        let wakers = [(); 3].map(|()| Arc::new(Woken::default()));
+        let [calls, before, waits] = wakers.each_ref().map(|it| Waker::from(it.clone()));
+        let mut calling = Box::pin(entity(0));
+        let mut waiting = pin!(entity(1));
+        let mut poll = std::task::Context::from_waker(&calls);
+        assert!(calling.as_mut().poll(&mut poll).is_pending());
+        // The last waker that it is polled with is the one that counts.
+        for waker in [&before, &waits] {
+            let mut poll = std::task::Context::from_waker(waker);
+            assert!(waiting.as_mut().poll(&mut poll).is_pending());
+        }
+        assert_eq!(wakers.each_ref().map(|it| it.count()), [0, 0, 0]);
+
+        drop(calling);
+        assert_eq!(wakers.each_ref().map(|it| it.count()), [0, 0, 1]);
+        // Neither the one that waited nor one that comes later calls it again.
+        let later = pin!(entity(2));
+        for entity in [waiting, later] {
+            let mut poll = std::task::Context::from_waker(&waits);
+            let Poll::Ready(Err(error)) = entity.poll(&mut poll) else {
+                panic!("It waits for a call that is gone.");
+            };
+            let message = "The call of an entity resolver was dropped.";
+            assert_eq!(error.message, message);
+        }
+    }
+
+    #[tokio::test]
+    async fn those_that_wait_end_if_the_call_is_dropped() {
+        let (sender, receiver) = mpsc::channel();
+        let schema = Schema::new(Query(sender), EmptyMutation, EmptySubscription).unwrap();
+        let response = schema.execute("{ drops }").await;
+        assert_eq!(response.errors, []);
+        assert_eq!(response.data, value!({ "drops": true }));
+        drop(schema);
+        assert_eq!(receiver.iter().collect::<Vec<_>>(), ["called", "dropped"]);
+    }
+}

@@ -91,12 +91,17 @@ Nothing in this version asks an application on 2.0.0 for a change.
   several.
 - `context = "user"` for `@context`, on an object, an interface and a union, and
   `from_context = "$user { id }"` for `@fromContext` on an argument.
+- `MergedObject` has those of an object, a `NewType` with a name those of a scalar, and the
+  arguments of a field of an interface `cost` and `from_context`. One on something that is
+  not in the schema itself, such as a flattened field, is a compile error.
 - The builders of a dynamic schema have setters with the same names, and
   `dynamic::ListSize` for `list_size`.
 - The SDL for federation links the first version that has all directives that the schema
   uses, and imports these. It is 2.5, and the same text as before, for a schema that uses
   none of the new ones. `SDLExportOptions::federation_version` asks for a higher one, with
   the new enum `FederationVersion`.
+- A schema that has a directive of its own named as one of these is as it was. One that uses
+  the attribute of that name too gets `SchemaError::Duplicate` from `finish`.
 - `#[graphql(entity, batch)]`: one call of an entity resolver for all representations of a
   request that it can take. Each argument is a `Vec` of keys, and it returns a `Vec` with a
   value for each. An entity that is not found, or that has an error, is `null` on its own.

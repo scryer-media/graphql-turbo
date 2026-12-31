@@ -583,7 +583,7 @@ type Query {
 }
 ```
 
-`cost` is for an object, an enum, a scalar, a field, an argument and a field of an input object. `list_size` is for a field, and has:
+`cost` is for an object, an enum, a scalar, a field, an argument, also one of the field of an interface, and a field of an input object. `list_size` is for a field, and has:
 
 - `assumed_size`: how many items there are if no argument says it.
 - `slicing_arguments`: the arguments that say it.
@@ -713,7 +713,11 @@ The `@link` is for version 2.5, unless the schema uses a directive that is newer
 | `cost`, `list_size` | 2.9 | 1.53.0 |
 | `cache_tag` | 2.12 | 2.8.0 |
 
+A `MergedObject` has the same attributes of these as other objects, but for `requires_scopes`. A `NewType` with a name has `authenticated`, `policy` and `cost`. None of them is for a field that is flattened, or for a subscription and its fields.
+
 The router has to be at least the one in the table, and so does the version with which the supergraph is composed.
+
+A schema can have a [directive of its own](custom_directive.md#type-system-directives) with the name of one of these, such as `@cost`. If it uses the attribute with that name too, there would be two, and `finish` returns `SchemaError::Duplicate`.
 
 A higher version can bring rules of its own. From 2.9 on, composition refuses `@authenticated`, `@requiresScopes` and `@policy` on an interface, on a field of one and on an interface object. So a schema with `requires_scopes` on an interface has to move it to the object types before it uses `cost`, `list_size` or `cache_tag`.
 

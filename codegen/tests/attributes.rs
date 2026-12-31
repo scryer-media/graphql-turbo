@@ -870,6 +870,71 @@ fn arguments_of_federation_directives() {
         assert_eq!(errors(kind, "", item), ["Unknown option: `cost`"], "{item}");
     }
 
+    // Those that federation had before are not for these either.
+    let subscription = |attribute: &str| {
+        let method = "async fn a(&self) -> impl Stream<Item = i32> { todo!() }";
+        let item = format!("impl A {{ #[graphql({attribute})] {method} }}");
+        errors(MacroKind::Subscription, "", &item)
+    };
+    for attribute in ["cost", "authenticated", "inaccessible", "requires_scopes"] {
+        let expected = format!("Unknown option: `{attribute}`");
+        let found = subscription(&format!("{attribute} = \"a\""));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with(&expected), "{found:?}");
+    }
+    // Nor is one for a member, whose other attributes are let through.
+    for (kind, item) in [
+        (
+            MacroKind::MergedObject,
+            "struct A(#[graphql(cost = 1, b)] B);",
+        ),
+        (
+            MacroKind::MergedSubscription,
+            "struct A(#[graphql(cost = 1, b)] B);",
+        ),
+        (
+            MacroKind::NewType,
+            "#[graphql(name)] struct A(#[graphql(cost = 1, b)] i32);",
+        ),
+        (MacroKind::Union, "enum A { B(#[graphql(cost = 1, b)] B) }"),
+    ] {
+        assert_eq!(errors(kind, "", item), ["Unknown option: `cost`"], "{item}");
+    }
+    let variant = |attribute: &str| {
+        let interface = "#[graphql(field(name = \"a\", ty = \"i32\"))]";
+        let item = format!("{interface} enum A {{ #[graphql({attribute})] B(B) }}");
+        errors(MacroKind::Interface, "", &item)
+    };
+    assert_eq!(
+        variant("authenticated"),
+        ["Unknown option: `authenticated`"]
+    );
+    assert_eq!(variant("cost = 1"), [""; 0]);
+
+    // What is not in the schema itself.
+    let flattened = "A flattened field has no use for `cost`: it is not in the schema.";
+    for (kind, item) in [
+        (MacroKind::SimpleObject, field("flatten, cost = 1")),
+        (MacroKind::InputObject, field("flatten, cost = 1")),
+        (
+            MacroKind::ComplexObject,
+            "impl A { #[graphql(flatten, cost = 1)] async fn a(&self) -> B { B } }".to_owned(),
+        ),
+    ] {
+        assert_eq!(errors(kind, "", &item), [flattened], "{item}");
+    }
+    let unnamed = "#[graphql(policy = \"a\")] struct A(i32);";
+    let expected =
+        "A newtype without a name of its own has no use for `policy`: it is not in the schema.";
+    assert_eq!(errors(MacroKind::NewType, "", unnamed), [expected]);
+    let directive = "fn a(#[graphql(from_context = \"$b { c }\")] b: i32) {}";
+    let expected = "Only an argument of a field can have a value `from_context`.";
+    let options = "location = \"Object\"";
+    assert_eq!(
+        errors(MacroKind::TypeDirective, options, directive),
+        [expected]
+    );
+
     // An entity resolver is not in the schema, and neither are its arguments.
     let entity = "impl A { #[graphql(entity, cost = 1)] async fn a(&self, b: i32) -> B { B } }";
     let expected = "An entity resolver has no use for `cost`: it is not in the schema.";

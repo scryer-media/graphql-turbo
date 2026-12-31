@@ -665,6 +665,23 @@ fn only_what_has_a_federation_directive_mentions_them() {
     assert!(!input.contains("ederation"), "{input}");
     let scalar = "impl ScalarType for A {}";
     assert!(!text(MacroKind::Scalar, scalar).contains("ederation"));
+    for (kind, item) in [
+        (
+            MacroKind::MergedObject,
+            "#[graphql(tag = \"a\")] struct A(B, C);",
+        ),
+        (
+            MacroKind::NewType,
+            "#[graphql(name, tag = \"a\")] struct A(i32);",
+        ),
+        (
+            MacroKind::Interface,
+            "#[graphql(field(name = \"a\", ty = \"i32\", arg(name = \"b\", ty = \"i32\")))] enum A { B(B) }",
+        ),
+    ] {
+        let expansion = text(kind, item);
+        assert!(!expansion.contains("ederation"), "{expansion}");
+    }
     // The one field that has it.
     let expansion = text(MacroKind::SimpleObject, one);
     assert_eq!(expansion.matches("FederationDirective").count(), 1);

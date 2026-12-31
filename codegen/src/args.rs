@@ -10,7 +10,7 @@ use syn::{Expr, GenericParam, Generics, Ident, Lit, LitBool, LitStr, Meta, Path,
 use crate::{
     attrs::{Data, Error, Fields, FromMeta, Ignored, NestedMeta, Result, attributes, read_choice},
     case,
-    federation::{Federation, ListSize},
+    federation::{self, Federation, ListSize},
     item::{self, Docs, Item, Ty},
     validators::Validators,
 };
@@ -703,6 +703,8 @@ attributes! {
         inaccessible: bool,
         secret: bool,
         deprecation: Deprecation,
+        cost: Option<i32>,
+        from_context: Option<String>,
     }
     many {
         tags("tag"): String,
@@ -766,6 +768,8 @@ attributes! {
         ident: Ident = variant.ident,
     }
     body { fields: Fields<Ty> = variant.fields }
+    // The enum may be a `OneofObject` too.
+    refuses federation::NOT_OF_VARIANTS;
 }
 
 attributes! {
@@ -872,6 +876,7 @@ attributes! {
         ident: Option<Ident> = field.ident,
         ty: Ty = field.ty,
     }
+    refuses federation::NAMES;
 }
 
 attributes! {
@@ -893,10 +898,15 @@ attributes! {
         visible: Option<Visible>,
         serial: bool,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         directives("directive"): Expr,
+        policy: String,
+        cache_tag: String,
+        context: String,
     }
 }
 
@@ -905,6 +915,7 @@ attributes! {
         ident: Option<Ident> = field.ident,
         ty: Ty = field.ty,
     }
+    refuses federation::NAMES;
 }
 
 attributes! {
@@ -1071,9 +1082,12 @@ attributes! {
         inaccessible: bool,
         specified_by_url: Option<String>,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
+        policy: String,
     }
 }
 
@@ -1199,7 +1213,12 @@ federated! {
     InterfaceField { authenticated: copy, policy: list, }
     SimpleObject { authenticated: copy, policy: list, cost: copy, cache_tag: list, context: list, }
     Object { authenticated: copy, policy: list, cost: copy, cache_tag: list, context: list, }
+    InterfaceFieldArgument { cost: copy, from_context: text, }
     Interface { authenticated: copy, policy: list, context: list, }
+    MergedObject {
+        authenticated: copy, policy: list, cost: copy, cache_tag: list, context: list,
+    }
+    NewType { authenticated: copy, policy: list, cost: copy, }
     Union { context: list, }
     Enum { authenticated: copy, policy: list, cost: copy, }
     Scalar { authenticated: copy, policy: list, cost: copy, }

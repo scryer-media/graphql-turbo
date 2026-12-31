@@ -5,13 +5,36 @@
 //! them are one part of a table or a row, which is not written if there are none.
 
 use proc_macro2::{Ident, TokenStream};
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::{Error, Lit};
 
 use crate::{
     attrs::{self, FromMeta, NestedMeta, attributes},
     utils::texts,
 };
+
+/// The attributes of all of them.
+pub const NAMES: &[&str] = &[
+    "authenticated",
+    "policy",
+    "override_label",
+    "cost",
+    "list_size",
+    "cache_tag",
+    "context",
+    "from_context",
+];
+
+/// Those that a variant cannot have for `OneofObject` either.
+pub const NOT_OF_VARIANTS: &[&str] = &[
+    "authenticated",
+    "policy",
+    "override_label",
+    "list_size",
+    "cache_tag",
+    "context",
+    "from_context",
+];
 
 /// Texts in parentheses.
 #[derive(Default)]
@@ -65,8 +88,8 @@ impl Federation<'_> {
         Ok(())
     }
 
-    /// Whether there is one.
-    pub fn is_set(&self) -> bool {
+    /// The attribute of the first that there is.
+    fn first(&self) -> Option<&'static str> {
         let Federation {
             authenticated,
             policy,
@@ -77,14 +100,32 @@ impl Federation<'_> {
             context,
             from_context,
         } = self;
-        *authenticated
-            || !policy.is_empty()
-            || override_label.is_some()
-            || cost.is_some()
-            || list_size.is_some()
-            || !cache_tag.is_empty()
-            || !context.is_empty()
-            || from_context.is_some()
+        let all = [
+            ("authenticated", *authenticated),
+            ("policy", !policy.is_empty()),
+            ("override_label", override_label.is_some()),
+            ("cost", cost.is_some()),
+            ("list_size", list_size.is_some()),
+            ("cache_tag", !cache_tag.is_empty()),
+            ("context", !context.is_empty()),
+            ("from_context", from_context.is_some()),
+        ];
+        all.iter()
+            .find(|(_, is_set)| *is_set)
+            .map(|(name, _)| *name)
+    }
+
+    /// Whether there is one.
+    pub fn is_set(&self) -> bool {
+        self.first().is_some()
+    }
+
+    /// Refuses them on something that is not in the schema.
+    pub fn refuse(&self, at: impl ToTokens, whose: &str) -> Result<(), Error> {
+        match self.first() {
+            Some(name) => Err(no_use(at, whose, name)),
+            None => Ok(()),
+        }
     }
 
     /// All of them as a constant.
@@ -140,4 +181,10 @@ impl Federation<'_> {
         self.value(crate_name)
             .map(|value| quote!(.with_federation(#value)))
     }
+}
+
+/// An error about an attribute that says something of what is not in the schema.
+pub fn no_use(at: impl ToTokens, whose: &str, name: &str) -> Error {
+    let message = format!("{whose} has no use for `{name}`: it is not in the schema.");
+    Error::new_spanned(at, message)
 }

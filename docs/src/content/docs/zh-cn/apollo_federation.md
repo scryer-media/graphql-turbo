@@ -583,7 +583,7 @@ type Query {
 }
 ```
 
-`cost` 可用于对象、枚举、标量、字段、参数和输入对象的字段。`list_size` 用于字段，它有：
+`cost` 可用于对象、枚举、标量、字段、参数（包括接口字段的参数）和输入对象的字段。`list_size` 用于字段，它有：
 
 - `assumed_size`：没有参数说明时的项数。
 - `slicing_arguments`：说明项数的参数。
@@ -713,7 +713,11 @@ extend schema @link(
 | `cost`, `list_size` | 2.9 | 1.53.0 |
 | `cache_tag` | 2.12 | 2.8.0 |
 
+除 `requires_scopes` 外，`MergedObject` 具有与其他对象相同的这些属性。有名称的 `NewType` 具有 `authenticated`、`policy` 和 `cost`。它们都不能用于被展平的字段，也不能用于订阅及其字段。
+
 路由器至少要是表中的版本，组合超图所用的版本也是如此。
+
+模式可以有与其中某个指令同名的[自定义指令](custom_directive.md#type-system-directives)，例如 `@cost`。如果同时使用了同名的属性，就会有两个这样的指令，`finish` 会返回 `SchemaError::Duplicate`。
 
 更高的版本可能带来自己的规则。从 2.9 开始，组合会拒绝接口、接口的字段以及接口对象上的 `@authenticated`、`@requiresScopes` 和 `@policy`。因此，在接口上使用 `requires_scopes` 的模式，要先把它移到对象类型上，才能使用 `cost`、`list_size` 或 `cache_tag`。
 

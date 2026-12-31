@@ -213,7 +213,7 @@ pub(super) struct Used {
 
 impl Used {
     /// In the order in which they are imported.
-    const NEWER: [&'static str; 7] = [
+    pub const NEWER: [&'static str; 7] = [
         "authenticated",
         "policy",
         "context",

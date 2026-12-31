@@ -278,9 +278,30 @@ impl Registry {
         })
     }
 
+    /// The first directive of the schema's own that has the name of one that its SDL for
+    /// federation has to import.
+    pub(super) fn imported_twice(&self) -> Option<&Text> {
+        let is_newer = |name: &&Text| Used::NEWER.contains(&&***name);
+        let mut own = self
+            .directives
+            .values()
+            .map(|it| &it.name)
+            .filter(is_newer)
+            .peekable();
+        // It is so in few schemas, and the others are not looked through.
+        own.peek()?;
+        let used = self.federation_used(&SDLExportOptions::new().federation());
+        own.find(|name| used.imports().any(|import| import == &***name))
+    }
+
     /// What the types that are written use of the federation directives.
     fn federation_used(&self, options: &SDLExportOptions) -> Used {
         let mut used = Used::new(options.federation_version);
+        for directive in self.directives.values() {
+            for argument in directive.args.values() {
+                used.add(argument.federation());
+            }
+        }
         for ty in self.exported_types(options) {
             used.add(ty.federation());
             for field in ty.fields().into_iter().flat_map(|fields| fields.values()) {
