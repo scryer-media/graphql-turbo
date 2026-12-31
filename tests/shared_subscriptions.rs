@@ -1614,6 +1614,25 @@ fn two_clients_do_not_take_all_of_the_groups() {
     assert_eq!((stats().groups, stats().members_alone), (3, 14));
 }
 
+/// Who has room again is in a group again, whether the one it left is still there or not.
+#[test]
+fn who_leaves_a_group_has_room_for_another_one() {
+    for other_stays in [false, true] {
+        // Each client is in two of them.
+        let test = shared_out();
+        let first = test.subscribe_as(1, 1, "a: number");
+        let _second = test.subscribe_as(1, 1, "b: number");
+        let _other = other_stays.then(|| test.subscribe_as(2, 1, "a: number"));
+        let mut third = test.subscribe_as(1, 1, "c: number");
+        assert_eq!(test.hubs.topics.stats().members_alone, 1);
+        drop(first);
+        test.send_long(1, 1, 1);
+        assert!(poll(&mut third).is_some());
+        let alone = test.hubs.topics.stats().members_alone;
+        assert_eq!(alone, 0, "{other_stays}");
+    }
+}
+
 /// A subscription that is refused has made no room for itself.
 #[test]
 fn who_is_refused_has_no_events_forgotten() {

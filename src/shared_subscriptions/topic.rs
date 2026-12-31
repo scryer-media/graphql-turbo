@@ -326,7 +326,8 @@ struct State {
     /// How many groups there are of a scope.
     scopes: HashMap<ScopeOf, usize>,
     clients: HashMap<Client, OfClient>,
-    /// Another one each time that a group comes or goes.
+    /// Another one each time that someone without a group may find one: a group comes or goes, or
+    /// a client that was in as many as it may be leaves one.
     version: u64,
 }
 
@@ -589,6 +590,9 @@ impl State {
                 // The topic has another copy of it.
                 group.clients.remove(client);
                 if let Some(of_client) = self.clients.get_mut(client) {
+                    if of_client.groups >= settings.max_groups_of_one() {
+                        self.version += 1;
+                    }
                     of_client.groups -= 1;
                 }
             }
