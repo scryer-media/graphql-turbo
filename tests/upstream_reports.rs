@@ -167,7 +167,11 @@ mod issue_1826 {
                 (message, error["path"].clone())
             })
             .collect();
-        (response["data"].clone(), errors, ran.0.load(Ordering::SeqCst))
+        (
+            response["data"].clone(),
+            errors,
+            ran.0.load(Ordering::SeqCst),
+        )
     }
 
     /// `(name in the document, type, value, whether a resolver counts)`
@@ -184,10 +188,7 @@ mod issue_1826 {
             ("{ ... on Character { name } }".to_string(), ""),
             ("{ ... { name } }".to_string(), ""),
             (format!("{{ ... on {ty} {{ name }} }}"), ""),
-            (
-                "{ ...F }".to_string(),
-                " fragment F on Character { name }",
-            ),
+            ("{ ...F }".to_string(), " fragment F on Character { name }"),
         ]
     }
 
@@ -354,11 +355,20 @@ impl Nested {
     }
 }
 
-/// `limit_depth(10)`, which refuses a query of this schema that is deeper.
+/// The introspection query of a tool has a depth of 15. A schema can let it past
+/// `limit_depth(10)`, which refuses any other query that is deeper.
 #[tokio::test]
 async fn issue_1696_limit_depth_and_introspection() {
-    let schema = Schema::build(Nested, EmptyMutation, EmptySubscription)
+    let build = || Schema::build(Nested, EmptyMutation, EmptySubscription);
+    let schema = build().limit_depth(15).finish().unwrap();
+    assert_eq!(schema.execute(INTROSPECTION).await.errors, []);
+    let schema = build().limit_depth(14).finish().unwrap();
+    let refused = schema.execute(INTROSPECTION).await;
+    assert_eq!(refused.errors[0].message, "Query is nested too deep.");
+
+    let schema = build()
         .limit_depth(10)
+        .exempt_introspection()
         .finish()
         .unwrap();
     let deep = (0..10).fold("id".to_string(), |inner, _| format!("nested {{ {inner} }}"));
@@ -367,11 +377,20 @@ async fn issue_1696_limit_depth_and_introspection() {
     assert_eq!(schema.execute(INTROSPECTION).await.errors, []);
 }
 
-/// `limit_complexity(50)`, which refuses a query of this schema that costs more.
+/// The introspection query of a tool has a complexity of 220. A schema can let it past
+/// `limit_complexity(50)`, which refuses any other query that costs more.
 #[tokio::test]
 async fn issue_1696_limit_complexity_and_introspection() {
-    let schema = Schema::build(Nested, EmptyMutation, EmptySubscription)
+    let build = || Schema::build(Nested, EmptyMutation, EmptySubscription);
+    let schema = build().limit_complexity(220).finish().unwrap();
+    assert_eq!(schema.execute(INTROSPECTION).await.errors, []);
+    let schema = build().limit_complexity(219).finish().unwrap();
+    let refused = schema.execute(INTROSPECTION).await;
+    assert_eq!(refused.errors[0].message, "Query is too complex.");
+
+    let schema = build()
         .limit_complexity(50)
+        .exempt_introspection()
         .finish()
         .unwrap();
     let wide: String = (0..51).map(|n| format!("a{n}: id ")).collect();
@@ -469,10 +488,7 @@ fn issue_1824_key_of_a_list_of_input_objects() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
-    let heads: Vec<_> = sdl
-        .lines()
-        .filter(|line| line.contains("@key("))
-        .collect();
+    let heads: Vec<_> = sdl.lines().filter(|line| line.contains("@key(")).collect();
     assert_eq!(
         heads,
         [

@@ -34,6 +34,10 @@ title: 限制
 
 默认值的选择是为了让本库为单个请求占用的内存保持在 256 MiB 左右。Resolver 返回或自身持有的数据另计。如果需要更大的导出或更长的输入列表，请调高该请求所达到的限制，并测试它占用多少内存。
 
+### 内省
+
+GraphiQL 的内省查询需要 `limit_depth` 至少为 15，`limit_complexity` 至少为 220。使用 `exempt_introspection` 时，`__schema` 和 `__type` 之下的内容[不计入这两项](depth_and_complexity.md#内省)，其他限制仍然有效。
+
 ### 输入值
 
 请求可以持有的输入值多于 `limit_input_values`，多出的部分是请求自身带来的数量：文档中的每一项计一个（计法与 `limit_document_items` 相同），再加上其变量中的值，变量只计一次。这些项在解析文档时已经计数。

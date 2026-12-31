@@ -34,6 +34,10 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 
 The defaults are chosen to keep what the library holds for one request near 256 MiB. What your resolvers return or hold themselves comes on top. For larger exports or longer lists of input, raise the limit that the request reaches, and test how much memory it takes.
 
+### Introspection
+
+The introspection query of GraphiQL needs a `limit_depth` of 15 and a `limit_complexity` of 220. With `exempt_introspection`, what is below `__schema` and `__type` [counts for neither](depth_and_complexity.md#introspection). The other limits still hold for it.
+
 ### Input values
 
 A request may hold more input values than `limit_input_values` says, by what it brings itself: one for each item of its document, as `limit_document_items` counts them, and the values of its variables, once. These items are there already: they were counted when the document was parsed.

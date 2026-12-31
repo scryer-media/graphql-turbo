@@ -48,6 +48,15 @@ Nothing in this version asks an application on 2.0.0 for a change.
   another server than `https://esm.sh`, and `GraphiQLSource::nonce` sets the nonce that a
   `Content-Security-Policy` asks for. The page is the same as before without them.
 
+#### Limits
+
+- `SchemaBuilder::exempt_introspection`, also of dynamic schemas, lets introspection queries past
+  `limit_depth` and `limit_complexity`: what is selected below `__schema` and `__type` at the
+  root counts for neither. **This weakens these two limits**, for a schema whose limits are lower
+  than the depth of 15 and the complexity of 220 that the query of GraphiQL has. All other fields
+  count in full, and `limit_introspection_depth`, `limit_selections` and `limit_response_bytes`
+  hold for introspection as before. Without it nothing changes.
+
 #### Federation directives
 
 #### Subscriptions and dynamic schemas
