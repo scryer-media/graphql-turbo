@@ -48,7 +48,7 @@ use crate::{
         Directive, Field, FragmentDefinition, FragmentSpread, Selection, SelectionSet,
         TypeCondition,
     },
-    resolver_utils::{Source, Supplied},
+    resolver_utils::{KnownInputs, Source, Supplied},
     response_stream::has_sent,
     schema::{IntrospectionMode, SchemaEnv},
     validation::{Limits, ValidationResult},
@@ -118,7 +118,21 @@ pub(crate) struct QueryEnvInner {
 }
 
 #[derive(Clone)]
-pub(crate) struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Answer>>);
+pub(crate) struct QueryEnv(Arc<QueryEnvWhole>, Option<Arc<Answer>>);
+
+/// What a request came with, and what is found out while it runs and is for all of it.
+pub(crate) struct QueryEnvWhole {
+    inner: QueryEnvInner,
+    known_inputs: KnownInputs,
+}
+
+impl Deref for QueryEnvWhole {
+    type Target = QueryEnvInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
 
 impl QueryEnvInner {
     pub(crate) fn known_schema(&self) -> Option<&KnownSchema> {
@@ -212,7 +226,16 @@ impl Asked for QueryEnv {
 
 impl QueryEnv {
     pub(crate) fn new(inner: QueryEnvInner) -> QueryEnv {
-        QueryEnv(Arc::new(inner), None)
+        let whole = QueryEnvWhole {
+            inner,
+            known_inputs: KnownInputs::default(),
+        };
+        QueryEnv(Arc::new(whole), None)
+    }
+
+    /// Which guarded input fields there are in the variables that were looked into.
+    pub(crate) fn known_inputs(&self) -> &KnownInputs {
+        &self.0.known_inputs
     }
 
     /// Starts the answer to an event. It is of the same request, but has neither the
@@ -300,8 +323,9 @@ impl QueryEnv {
     /// be as many values. With `FIRST` the resolver holds no others.
     #[inline]
     pub(crate) fn lend<const FIRST: bool>(&self, weight: usize) -> bool {
-        let counters = self.own_counters();
-        counters.add_as_before::<FIRST>(weight) || self.add_values(weight, FIRST)
+        // A longer text counts for all that is read as well.
+        weight == 1 && self.own_counters().add_as_before::<FIRST>(weight)
+            || self.add_values(weight, FIRST)
     }
 
     #[cold]
@@ -1060,7 +1084,9 @@ impl QueryEnv {
             Some(batch) => batch.value_meter(counters),
             None => ValueMeter::new(counters, requested),
         };
-        meter.values(limits.input_values, &self.variables)
+        meter
+            .values(limits.input_values, &self.variables)
+            .reading(limits.input_reads)
     }
 
     fn resolve_input_value(

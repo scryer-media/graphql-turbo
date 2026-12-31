@@ -68,3 +68,35 @@ async fn head_has_all_of_get_but_the_body() {
     let refused = answer(RequestOptions::default(), "HEAD", "%7Bvalue%7D").await;
     assert!(refused.starts_with("HTTP/1.1 405 "), "{refused}");
 }
+
+#[tokio::test]
+async fn a_refusal_says_which_methods_there_are() {
+    for (allow_head, allow, methods) in [
+        (false, "GET, POST", "GET and POST"),
+        (true, "GET, HEAD, POST", "GET, HEAD and POST"),
+    ] {
+        let options = RequestOptions::default().allow_head(allow_head);
+        let refused = answer(options, "PUT", "%7Bvalue%7D").await;
+        let (head, body) = refused.split_once("\r\n\r\n").unwrap();
+        let mut lines: Vec<_> = head.split("\r\n").collect();
+        lines[1..].sort_unstable();
+        let expected = format!(
+            r#"{{"errors":[{{"message":"GraphQL only supports {methods} requests","extensions":{{"code":"METHOD_NOT_ALLOWED"}}}}]}}"#
+        );
+        assert_eq!(body, expected);
+        let length = format!("content-length: {}", expected.len());
+        let allow = format!("allow: {allow}");
+        assert_eq!(
+            lines,
+            [
+                "HTTP/1.1 405 Method Not Allowed",
+                &allow,
+                "cache-control: no-store",
+                "connection: close",
+                &length,
+                "content-type: application/graphql-response+json; charset=utf-8",
+                "vary: accept",
+            ]
+        );
+    }
+}

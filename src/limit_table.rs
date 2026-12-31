@@ -14,6 +14,8 @@
 ///   is no more than `cut`. An `optional` one is a number or none.
 /// - `of_a_value` is for a single value. A scalar refuses it, so there is no report.
 /// - `setting` only says how a request is worked on. No request is refused for it.
+/// - `unreported` is what a request is refused for too, but it is not in the report and has no
+///   [`LimitKind`](crate::LimitKind).
 /// - `fixed` has no setter. Such a row says itself what goes beyond it, if anything does.
 /// - `of_a_directive` is for a single directive. The check of the document refuses it, so there
 ///   is no report.
@@ -738,6 +740,60 @@ macro_rules! limit_table {
                 /// ```
                 fn limit_label_bytes(max_bytes);
             }
+            unreported
+            {
+                /// How many input values the resolvers of a request read in all.
+                //
+                // `input_values` is for the memory and this for the time: a resolver that
+                // returns gives its values back, and the next one reads the same variable
+                // again. With a list of 1,000 ids that is as many as 100,000 objects read, and
+                // 400 times what they may hold at once. A response of 64 MiB has some
+                // 10,000,000 fields at most, and each of these can read ten.
+                //
+                // In `SafeMax`: they take time and no memory.
+                input_reads = 100_000_000, safe usize::MAX => TooManyInputReads;
+                /// Set how many input values the resolvers of a request may read in all.
+                /// (default: 100,000,000)
+                ///
+                /// This is for time, as [`limit_input_values`](Self::limit_input_values) is for
+                /// memory. A list in a variable is read again by each field that takes it, and for
+                /// each object that has the field. If the resolvers return at once they never hold
+                /// much, but a short query can have one long list read tens of thousands of times.
+                ///
+                /// The values count as they do there, and are not given back. What the request
+                /// brings itself comes on top of the limit, once. An argument that is a single
+                /// number, a boolean, an enum or a text of less than 64 bytes does not count: it
+                /// takes no more than its field.
+                ///
+                /// A field whose arguments go beyond it has an error with the code
+                /// [`ErrorCode::TooManyInputReads`](crate::ErrorCode::TooManyInputReads), and so has
+                /// each one after it that takes more than such a single value. The requests of a
+                /// batch count together, and each event of a subscription for itself. A number
+                /// beyond 4,294,967,295 is no limit.
+                ///
+                /// ```
+                /// use graphql_turbo::*;
+                /// # struct Query;
+                /// # #[Object]
+                /// # impl Query {
+                /// #     async fn count(&self, numbers: Vec<i32>) -> usize { numbers.len() }
+                /// # }
+                ///
+                /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+                /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+                ///     .limit_input_reads(50)
+                ///     .finish()
+                ///     .unwrap();
+                /// let query = "query($n: [Int!]!) { a: count(numbers: $n) b: count(numbers: $n) }";
+                /// let variables = Variables::from_value(value!({ "n": (vec![1; 100]) }));
+                /// let response = schema.execute(Request::new(query).variables(variables)).await;
+                /// // The list counts for 101 with its numbers. The request brings it once, and to
+                /// // read it for the second field as well is more than 50.
+                /// assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyInputReads));
+                /// # });
+                /// ```
+                fn limit_input_reads(max_values);
+            }
             fixed
             {
                 /// How much memory the objects that wait have before no others are begun next to them, and
@@ -828,6 +884,12 @@ macro_rules! limit_setters {
             $(#[$part_setter_doc:meta])*
             fn $part_setter:ident($part_arg:ident);
         })*
+        unreported $({
+            $(#[$total_doc:meta])*
+            $total:ident = $total_default:expr, safe $total_safe:expr => $total_code:ident;
+            $(#[$total_setter_doc:meta])*
+            fn $total_setter:ident($total_arg:ident);
+        })*
         fixed $($fixed:tt)*
     ) => {
         $(
@@ -862,6 +924,14 @@ macro_rules! limit_setters {
             #[must_use]
             pub fn $part_setter(mut self, $part_arg: usize) -> Self {
                 self.limits_mut().$part = $part_arg;
+                self
+            }
+        )*
+        $(
+            $(#[$total_setter_doc])*
+            #[must_use]
+            pub fn $total_setter(mut self, $total_arg: usize) -> Self {
+                self.limits_mut().$total = $total_arg;
                 self
             }
         )*

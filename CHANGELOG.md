@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.1.0]
 
-Nothing in this version asks an application on 2.0.0 for a change.
+Two things can ask an application on 2.0.0 for a change. If you relied on the guard of one
+`#[graphql(flatten)]` field to cover the flattened fields after it, put that guard on those
+too, as they are answered without it now: see [Execution](#execution). And the names of the
+new federation attributes, such as `cost`, are compile errors where they would do nothing
+and 2.0.0 ignored them: see [Federation directives](#federation-directives).
 
 ### Fixed
 
@@ -60,7 +64,9 @@ Nothing in this version asks an application on 2.0.0 for a change.
 - `RequestOptions::persisted_query_status(true)` answers with status 422 for
   `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED`, which have 200 without it.
 - `RequestOptions::allow_head(true)` takes a request with the method `HEAD` as one with `GET`:
-  the same status and headers, and no body. It is refused with 405 without it.
+  the same status and headers, and no body. It is refused with 405 without it. The refusal of
+  another method, `ParseRequestError::UnsupportedMethodBesidesHead`, then has
+  `Allow: GET, HEAD, POST`.
 - `http::WebSocketHandle` ends WebSocket connections, for a token that expires or a user who
   logs out. Put one into the data that `on_connection_init` returns, or into that of the HTTP
   request. `close_after` sets the time that the connection has left, again if needed, and
@@ -77,6 +83,14 @@ Nothing in this version asks an application on 2.0.0 for a change.
   than the depth of 15 and the complexity of 220 that the query of GraphiQL has. All other fields
   count in full, and `limit_introspection_depth`, `limit_selections` and `limit_response_bytes`
   hold for introspection as before. Without it nothing changes.
+- `SchemaBuilder::limit_input_reads`, also of dynamic schemas, is how many input values the
+  resolvers of a request, or of a batch, may read in all. `limit_input_values` has only those
+  that they hold at once, so a short query could have a list of a variable read again for each
+  of a lot of fields or objects. **The default is 100,000,000**, 400 times that of
+  `limit_input_values`, and what the request brings itself comes on top. A field beyond it has
+  an error with the new code `TOO_MANY_INPUT_READS`. An argument that is a single value does not
+  count, unless it is a text of 64 bytes or more. `LimitMode::SafeMax` lifts the limit, and the
+  report of the limits does not have it.
 
 #### Federation directives
 
@@ -91,9 +105,16 @@ Nothing in this version asks an application on 2.0.0 for a change.
   several.
 - `context = "user"` for `@context`, on an object, an interface and a union, and
   `from_context = "$user { id }"` for `@fromContext` on an argument.
-- `MergedObject` has those of an object, a `NewType` with a name those of a scalar, and the
-  arguments of a field of an interface `cost` and `from_context`. One on something that is
-  not in the schema itself, such as a flattened field, is a compile error.
+- `MergedObject` has those of an object, and a `NewType` with a name those of a scalar. Both
+  have `requires_scopes` too, which they did not have. The arguments of a field of an
+  interface have `cost` and `from_context`. One on something that is not in the schema
+  itself, such as a flattened field, is a compile error.
+- **These names are refused where 2.0.0 ignored them**, as it did with any name there:
+  `authenticated`, `policy`, `override_label`, `cost`, `list_size`, `cache_tag`, `context` and
+  `from_context` on a member of a `MergedObject` or a `MergedSubscription`, on a variant of an
+  `Interface`, on the type in a variant of an `Interface`, a `Union` or a `OneofObject`, and
+  on the field in a `NewType`. They never did anything there, so remove them. Only `cost`
+  stays possible on a variant of an `Interface`, which can be a `OneofObject` too.
 - The builders of a dynamic schema have setters with the same names, and
   `dynamic::ListSize` for `list_size`.
 - The SDL for federation links the first version that has all directives that the schema
@@ -105,8 +126,8 @@ Nothing in this version asks an application on 2.0.0 for a change.
 - `#[graphql(entity, batch)]`: one call of an entity resolver for all representations of a
   request that it can take. Each argument is a `Vec` of keys, and it returns a `Vec` with a
   value for each. An entity that is not found, or that has an error, is `null` on its own.
-  Guards are asked once for the call, also those of the input fields that a representation
-  gives: one that refuses is the error of all entities of the call.
+  Guards are asked once for the call. That of the resolver or its type is for all entities of
+  the call, and that of an input field for those whose representations give the field.
 
 #### Subscriptions and dynamic schemas
 
@@ -177,7 +198,12 @@ Nothing in this version asks an application on 2.0.0 for a change.
   and through a variable, before the resolver that takes the argument runs. If it refuses,
   that is the error of the field, as with the guard of a field. What is left out or has its
   default asks nothing. A struct with `SimpleObject` and `InputObject` has the guard on both
-  sides.
+  sides. On an argument of a field of a dynamic interface it is
+  `SchemaError::GuardOnInterface`, as the guard is that of the object that is there.
+
+### Removed
+
+- The Chinese translation of the book. The book is in English.
 
 ## [2.0.0]
 

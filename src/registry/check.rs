@@ -316,6 +316,12 @@ pub enum SchemaError {
         /// The directive.
         at: String,
     },
+    /// An argument of a field of an interface of a dynamic schema has a guard. Nothing would
+    /// ask it, as the resolver is that of the object: put it on the argument there.
+    GuardOnInterface {
+        /// The argument.
+        at: String,
+    },
     /// A setter of the builder allows requests that are nested deeper than there is stack
     /// for.
     LimitTooLarge {
@@ -525,6 +531,11 @@ impl Display for SchemaError {
             Self::NotOnFields { at } => write!(
                 f,
                 "\"{at}\" is a directive for operations and does not have the location FIELD"
+            ),
+            Self::GuardOnInterface { at } => write!(
+                f,
+                "\"{at}\" has a guard, which has to be on the argument of the objects that \
+                 implement the interface"
             ),
             Self::LimitTooLarge { limit, value, most } => write!(
                 f,

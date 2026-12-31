@@ -177,6 +177,8 @@ use std::marker::PhantomData;
 
 #[cfg(feature = "resolvers")]
 mod hub;
+mod pace;
+mod room;
 #[cfg(feature = "resolvers")]
 mod resolution;
 #[cfg(feature = "resolvers")]

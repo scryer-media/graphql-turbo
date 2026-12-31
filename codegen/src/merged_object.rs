@@ -94,7 +94,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         interface_object,
         subscription: false,
         tags: &object_args.tags,
-        requires_scopes: &[],
+        requires_scopes: &object_args.requires_scopes,
         complex_unshared: None,
         federation: object_args.federation(),
     };

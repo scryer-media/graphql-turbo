@@ -80,3 +80,32 @@ async fn head_has_all_of_get_but_the_body() {
     let (refused, _) = answer(RequestOptions::default(), "HEAD", "%7Bvalue%7D").await;
     assert!(refused[0].starts_with("HTTP/1.1 405 "), "{refused:?}");
 }
+
+#[actix_rt::test]
+async fn a_refusal_says_which_methods_there_are() {
+    for (allow_head, allow, methods) in [
+        (false, "GET, POST", "GET and POST"),
+        (true, "GET, HEAD, POST", "GET, HEAD and POST"),
+    ] {
+        let options = RequestOptions::default().allow_head(allow_head);
+        let (lines, body) = answer(options, "PUT", "%7Bvalue%7D").await;
+        let expected = format!(
+            r#"{{"errors":[{{"message":"GraphQL only supports {methods} requests","extensions":{{"code":"METHOD_NOT_ALLOWED"}}}}]}}"#
+        );
+        assert_eq!(body, expected);
+        let length = format!("content-length: {}", expected.len());
+        let allow = format!("allow: {allow}");
+        assert_eq!(
+            lines,
+            [
+                "HTTP/1.1 405 Method Not Allowed",
+                &allow,
+                "cache-control: no-store",
+                "connection: close",
+                &length,
+                "content-type: application/graphql-response+json; charset=utf-8",
+                "vary: accept",
+            ]
+        );
+    }
+}

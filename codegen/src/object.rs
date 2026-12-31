@@ -530,8 +530,8 @@ pub fn generate(
         });
 
         for concrete in &object_args.concretes {
-            if concrete.is_for_input() {
-                let message = "`input_name` is for the derive macros, not for `#[Object]`.";
+            if let Some(name) = concrete.for_input() {
+                let message = format!("`{name}` is for the derive macros, not for `#[Object]`.");
                 return Err(Error::new_spanned(self_ty, message).into());
             }
             let gql_typename = &concrete.name;

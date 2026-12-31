@@ -1,6 +1,6 @@
 # book-tests
 
-This crate tests the Rust code examples in the pages of the book, which are in `docs/src/content/docs/` in English, and in `zh-cn/` in there in Chinese.
+This crate tests the Rust code examples in the pages of the book, which are in English in `docs/src/content/docs/`.
 
 ## How it works
 
@@ -12,8 +12,8 @@ A line of a Rust block that begins with `# ` is compiled and not shown, as in th
 
 When a new page with Rust code blocks is added to the book:
 
-1. Add a `#[doc = include_str!("../../src/content/docs/<page>.md")]` line to the module of its language in `src/lib.rs`
+1. Add a `#[doc = include_str!("../../src/content/docs/<page>.md")]` line to the module `en` in `src/lib.rs`
 2. If the page uses a crate not already listed in `Cargo.toml`, add it as a dependency
-3. Add the page to the sidebar in `docs/sidebar.mjs`, with its Chinese name
+3. Add the page to the sidebar in `docs/sidebar.mjs`
 
 Only files containing `` ```rust `` code blocks need to be included.

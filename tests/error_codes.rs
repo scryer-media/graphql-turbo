@@ -728,6 +728,11 @@ fn a_request_that_is_not_read_has_the_status_of_its_code() {
             415,
         ),
         (Refused::UnsupportedMethod, "METHOD_NOT_ALLOWED", 405),
+        (
+            Refused::UnsupportedMethodBesidesHead,
+            "METHOD_NOT_ALLOWED",
+            405,
+        ),
         (Refused::MissingPreflightHeader, "PREFLIGHT_REQUIRED", 400),
         (Refused::NotAcceptable, "NOT_ACCEPTABLE", 406),
     ];

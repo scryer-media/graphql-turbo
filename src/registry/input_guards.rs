@@ -41,7 +41,8 @@ impl InputGuard {
 /// A field of an input object that has a guard, or leads to one that has.
 #[derive(Clone)]
 pub(crate) struct GuardedInput {
-    pub(crate) guard: Option<InputGuard>,
+    /// The number of its guard, see [`InputGuards::guard`].
+    pub(crate) guard: Option<usize>,
     /// The type of the field, if there are guards in it.
     pub(crate) ty: Option<Text>,
 }
@@ -53,6 +54,8 @@ pub(crate) type GuardedInputs = IndexMap<Text, GuardedInput>;
 #[derive(Default)]
 pub(crate) struct InputGuards {
     types: HashMap<Text, GuardedInputs>,
+    /// Those of the fields of all types.
+    all: Vec<InputGuard>,
     /// Whether an argument has a guard itself, as the field of an input object that it was
     /// has one.
     on_arguments: bool,
@@ -101,6 +104,11 @@ impl InputGuards {
     pub(crate) fn guards(&self, field: &MetaField) -> bool {
         let guards = |arg: &MetaInputValue| arg.guard().is_some() || self.leads_to_any(arg.ty());
         !self.is_empty() && field.args().values().any(guards)
+    }
+
+    /// The guard of a field with this number.
+    pub(crate) fn guard(&self, number: usize) -> Option<&InputGuard> {
+        self.all.get(number)
     }
 
     /// The guarded fields of an input object.
@@ -200,15 +208,19 @@ impl Registry {
             }
         }
         for (name, fields) in inputs().filter(|(name, _)| found.contains(&***name)) {
+            let all = &mut guards.all;
             let fields = fields.iter().filter_map(|(name, field)| {
                 let ty = MetaTypeName::concrete_typename(field.ty());
-                let input = GuardedInput {
-                    guard: field.guard().cloned(),
-                    ty: found.contains(ty).then(|| Text::Owned(ty.to_owned())),
-                };
-                (input.guard.is_some() || input.ty.is_some()).then(|| (name.clone(), input))
+                let guard = field.guard().map(|guard| {
+                    all.push(guard.clone());
+                    all.len() - 1
+                });
+                let ty = found.contains(ty).then(|| Text::Owned(ty.to_owned()));
+                (guard.is_some() || ty.is_some())
+                    .then(|| (name.clone(), GuardedInput { guard, ty }))
             });
-            guards.types.insert(name.clone(), fields.collect());
+            let fields = fields.collect();
+            guards.types.insert(name.clone(), fields);
         }
     }
 }

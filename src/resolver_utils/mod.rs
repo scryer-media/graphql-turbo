@@ -42,7 +42,7 @@ pub(crate) use entities::{Batches, InBatch};
 pub(crate) use r#enum::enum_name_value;
 pub use r#enum::{EnumType, enum_value, parse_enum};
 pub(crate) use fields::{Root, resolve_object};
-pub(crate) use input_guards::guard_subscription;
+pub(crate) use input_guards::{KnownInputs, guard_subscription};
 #[cfg(feature = "incremental-delivery")]
 pub(crate) use later::{InitialCount, count_of, initial_count};
 pub(crate) use layout::{HeldObject, Shown};

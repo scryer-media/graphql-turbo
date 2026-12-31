@@ -3,7 +3,7 @@
 
 //! The input values that are read.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use graphql_turbo_value::{Value as InputValue, Variables};
 
@@ -60,6 +60,7 @@ impl<'a> ValueMeter<'a> {
         Values {
             counts: Some((self.own, self.requested)),
             limit,
+            most_read: usize::MAX,
             of: match self.batch {
                 None => Of::Fields(variables),
                 Some(batch) => Of::BatchFields(batch),
@@ -105,6 +106,9 @@ pub(crate) struct Values<'a> {
     /// `None` if nothing is counted.
     counts: Option<(&'a Counters, &'a Requested)>,
     limit: usize,
+    /// How many may be read in all, also of those that are held no more. See
+    /// [`Values::may_read`].
+    most_read: usize,
     of: Of<'a>,
 }
 
@@ -183,8 +187,15 @@ impl Values<'_> {
     pub(crate) const UNCOUNTED: Self = Self {
         counts: None,
         limit: usize::MAX,
+        most_read: usize::MAX,
         of: Of::Nobody,
     };
+
+    /// The same for fields that may read so many in all.
+    #[inline]
+    pub(crate) const fn reading(self, most_read: usize) -> Self {
+        Self { most_read, ..self }
+    }
 
     /// Whoever reads some next holds none yet.
     #[cfg(feature = "resolvers")]
@@ -206,6 +217,10 @@ impl Values<'_> {
     // This is all there is for most arguments, so it is where they are read.
     #[inline]
     pub(crate) fn add(&self, count: usize) -> Option<Charged> {
+        // To read a single one is no more than its field does anyway.
+        if count > 1 && !self.may_read(count) {
+            return None;
+        }
         let Some((counters, requested)) = self.counts else {
             return Some(Charged(()));
         };
@@ -217,6 +232,37 @@ impl Values<'_> {
         counters.values.store(values, Ordering::Relaxed);
         let sure = counters.sure_values.load(Ordering::Relaxed);
         (values <= sure || self.may_have(counters, requested, values, count)).then_some(Charged(()))
+    }
+
+    /// Counts some for the time that it takes to read them. What a resolver gives back is
+    /// there for the next one, but each reads all of it again, so a variable with a long list
+    /// that a lot of fields take is a lot of work and never many values at once.
+    fn may_read(&self, count: usize) -> bool {
+        let Some((counters, requested)) = self.counts else {
+            return true;
+        };
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        let read = self.read_by(counters);
+        let add = |others: u32| Some(others.saturating_add(count));
+        // It never fails.
+        let _ = read.fetch_update(Ordering::Relaxed, Ordering::Relaxed, add);
+        !self.has_read_too_many(counters, requested)
+    }
+
+    /// Where all that is read counts, which is one place for a batch.
+    #[inline]
+    const fn read_by<'c>(&'c self, counters: &'c Counters) -> &'c AtomicU32 {
+        match self.of {
+            Of::BatchFields(batch) => &batch.read,
+            Of::Nobody | Of::Fields(_) | Of::Step(_) | Of::BatchStep(_) => &counters.read_values,
+        }
+    }
+
+    /// Whether more was read in all than the fields may. It stays so for the whole answer.
+    #[inline]
+    fn has_read_too_many(&self, counters: &Counters, requested: &Requested) -> bool {
+        let read = self.read_by(counters).load(Ordering::Relaxed) as usize;
+        read > self.most_read && is_beyond_own(self.of.variables(), self.most_read, requested, read)
     }
 
     /// Whether there may be as many `values`, of which the last `count` were just added. Most
@@ -241,6 +287,7 @@ impl Values<'_> {
             }
             Of::Fields(_) if may_have => counters.sure_values.store(values, Ordering::Relaxed),
             Of::Fields(_) => {
+                let values = u32::try_from(values).unwrap_or(u32::MAX);
                 counters.refused_values.fetch_max(values, Ordering::Relaxed);
             }
             Of::Nobody | Of::Step(_) | Of::BatchStep(_) => {}
@@ -265,8 +312,9 @@ impl Values<'_> {
     pub(crate) fn is_used_up(&self) -> bool {
         self.counts.is_some_and(|(counters, requested)| {
             let values = counters.values.load(Ordering::Relaxed);
-            values > counters.sure_values.load(Ordering::Relaxed)
-                && self.is_beyond(requested, self.in_all(counters, values))
+            self.has_read_too_many(counters, requested)
+                || values > counters.sure_values.load(Ordering::Relaxed)
+                    && self.is_beyond(requested, self.in_all(counters, values))
         })
     }
 
@@ -292,7 +340,7 @@ impl Values<'_> {
                 Of::BatchFields(batch) => batch.most.load(Ordering::Relaxed),
                 Of::Fields(_) => {
                     let most = counters.sure_values.load(Ordering::Relaxed);
-                    most.max(counters.refused_values.load(Ordering::Relaxed))
+                    most.max(counters.refused_values.load(Ordering::Relaxed) as usize)
                 }
             };
             values.saturating_sub(own).saturating_sub(variables)
@@ -354,21 +402,34 @@ impl Values<'_> {
         self.add(literal_weight_of_items(value))
     }
 
+    /// The code, the message and the limit for what was refused last.
+    fn refusal(&self) -> (ErrorCode, &'static str, usize) {
+        let has_read_too_many = |(counters, requested)| self.has_read_too_many(counters, requested);
+        if self.counts.is_some_and(has_read_too_many) {
+            (ErrorCode::TooManyInputReads, TOO_MANY_READ, self.most_read)
+        } else {
+            (ErrorCode::TooManyInputValues, TOO_MANY, self.limit)
+        }
+    }
+
     #[cold]
     pub(crate) fn error(&self, pos: Option<Pos>) -> ServerError {
-        let code = ErrorCode::TooManyInputValues;
-        ServerError::past_limit(code, TOO_MANY, pos, Some(self.limit), None)
+        let (code, message, limit) = self.refusal();
+        ServerError::past_limit(code, message, pos, Some(limit), None)
     }
 
     /// The same error where a value is read. It is about no value in particular.
     #[cold]
     pub(crate) fn refused(&self) -> Box<InputErrorParts> {
-        InputErrorParts::too_many_values(TOO_MANY.to_owned(), self.limit)
+        let (code, message, limit) = self.refusal();
+        InputErrorParts::too_many_values(code, message.to_owned(), limit)
     }
 }
 
 /// What the error says.
 pub(crate) const TOO_MANY: &str = "The arguments of the request take too many values.";
+const TOO_MANY_READ: &str = "The fields of the request read too many values of arguments. \
+                             Ask for fewer fields that take a long list.";
 
 #[inline(never)]
 fn weight_of_all(variables: &Variables) -> usize {
@@ -387,7 +448,13 @@ mod tests {
 
     /// Reads a list of so many numbers in so many fields, and says how many were
     /// weighed for it.
-    fn weighed_for(field: &str, uses: usize, numbers: usize, last: &str) -> (Response, usize) {
+    fn weighed_for(
+        reads: usize,
+        field: &str,
+        uses: usize,
+        numbers: usize,
+        last: &str,
+    ) -> (Response, usize) {
         /// How often the complexity of `last` was calculated.
         static LAST: AtomicUsize = AtomicUsize::new(0);
 
@@ -412,6 +479,7 @@ mod tests {
 
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
             .limit_input_values(0)
+            .limit_input_reads(reads)
             .finish()
             .unwrap();
         let fields = (0..uses).map(|n| format!("a{n}: {field}(numbers: $n) "));
@@ -433,14 +501,25 @@ mod tests {
     /// than the request has itself. What it has is weighed once.
     #[test]
     fn what_a_resolver_gave_back_is_there_for_the_next() {
-        let (response, weighed) = weighed_for("sum", 50, 10_000, "");
+        let (response, weighed) = weighed_for(usize::MAX, "sum", 50, 10_000, "");
         assert_eq!(response.errors, []);
         assert!(weighed <= 51 * 10_000, "{weighed}");
     }
 
+    /// The first field reads what the request has itself, and the second goes beyond it. The
+    /// others do not look into the list.
+    #[test]
+    fn a_variable_is_not_looked_into_once_too_much_was_read() {
+        let (response, weighed) = weighed_for(0, "sum", 50, 10_000, "");
+        assert_eq!(response.errors.len(), 49);
+        let code = Some(ErrorCode::TooManyInputReads);
+        assert!(response.errors.iter().all(|err| err.code == code));
+        assert_eq!(weighed, 30_000);
+    }
+
     #[test]
     fn the_complexity_ends_once_all_is_used_up() {
-        let (response, weighed) = weighed_for("weighed", 50, 10_000, "last");
+        let (response, weighed) = weighed_for(usize::MAX, "weighed", 50, 10_000, "last");
         assert_eq!(response.errors.len(), 1);
         assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyInputValues));
         assert_eq!(response.data, Value::Null);

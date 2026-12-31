@@ -24,7 +24,7 @@ use crate::{
     resolver_utils::{
         HeldColumns, HeldObject,
         entities::EntityBatch,
-        input_guards::{guard_arguments, guard_directives, guard_entities},
+        input_guards::{guard_arguments, guard_directives, guard_entity},
         list::{FirstItems, Told, resolve_items},
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
@@ -1510,7 +1510,7 @@ pub(crate) fn resolve_entity<'a>(
                 let guards = Guards::new(guard, Asked::No, Asked::No);
                 ask_guards(object, OBJECT_GUARD, guards, false, None, ctx).await?;
             }
-            if let Some(asks) = guard_entities(ctx, typename, std::iter::once(params)) {
+            if let Some(asks) = guard_entity(ctx, typename, params) {
                 asks.await?;
             }
             let returned = call.wait(ctx).await?;

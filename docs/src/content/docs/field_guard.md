@@ -216,7 +216,7 @@ assert_eq!(response.data, value!({ "users": 1 }));
 - The expression cannot use the value or other fields. For that there are [validators](input_value_validators.md) and the guard of the field, which [has the arguments](#with-the-arguments).
 - On a struct with `SimpleObject` and `InputObject`, the guard is for the field of the output and that of the input.
 - With `flatten`, put the guard on the fields of the flattened input object.
-- In a dynamic schema this is `InputValue::guard`.
+- In a dynamic schema this is `InputValue::guard`. For an argument of a field of an interface, put it on the argument of each object that implements it. On the interface it is `SchemaError::GuardOnInterface` from `finish`.
 
 ## A function as a guard
 

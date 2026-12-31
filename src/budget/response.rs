@@ -83,6 +83,7 @@ impl Counters {
             held_values,
             sure_values,
             refused_values,
+            read_values,
             ahead,
             looked_at,
             is_made,
@@ -94,11 +95,12 @@ impl Counters {
             (&self.values, values),
             (&self.held_values, held_values),
             (&self.sure_values, sure_values),
-            (&self.refused_values, refused_values),
         ] {
             own.store(other.load(Ordering::Relaxed), Ordering::Relaxed);
         }
         for (own, other) in [
+            (&self.refused_values, refused_values),
+            (&self.read_values, read_values),
             (&self.errors, errors),
             (&self.ahead, ahead),
             (&self.looked_at, looked_at),

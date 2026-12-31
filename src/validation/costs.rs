@@ -793,6 +793,7 @@ mod tests {
         introspection_depth: usize::MAX,
         execution_errors: usize::MAX,
         input_values: usize::MAX,
+        input_reads: usize::MAX,
         response_bytes: usize::MAX,
         directives: usize::MAX,
         nested_directives: usize::MAX,

@@ -179,7 +179,11 @@ impl InputValue {
     /// and not for a default.
     ///
     /// On an argument of a field or of a directive it is asked if the request gives the
-    /// argument. For a field of an interface, those of the object that is there are asked.
+    /// argument. For a field of an interface, those of the object that is there are asked: a
+    /// guard on an argument of the interface itself is [`SchemaError::GuardOnInterface`] from
+    /// [`finish`](super::SchemaBuilder::finish).
+    ///
+    /// [`SchemaError::GuardOnInterface`]: super::SchemaError::GuardOnInterface
     ///
     /// ```
     /// use graphql_turbo::{Context, Result, dynamic::*};
@@ -215,6 +219,10 @@ impl InputValue {
     pub fn guard(mut self, guard: impl Guard + Send + Sync + 'static) -> Self {
         self.guards.push(guard);
         self
+    }
+
+    pub(super) fn has_guard(&self) -> bool {
+        !self.guards.is_empty()
     }
 
     /// Its texts are moved, but for what a request reads: its name and its default value.
