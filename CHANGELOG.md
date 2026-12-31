@@ -94,8 +94,8 @@ that, unless the schema raises `limit_input_reads`: see [Limits](#limits).
   example one whose 100 aliases take the same list of 260,000 items, or a field that takes
   1,000 ids and is resolved for more than about 10,000 objects. If your clients need that,
   raise the limit. An argument that is a single value does not count, unless it is a text of
-  64 bytes or more. `LimitMode::SafeMax` lifts the limit, and the report of the limits does
-  not have it.
+  64 bytes or more. With `LimitMode::SafeMax` it is 400,000,000, or what you set if that is
+  more. The report of the limits does not have it.
 
 #### Federation directives
 

@@ -749,8 +749,9 @@ macro_rules! limit_table {
                 // again. It is 40 times what they may hold at once, and with a list of 1,000 ids
                 // it is what a field of 10,000 objects reads.
                 //
-                // In `SafeMax`: they take time and no memory.
-                input_reads = 10_000_000, safe usize::MAX => TooManyInputReads;
+                // In `SafeMax`: 40 times what they may hold at once there. That takes 40 times as
+                // long as the default, and is less than a `u32` can count.
+                input_reads = 10_000_000, safe 400_000_000 => TooManyInputReads;
                 /// Set how many input values the resolvers of a request may read in all.
                 /// (default: 10,000,000)
                 ///
@@ -760,6 +761,9 @@ macro_rules! limit_table {
                 /// much, but a short query can have one long list read tens of thousands of times.
                 /// The default is enough for a field that takes a list of 1,000 ids and is resolved
                 /// for nearly 10,000 objects. Raise it if your clients need more.
+                ///
+                /// With [`LimitMode::SafeMax`](crate::LimitMode::SafeMax) it is the larger of this and
+                /// 400,000,000. Both numbers are 40 times those of `limit_input_values`.
                 ///
                 /// The values count as they do there, and are not given back. What the request
                 /// brings itself comes on top of the limit, once. An argument that is a single

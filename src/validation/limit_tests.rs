@@ -303,9 +303,9 @@ fn the_default_of_each_limit() {
         assert_eq!(Limits::default().of(*kind), expected, "{kind:?}");
     }
     assert_eq!(Limits::default().waiting, 2_048);
-    // It has no kind, and is off with the largest safe limits: it is for time.
+    // It has no kind. Both are 40 times those of the input values.
     assert_eq!(Limits::default().input_reads, 10_000_000);
-    assert_eq!(Limits::SAFE_MAX.input_reads, usize::MAX);
+    assert_eq!(Limits::SAFE_MAX.input_reads, 400_000_000);
 }
 
 /// Each limit by its kind: a new one does not compile without a number here.
@@ -380,9 +380,9 @@ fn the_larger_of_a_limit_and_its_safe_max_holds() {
             };
             assert_eq!(limits.of(*kind), expected, "{kind:?} {number}");
         }
-        // These are not limits that a request is refused for.
         let size = number as usize;
-        assert_eq!(limits.input_reads, usize::MAX);
+        assert_eq!(limits.input_reads, size.max(400_000_000));
+        // These are not limits that a request is refused for.
         assert_eq!(limits.waiting, size);
         assert_eq!(limits.ahead, size);
         assert_eq!(limits.looked_at, number);

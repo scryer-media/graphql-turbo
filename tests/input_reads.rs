@@ -180,7 +180,7 @@ fn a_large_variable_of_many_aliases() {
     let extensions = response.errors[0].extensions();
     assert_eq!(extensions.get("limit"), Some(&value!(10_000)));
 
-    // The limits that are safe have none for time.
+    // The safe maximum is far more.
     let (response, decoded) = run(Some(10_000), request().limit_mode(LimitMode::SafeMax));
     assert_eq!(response.errors, []);
     assert_eq!(decoded, 100_000);
@@ -238,6 +238,42 @@ fn the_default_ends_a_large_variable_of_many_aliases() {
     let answer = |n| if n < 39 { value!(LENGTH) } else { Value::Null };
     let fields = (0..100).map(|n| (Name::new(format!("a{n}")), answer(n)));
     assert_eq!(response.data, Value::Object(fields.collect()));
+}
+
+/// With `SafeMax` it is 400,000,000, or what is set if that is more. A text counts by its
+/// length, and is lent to the resolver, so that many are read without going through them.
+#[test]
+fn the_safe_maximum_is_a_limit_too() {
+    const SAFE_MAX: usize = 400_000_000;
+    const BYTES: usize = 16 * 1024 * 1024;
+    const WEIGHT: usize = 1 + BYTES / 64;
+
+    let text = value!({ "t": ("x".repeat(BYTES)) });
+    let query = |count| {
+        format!(
+            "query($t: String!) {{ {}}}",
+            aliases(count, "borrowed(text: $t)")
+        )
+    };
+    let run = |limit, count| {
+        let request = request(&query(count), text.clone()).limit_mode(LimitMode::SafeMax);
+        run(limit, request).0
+    };
+    // The text of the request is on top, and its items are fewer than one more counts for.
+    let within = SAFE_MAX / WEIGHT + 1;
+    assert_eq!(within, 1_526);
+    let read = |count| count * WEIGHT;
+    let most = |count| SAFE_MAX + WEIGHT + items(&query(count));
+    assert!(read(within) <= most(within) && read(within + 1) > most(within + 1));
+
+    for limit in [None, Some(10)] {
+        assert_eq!(run(limit, within).errors, []);
+        let response = run(limit, within + 1);
+        assert_refused(&response, 1);
+        let extensions = response.errors[0].extensions();
+        assert_eq!(extensions.get("limit"), Some(&value!(400_000_000)));
+    }
+    assert_eq!(run(Some(SAFE_MAX + WEIGHT), within + 1).errors, []);
 }
 
 /// What is beyond both limits has the error of the one for what is held.
