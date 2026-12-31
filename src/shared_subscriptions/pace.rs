@@ -110,6 +110,22 @@
 //! higher one comes from the topic, and [`LatestEvents::before`] leaves it out. If both do
 //! this while the topic is locked, as they should, there is nothing between the steps. The
 //! number still has to go up without subscribers, when the topic keeps no event.
+//!
+//! # What a subscriber was not sent
+//!
+//! [`Skipped`] counts it, and [`Skipped::entry`] is what a response says of it in its
+//! `extensions`.
+//!
+//! The answer of a group is one text, but each message has a copy of it already: a message is
+//! one piece of memory, and has the `id` that its client chose before the answer. With an
+//! entry in the `extensions`, the answer is still copied once. What comes on top for that
+//! message is the entry in the map, its text of about 50 bytes, and two short pieces of memory
+//! for what is before and after the answer. A message without a notice has nothing on top.
+//!
+//! Nothing cheaper would do. The protocols have no message for this, and a client may close
+//! the connection for one that it does not know. If a transport sends an answer in several
+//! pieces some day, the entry is in the last piece, and the answer needs no copy with it or
+//! without it.
 
 // Without `resolvers` there is no hub.
 #![cfg(feature = "resolvers")]
@@ -127,8 +143,10 @@ use std::{
     time::Duration,
 };
 
+use graphql_turbo_value::json;
+
 use super::AnyEvent;
-use crate::hash::HashMap;
+use crate::{JsonWriter, Value, hash::HashMap};
 
 /// A value of the application that is the key of an event.
 trait KeyValue: Any + Send + Sync {
@@ -540,6 +558,93 @@ impl LatestEvents {
     pub(crate) fn before(&self, next: u64) -> Vec<Latest> {
         let events = self.by_number.range(..next);
         events.map(|(_, latest)| latest.clone()).collect()
+    }
+}
+
+/// Why a subscriber was not sent an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) enum SkipCause {
+    /// It was so far behind that the event was no longer kept.
+    Lagged,
+    /// A newer event of the same key came before it took this one.
+    Conflated,
+    /// The hub sent a newer event of the same key instead, as the interval was not over.
+    Paced,
+}
+
+impl SkipCause {
+    /// The name that clients get.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lagged => "LAGGED",
+            Self::Conflated => "CONFLATED",
+            Self::Paced => "PACED",
+        }
+    }
+}
+
+/// How many events a subscriber was not sent for one cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) struct SkippedEvents {
+    /// It stays at the largest number once it gets there.
+    pub(crate) count: u64,
+    pub(crate) cause: SkipCause,
+}
+
+/// What a subscriber was not sent since its last response.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Skipped {
+    lagged: u64,
+    conflated: u64,
+    paced: u64,
+}
+
+impl Skipped {
+    /// The name of the entry in the `extensions`.
+    pub(crate) const KEY: &'static str = "skippedEvents";
+
+    /// Counts more of them.
+    pub(crate) fn add(&mut self, cause: SkipCause, count: u64) {
+        let counted = match cause {
+            SkipCause::Lagged => &mut self.lagged,
+            SkipCause::Conflated => &mut self.conflated,
+            SkipCause::Paced => &mut self.paced,
+        };
+        *counted = counted.saturating_add(count);
+    }
+
+    /// Each cause that there was, in the order of [`SkipCause`].
+    pub(crate) fn events(&self) -> impl Iterator<Item = SkippedEvents> {
+        let all = [
+            (SkipCause::Lagged, self.lagged),
+            (SkipCause::Conflated, self.conflated),
+            (SkipCause::Paced, self.paced),
+        ];
+        let all = all.into_iter().filter(|(_, count)| *count > 0);
+        all.map(|(cause, count)| SkippedEvents { count, cause })
+    }
+
+    /// What [`Response::extension`](crate::Response::extension) takes to tell the client.
+    /// `None` if nothing was skipped.
+    ///
+    /// The value is JSON text already, with an object for each cause that there was:
+    ///
+    /// ```json
+    /// {"skippedEvents":[{"count":3,"cause":"LAGGED"},{"count":12,"cause":"PACED"}]}
+    /// ```
+    pub(crate) fn entry(&self) -> Option<(&'static str, Value)> {
+        self.events().next()?;
+        let mut out = JsonWriter::with_capacity(64);
+        json::write_list(out.text_mut(), self.events(), |out, skipped| {
+            out.extend_from_slice(b"{\"count\":");
+            json::write_uint(out, skipped.count);
+            out.extend_from_slice(b",\"cause\":");
+            json::write_str(out, skipped.cause.as_str());
+            out.push(b'}');
+        });
+        Some((Self::KEY, out.finish()))
     }
 }
 
@@ -1145,5 +1250,63 @@ mod tests {
             }
             assert_eq!((first, topic.split_off(next)), expected, "way {at}");
         }
+    }
+
+    fn text_of(skipped: &Skipped) -> Option<String> {
+        let (key, value) = skipped.entry()?;
+        assert_eq!(key, "skippedEvents");
+        let mut out = vec![];
+        value.write_json(&mut out);
+        Some(String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_notice_says_how_many_and_why() {
+        for (cause, name) in [
+            (SkipCause::Lagged, "LAGGED"),
+            (SkipCause::Conflated, "CONFLATED"),
+            (SkipCause::Paced, "PACED"),
+        ] {
+            let mut skipped = Skipped::default();
+            skipped.add(cause, 0);
+            assert_eq!(text_of(&skipped), None);
+            skipped.add(cause, 1);
+            let one = format!(r#"[{{"count":1,"cause":"{name}"}}]"#);
+            assert_eq!(text_of(&skipped), Some(one));
+            let events: Vec<_> = skipped.events().collect();
+            assert_eq!(events, [SkippedEvents { count: 1, cause }]);
+            // It stays there.
+            for count in [u64::MAX - 1, u64::MAX] {
+                skipped.add(cause, count);
+                let most = format!(r#"[{{"count":18446744073709551615,"cause":"{name}"}}]"#);
+                assert_eq!(text_of(&skipped), Some(most));
+            }
+        }
+    }
+
+    #[test]
+    fn a_notice_is_an_entry_of_the_extensions() {
+        let mut skipped = Skipped::default();
+        skipped.add(SkipCause::Paced, 12);
+        skipped.add(SkipCause::Lagged, 1);
+        skipped.add(SkipCause::Lagged, 2);
+        let (key, value) = take(&mut skipped).entry().unwrap();
+        assert_eq!(skipped, Skipped::default());
+        assert!(skipped.entry().is_none());
+
+        let response = crate::Response::new(5)
+            .extension("limits", Value::from(1))
+            .extension(key, value);
+        let expected = concat!(
+            r#"{"data":5,"extensions":{"limits":1,"skippedEvents":["#,
+            r#"{"count":3,"cause":"LAGGED"},{"count":12,"cause":"PACED"}]}}"#
+        );
+        assert_eq!(String::from_utf8(response.to_json()).unwrap(), expected);
+        // As the JSON engine writes it.
+        assert_eq!(json::to_string(&response).unwrap(), expected);
+        assert_eq!(
+            String::from_utf8(response.into_json_text()).unwrap(),
+            expected
+        );
     }
 }
