@@ -1933,7 +1933,9 @@ mod tests {
             let mut parts = Box::<Parts>::default();
             parts.holes.list().push(Hole {
                 at: 0,
-                value: Some(ConstValue::Binary(bytes::Bytes::from_owner(AtTheEnd(sender)))),
+                value: Some(ConstValue::Binary(bytes::Bytes::from_owner(AtTheEnd(
+                    sender,
+                )))),
             });
             SPARE.with(|spare| spare.borrow_mut().parts.push(parts));
         });
