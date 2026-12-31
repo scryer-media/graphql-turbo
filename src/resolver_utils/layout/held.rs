@@ -647,7 +647,7 @@ impl Table {
 /// of it: the compiler goes through all parts of every type that a `static` has.
 #[doc(hidden)]
 pub struct HeldTable<const N: usize> {
-    pub(super) head: Sealed<HeldHead, { words::<HeldHead>() }>,
+    pub(super) head: Sealed<HeldHead, { words::<HeldHead>() }, { align_of::<HeldHead>() }>,
     pub(super) fields: [HeldField; N],
 }
 
@@ -658,20 +658,59 @@ pub struct HeldTable<const N: usize> {
 /// each time, since it does not keep the answer for a type with a `&'static` in it. That
 /// was a fifth of what a small type of the derive macros took. Here it finds nothing to
 /// go through.
-#[repr(transparent)]
-pub(super) struct Sealed<T, const WORDS: usize> {
+///
+/// `ALIGN` is the alignment of `T`, which can be more than that of a word: a `u64` has 8
+/// on ARM with 32 bits.
+#[repr(C)]
+pub(super) struct Sealed<T, const WORDS: usize, const ALIGN: usize>
+where
+    Align<ALIGN>: Aligned,
+{
+    align: [<Align<ALIGN> as Aligned>::Unit; 0],
     words: [MaybeUninit<*const u8>; WORDS],
     of: PhantomData<fn() -> T>,
 }
 
+/// How many words a `T` has. [`Sealed`] does not compile if there is something left over.
 pub(super) const fn words<T>() -> usize {
     size_of::<T>() / size_of::<*const u8>()
 }
 
-impl<T, const WORDS: usize> Sealed<T, WORDS> {
+/// An alignment that a [`Sealed`] can have.
+pub(super) struct Align<const ALIGN: usize>;
+
+/// No `[T; 0]` in its place: the compiler would go through all parts of `T`.
+pub(super) trait Aligned {
+    type Unit: Copy;
+}
+
+/// Not a `u32` or a `u64`, whose alignment is another one on some targets.
+#[derive(Clone, Copy)]
+#[repr(align(4))]
+pub(super) struct By4;
+
+/// See [`By4`].
+#[derive(Clone, Copy)]
+#[repr(align(8))]
+pub(super) struct By8;
+
+impl Aligned for Align<4> {
+    type Unit = By4;
+}
+
+impl Aligned for Align<8> {
+    type Unit = By8;
+}
+
+impl<T, const WORDS: usize, const ALIGN: usize> Sealed<T, WORDS, ALIGN>
+where
+    Align<ALIGN>: Aligned,
+{
     const FITS: () = {
+        // The words alone, so that none of the bytes of a `T` is where `Self` has none.
+        assert!(size_of::<T>() == WORDS * size_of::<*const u8>());
         assert!(size_of::<T>() == size_of::<Self>());
-        assert!(align_of::<T>() <= align_of::<Self>());
+        assert!(align_of::<T>() == align_of::<Self>());
         assert!(!std::mem::needs_drop::<T>());
     };
 
@@ -685,10 +724,12 @@ impl<T, const WORDS: usize> Sealed<T, WORDS> {
         let both = Both {
             value: ManuallyDrop::new(value),
         };
-        // SAFETY: it is as large, and any bytes are words that may have no value. They keep
-        // what a pointer in them may be used for, which starts where a word does.
+        // SAFETY: the words are as large as the `T`, and any bytes are words that may have no
+        // value. They keep what a pointer in them may be used for, which starts where a word
+        // does.
         let words = unsafe { both.words };
         Self {
+            align: [],
             words,
             of: PhantomData,
         }
@@ -697,29 +738,43 @@ impl<T, const WORDS: usize> Sealed<T, WORDS> {
     /// For a `Sealed` that is not there yet, whose address is known.
     pub(super) const fn get(&self) -> &T {
         const { Self::FITS };
-        // SAFETY: there is a `T` in there, and it is aligned as one.
+        // SAFETY: there is a `T` in the words, which are all of `self`, and `self` has the
+        // alignment of a `T`.
         unsafe { &*(&raw const *self as *const T) }
     }
 
     pub(super) const fn all(of: &[Self]) -> &[T] {
         const { Self::FITS };
-        // SAFETY: as above, for each of them.
+        // SAFETY: as above, for each of them. They have the size of a `T`, so each is where
+        // the slice has it.
         unsafe { std::slice::from_raw_parts(of.as_ptr().cast::<T>(), of.len()) }
     }
 }
 
-impl<T: Copy, const WORDS: usize> Clone for Sealed<T, WORDS> {
+impl<T: Copy, const WORDS: usize, const ALIGN: usize> Clone for Sealed<T, WORDS, ALIGN>
+where
+    Align<ALIGN>: Aligned,
+{
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: Copy, const WORDS: usize> Copy for Sealed<T, WORDS> {}
+impl<T: Copy, const WORDS: usize, const ALIGN: usize> Copy for Sealed<T, WORDS, ALIGN> where
+    Align<ALIGN>: Aligned
+{
+}
 
 // SAFETY: it is a `T`, and gives access to nothing else.
-unsafe impl<T: Send, const WORDS: usize> Send for Sealed<T, WORDS> {}
+unsafe impl<T: Send, const WORDS: usize, const ALIGN: usize> Send for Sealed<T, WORDS, ALIGN> where
+    Align<ALIGN>: Aligned
+{
+}
 // SAFETY: as above.
-unsafe impl<T: Sync, const WORDS: usize> Sync for Sealed<T, WORDS> {}
+unsafe impl<T: Sync, const WORDS: usize, const ALIGN: usize> Sync for Sealed<T, WORDS, ALIGN> where
+    Align<ALIGN>: Aligned
+{
+}
 
 /// What there is of a [`HeldTable`] without its type.
 pub(super) struct HeldHead {

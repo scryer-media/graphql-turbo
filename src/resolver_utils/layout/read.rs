@@ -749,8 +749,9 @@ impl<T> NotDropped for Dropped<T> {}
 /// Everything there is to know of an input object, as [`HeldTable`] is for an object.
 #[doc(hidden)]
 pub struct ReadTable<const N: usize> {
-    pub(super) head: Sealed<ReadHead, { words::<ReadHead>() }>,
-    pub(super) fields: [Sealed<ReadField, { words::<ReadField>() }>; N],
+    pub(super) head: Sealed<ReadHead, { words::<ReadHead>() }, { align_of::<ReadHead>() }>,
+    pub(super) fields:
+        [Sealed<ReadField, { words::<ReadField>() }, { align_of::<ReadField>() }>; N],
 }
 
 /// What there is of a [`ReadTable`] without its type.
@@ -818,8 +819,9 @@ pub const unsafe fn read_table<
     };
     ReadTable {
         head: Sealed::new(head),
-        // SAFETY: each `Sealed` is what is in it.
-        fields: unsafe { *(&raw const fields as *const [Sealed<ReadField, _>; N]) },
+        // SAFETY: each `Sealed` has the size and the alignment of what is in it, which `all`
+        // above does not compile without, and any bytes are one.
+        fields: unsafe { *(&raw const fields as *const [Sealed<ReadField, _, _>; N]) },
     }
 }
 

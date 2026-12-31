@@ -242,6 +242,15 @@ reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDD
 
 - The Chinese translation of the book. The book is in English.
 
+## [2.0.1]
+
+### Fixed
+
+- An `InputObject` compiles on ARM with 32 bits, such as `armv7-linux-androideabi`. It was
+  the compile error `align_of::<T>() <= align_of::<Self>()` in a constant of the library.
+- A `DataLoader` with several key types keeps their requests in eight lists on targets with
+  32 bits as well. They were all in one.
+
 ## [2.0.0]
 
 This is what changed since 1.0.0. An application on async-graphql 7.x or 8.0.0-rc.5 has the
