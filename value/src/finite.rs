@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! Finds a float that JSON has no text for in what a type serializes as.
+//! Finds a float that JSON has no text for in what a type serializes as, and whether there
+//! is room for all of it.
 
 use std::fmt::{self, Display};
 
@@ -13,16 +14,28 @@ use serde_core::{
     },
 };
 
-/// Whether every float in it is finite. JSON libraries write `null` for one that
-/// is not. What a type fails with itself is not for here: writing it fails too.
-pub(crate) fn is_finite<T: Serialize + ?Sized>(value: &T) -> bool {
-    !matches!(value.serialize(Finite), Err(Stop::NotFinite))
+use crate::room;
+
+/// Whether every float in it is finite, and there is [`room`] for the JSON. The libraries
+/// write `null` for a float that is not, and write as much as there is. What a type fails
+/// with itself is not for here: writing it fails too.
+pub(crate) fn can_be_written<T: Serialize + ?Sized>(value: &T) -> bool {
+    !matches!(value.serialize(Finite), Err(Stop::NotFinite | Stop::NoRoom))
+}
+
+fn take(bytes: usize) -> Seen {
+    if room::take(bytes) {
+        Ok(())
+    } else {
+        Err(Stop::NoRoom)
+    }
 }
 
 /// Why the search ended early.
 #[derive(Debug)]
 enum Stop {
     NotFinite,
+    NoRoom,
     Custom,
 }
 
@@ -40,16 +53,16 @@ impl ser::Error for Stop {
     }
 }
 
-/// Looks at floats and writes nothing.
+/// Looks at floats, counts and writes nothing.
 struct Finite;
 
 type Seen<T = ()> = Result<T, Stop>;
 
 macro_rules! passed {
-    ($($name:ident $ty:ty;)*) => {$(
+    ($($name:ident $ty:ty, $bytes:expr;)*) => {$(
         #[inline]
-        fn $name(self, _value: $ty) -> Seen {
-            Ok(())
+        fn $name(self, value: $ty) -> Seen {
+            take($bytes(value))
         }
     )*};
 }
@@ -66,21 +79,21 @@ impl Serializer for Finite {
     type SerializeStructVariant = Self;
 
     passed! {
-        serialize_bool bool;
-        serialize_i8 i8;
-        serialize_i16 i16;
-        serialize_i32 i32;
-        serialize_i64 i64;
-        serialize_i128 i128;
-        serialize_u8 u8;
-        serialize_u16 u16;
-        serialize_u32 u32;
-        serialize_u64 u64;
-        serialize_u128 u128;
-        serialize_char char;
-        serialize_str &str;
-        serialize_bytes &[u8];
-        serialize_unit_struct &'static str;
+        serialize_bool bool, |_| 4;
+        serialize_i8 i8, |_| 1;
+        serialize_i16 i16, |_| 1;
+        serialize_i32 i32, |_| 1;
+        serialize_i64 i64, |_| 1;
+        serialize_i128 i128, |_| 1;
+        serialize_u8 u8, |_| 1;
+        serialize_u16 u16, |_| 1;
+        serialize_u32 u32, |_| 1;
+        serialize_u64 u64, |_| 1;
+        serialize_u128 u128, |_| 1;
+        serialize_char char, |_| 3;
+        serialize_str &str, |text: &str| text.len() + 2;
+        serialize_bytes &[u8], |bytes: &[u8]| bytes.len().saturating_mul(2);
+        serialize_unit_struct &'static str, |_| 4;
     }
 
     #[inline]
@@ -91,7 +104,7 @@ impl Serializer for Finite {
     #[inline]
     fn serialize_f64(self, value: f64) -> Seen {
         if value.is_finite() {
-            Ok(())
+            take(1)
         } else {
             Err(Stop::NotFinite)
         }
@@ -99,12 +112,13 @@ impl Serializer for Finite {
 
     #[inline]
     fn collect_str<T: Display + ?Sized>(self, _value: &T) -> Seen {
-        Ok(())
+        // How long the text is, only writing it tells. These are dates and the like.
+        take(2)
     }
 
     #[inline]
     fn serialize_none(self) -> Seen {
-        Ok(())
+        take(4)
     }
 
     #[inline]
@@ -114,7 +128,7 @@ impl Serializer for Finite {
 
     #[inline]
     fn serialize_unit(self) -> Seen {
-        Ok(())
+        take(4)
     }
 
     #[inline]
@@ -122,9 +136,9 @@ impl Serializer for Finite {
         self,
         _name: &'static str,
         _index: u32,
-        _variant: &'static str,
+        variant: &'static str,
     ) -> Seen {
-        Ok(())
+        take(variant.len() + 2)
     }
 
     #[inline]
@@ -148,6 +162,7 @@ impl Serializer for Finite {
         _variant: &'static str,
         value: &T,
     ) -> Seen {
+        take(1)?;
         value.serialize(self)
     }
 
@@ -183,7 +198,11 @@ impl Serializer for Finite {
     }
 
     #[inline]
-    fn serialize_struct(self, _name: &'static str, _len: usize) -> Seen<Self> {
+    fn serialize_struct(self, name: &'static str, _len: usize) -> Seen<Self> {
+        // The text of a library's own number or JSON is written without quotes.
+        if name.starts_with("$serde_json::private::") || name.starts_with("$sonic_rs::") {
+            room::give_back(3);
+        }
         Ok(self)
     }
 
@@ -207,6 +226,8 @@ macro_rules! items {
 
             #[inline]
             fn $item<T: Serialize + ?Sized>(&mut self, $(_name: $name,)? value: &T) -> Seen {
+                // At least a comma or a bracket.
+                take(1)?;
                 value.serialize(Self)
             }
 
@@ -233,6 +254,7 @@ impl SerializeMap for Finite {
 
     #[inline]
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Seen {
+        take(2)?;
         key.serialize(Self)
     }
 

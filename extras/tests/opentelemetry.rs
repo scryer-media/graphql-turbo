@@ -237,6 +237,20 @@ async fn values_are_there_if_they_are_asked_for() {
     assert!(errors.iter().any(|line| line == expected), "{errors:?}");
 }
 
+/// A client may choose a long one, and there is one for each field that is being resolved.
+#[tokio::test]
+async fn the_name_of_a_span_is_short() {
+    let alias = "a".repeat(4096);
+    let told = told(
+        |extension| extension,
+        Request::new(format!("{{ {alias}: fails {{ name }} }}")),
+    )
+    .await;
+    let name = format!("{}\u{2026}: in ", "a".repeat(512));
+    let spans = told.iter().filter(|line| line.starts_with(&name));
+    assert_eq!(spans.count(), 1, "{told:?}");
+}
+
 /// A scalar has no span, and what goes wrong before there is a field has none either.
 #[tokio::test]
 async fn an_error_without_a_span_of_its_own_is_told() {

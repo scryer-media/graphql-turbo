@@ -3,7 +3,7 @@
 
 //! Where in a query something is.
 
-use std::fmt::{self, Display, Formatter};
+use std::fmt::{self, Display, Formatter, Write};
 
 use serde_core::ser::{Serialize, SerializeSeq, Serializer};
 
@@ -65,7 +65,58 @@ impl Display for QueryPathNode<'_> {
     }
 }
 
+/// How long the text of a path is that is kept for each field while it is resolved. The
+/// client chooses the names in it.
+const SHORT: usize = 512;
+
+/// A path, or how it begins if it is long.
+struct Shortened<'a>(&'a QueryPathNode<'a>);
+
+/// Text that ends where there is no more room.
+struct UpTo<'f, 'g> {
+    out: &'f mut Formatter<'g>,
+    room: usize,
+    is_cut: bool,
+}
+
+impl Write for UpTo<'_, '_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if let Some(room) = self.room.checked_sub(text.len()) {
+            self.room = room;
+            return self.out.write_str(text);
+        }
+        let mut end = self.room;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.out.write_str(text.get(..end).unwrap_or_default())?;
+        self.out.write_str("\u{2026}")?;
+        self.is_cut = true;
+        // So that no more of the path is looked at.
+        Err(fmt::Error)
+    }
+}
+
+impl Display for Shortened<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let mut out = UpTo {
+            out: f,
+            room: SHORT,
+            is_cut: false,
+        };
+        let written = write!(out, "{}", self.0);
+        if out.is_cut { Ok(()) } else { written }
+    }
+}
+
 impl<'a> QueryPathNode<'a> {
+    /// The text of the path for a trace, which has one for each field that is being resolved:
+    /// at most its first 512 bytes.
+    #[doc(hidden)]
+    pub fn shortened(&self) -> impl Display {
+        Shortened(self)
+    }
+
     /// Get the current field name.
     ///
     /// This traverses all the parents of the node until it finds one that is a

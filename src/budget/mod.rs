@@ -5,6 +5,8 @@
 
 mod ahead;
 pub(crate) mod connection;
+#[cfg(feature = "resolvers")]
+mod defaults;
 mod held;
 pub(crate) mod input;
 mod planned;
@@ -20,6 +22,8 @@ use std::sync::{
 };
 
 pub(crate) use self::ahead::Ahead;
+#[cfg(feature = "resolvers")]
+pub(crate) use self::defaults::Defaults;
 #[cfg(feature = "incremental-delivery")]
 pub(crate) use self::held::HeldMemory;
 pub(crate) use self::held::{Held, HeldValues};
@@ -29,7 +33,7 @@ pub(crate) use self::planned::Selected;
 #[cfg(feature = "incremental-delivery")]
 pub(crate) use self::response::Reserved;
 pub(crate) use self::response::{
-    Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, KeptText, length_of,
+    Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, KeptText, TOO_LARGE, length_of,
 };
 pub(crate) use self::validation::{Stepped, Steps, Walked};
 pub(crate) use self::weight::{SMALL_ROOM, literal_weight, room_weight, text_weight, weight};

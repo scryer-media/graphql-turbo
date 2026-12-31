@@ -9,8 +9,8 @@ use std::sync::{
 use graphql_turbo_value::{__private::Key, Rendered};
 
 use crate::parser::__private::plan::{
-    Difference, Guards, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
-    NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
+    Counted, Difference, Guards, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS,
+    Made, NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
 };
 use crate::{
     Context, ContextBase, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
@@ -194,6 +194,16 @@ impl<'a> WriteScope<'a> {
         meter.counters.noted(self.limits)
     }
 
+    /// Whether there is room for `count` values of at least `each` bytes, commas included. If
+    /// not, the response is refused, before anything is made for each of them.
+    pub(super) fn has_room_for(&self, count: usize, each: usize) -> bool {
+        let has_room = count.saturating_mul(each) <= self.bytes_left();
+        if !has_room {
+            self.query_env.meter().go_over(self.limits);
+        }
+        has_room
+    }
+
     /// Notes text that is kept while something is waited for: there may be many that are
     /// kept so.
     #[inline]
@@ -263,6 +273,10 @@ impl<'a> WriteScope<'a> {
         // A table has the name of its type, or the code that tells it, so the
         // name is only asked for once per table.
         match selection_set.plans.of_table(key) {
+            Some(plan) if self.query_env.tracks_plans() => {
+                self.note_plan(plan, &|| selection_set.plans.counted(key), false)?;
+                Ok(plan)
+            }
             Some(plan) => Ok(plan),
             None => self.first_plan(selection_set, object()),
         }
@@ -278,6 +292,7 @@ impl<'a> WriteScope<'a> {
         object: ObjectRef<'_>,
     ) -> ServerResult<&'s Plan> {
         let table = object.key();
+        let mut is_made_here = false;
         let plan = selection_set.plans.get_or_build(table, || {
             let name = object.type_name();
             // Only the root that stands in for the query has none.
@@ -299,13 +314,14 @@ impl<'a> WriteScope<'a> {
                         #[cfg(feature = "incremental-delivery")]
                         Later::MOST_IN_EACH_OTHER,
                     );
-                    plan.map(|plan| Made::Shared(Arc::new(plan)))
+                    plan.map(|(plan, counted)| (Made::Shared(Arc::new(plan)), counted))
                 })?;
                 if let Made::Shared(plan) = plan {
                     if is_there {
-                        self.count_planned(Selected::Fields, 1)?;
+                        self.count_planned(&mut Counted::default(), Selected::Fields, 1)?;
                     }
-                    return Ok(Made::Shared(plan.clone()));
+                    is_made_here = !is_there;
+                    return Ok((Made::Shared(plan.clone()), of_all.plans.counted(table)));
                 }
             }
             let plan = self.build(
@@ -315,14 +331,56 @@ impl<'a> WriteScope<'a> {
                 #[cfg(feature = "incremental-delivery")]
                 Later::MOST_IN_EACH_OTHER,
             );
-            plan.map(Made::Here)
-        });
-        plan.map(|plan| &**plan)
+            is_made_here = true;
+            plan.map(|(plan, counted)| (Made::Here(plan), counted))
+        })?;
+        if self.query_env.tracks_plans() {
+            let counted = || selection_set.plans.counted(table);
+            self.note_plan(plan, &counted, is_made_here)?;
+        }
+        Ok(plan)
+    }
+
+    /// Counts a plan that another request made as if this one had, once for the request. Only
+    /// if all that the operation can plan may be too much, see
+    /// [`QueryEnvInner::tracks_plans`](crate::context::QueryEnvInner::tracks_plans).
+    #[cold]
+    #[inline(never)]
+    fn note_plan(
+        &self,
+        plan: &Plan,
+        counted: &dyn Fn() -> Counted,
+        is_made_here: bool,
+    ) -> ServerResult<()> {
+        if !self.query_env.known_plans().insert(plan) || is_made_here {
+            return Ok(());
+        }
+        let Counted { fields, merged } = counted();
+        let ignored = &mut Counted::default();
+        let noted = self
+            .count_planned(ignored, Selected::Fields, fields as usize)
+            .and_then(|()| self.count_planned(ignored, Selected::Merged, merged as usize));
+        if noted.is_err() {
+            // The next event is refused as well.
+            self.query_env.known_plans().remove(plan);
+        }
+        noted
     }
 
     /// Notes what is planned before there is memory for it. An operation of which some is
-    /// not planned is not kept: another request would go on with it.
-    fn count_planned(&self, selected: Selected, count: usize) -> ServerResult<()> {
+    /// not planned is not kept: another request would go on with it. It is added to what the
+    /// plan is counted as.
+    fn count_planned(
+        &self,
+        counted: &mut Counted,
+        selected: Selected,
+        count: usize,
+    ) -> ServerResult<()> {
+        let so_far = match selected {
+            Selected::Fields => &mut counted.fields,
+            Selected::Merged => &mut counted.merged,
+        };
+        *so_far = so_far.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
         let counted = self.query_env.meter().plan(selected, count, self.limits);
         counted.map_err(|err| {
             self.query_env.prepared.let_go();
@@ -364,7 +422,7 @@ impl<'a> WriteScope<'a> {
         type_name: &str,
         object: ObjectRef<'_>,
         #[cfg(feature = "incremental-delivery")] room: usize,
-    ) -> ServerResult<Plan> {
+    ) -> ServerResult<(Plan, Counted)> {
         #[cfg(feature = "incremental-delivery")]
         let origins = match selection_set.plans.origins() {
             Some(Origins::AtOnce) => return self.build_at_once(selection_set, type_name, object),
@@ -375,12 +433,16 @@ impl<'a> WriteScope<'a> {
         let is_simple = origins.is_none() && only_fields(selection_set);
         #[cfg(not(feature = "incremental-delivery"))]
         let is_simple = only_fields(selection_set);
+        let mut counted = Counted::default();
         let selected = if is_simple {
             None
         } else {
             let mut selected = Fields {
                 fields: Vec::with_capacity(room_for(selection_set).max(Fields::FEW)),
                 index: None,
+                counted,
+                #[cfg(feature = "incremental-delivery")]
+                compared: crate::hash::HashSet::default(),
                 #[cfg(feature = "incremental-delivery")]
                 known: Known::default(),
             };
@@ -394,13 +456,14 @@ impl<'a> WriteScope<'a> {
                 let here = origins.map_or(&[][..], |(here, _)| here);
                 return self.build_groups((here, room), selected, type_name, object);
             }
+            counted = selected.counted;
             Some(selected.fields)
         };
         let count = match &selected {
             Some(fields) => fields.len(),
             None => selection_set.items.len(),
         };
-        self.count_planned(Selected::Fields, count.max(1))?;
+        self.count_planned(&mut counted, Selected::Fields, count.max(1))?;
         let mut planner = Planner::new(self, type_name, object, count);
         match selected {
             None => {
@@ -416,7 +479,7 @@ impl<'a> WriteScope<'a> {
                 }
             }
         }
-        Ok(planner.finish())
+        Ok((planner.finish(), counted))
     }
 
     /// The plan of an object with nothing left for later: what fragments with `@defer` ask
@@ -427,16 +490,18 @@ impl<'a> WriteScope<'a> {
         selection_set: &SelectionSet,
         type_name: &str,
         object: ObjectRef<'_>,
-    ) -> ServerResult<Plan> {
+    ) -> ServerResult<(Plan, Counted)> {
         let mut selected = Fields {
             fields: Vec::with_capacity(room_for(selection_set).max(Fields::FEW)),
             index: None,
+            counted: Counted::default(),
+            compared: crate::hash::HashSet::default(),
             known: Known::at_once(),
         };
         let spread = &mut UniqueNames::default();
         self.select(&selection_set.items, type_name, &mut selected, spread, None)?;
-        let count = selected.fields.len();
-        self.count_planned(Selected::Fields, count.max(1))?;
+        let (count, mut counted) = (selected.fields.len(), selected.counted);
+        self.count_planned(&mut counted, Selected::Fields, count.max(1))?;
         let places = Places::for_many(object, selected.fields.iter().map(Picked::name));
         let mut planner = Planner::new(self, type_name, object, count);
         for field in selected.fields {
@@ -449,7 +514,7 @@ impl<'a> WriteScope<'a> {
             }
             planner.add(places.as_ref(), field, conflict);
         }
-        Ok(planner.finish())
+        Ok((planner.finish(), counted))
     }
 
     /// The plan for `count` objects like this one, which has something left for later. Each
@@ -479,7 +544,9 @@ impl<'a> WriteScope<'a> {
         } else {
             0
         };
-        later.with_room(room, || {
+        let mut is_made_here = false;
+        let (plan, counted) = later.with_room(room, || {
+            is_made_here = true;
             self.query_env
                 .prepared
                 .grew(size_of::<Plan>() + Later::PLACES);
@@ -488,7 +555,11 @@ impl<'a> WriteScope<'a> {
             } else {
                 self.build(selection_set, &plan.type_name, object, room)
             }
-        })
+        })?;
+        if self.query_env.tracks_plans() {
+            self.note_plan(plan, &|| *counted, is_made_here)?;
+        }
+        Ok(plan)
     }
 
     /// Counts `count` objects of so many bytes that are resolved together, with their groups,
@@ -540,15 +611,16 @@ impl<'a> WriteScope<'a> {
         selected: Fields<'_>,
         type_name: &str,
         object: ObjectRef<'_>,
-    ) -> ServerResult<Plan> {
+    ) -> ServerResult<(Plan, Counted)> {
         let Fields {
             mut fields,
             mut known,
+            mut counted,
             ..
         } = selected;
         // Those that a fragment asks for were counted when they were found.
         let at_once = fields.iter().filter(|field| field.asked.is_at_once());
-        self.count_planned(Selected::Fields, at_once.count().max(1))?;
+        self.count_planned(&mut counted, Selected::Fields, at_once.count().max(1))?;
         let pieces = fields.iter().map(|field| field.asked.size());
         let prepared = &self.query_env.prepared;
         let places = fields.len() * Plans::PLACE;
@@ -593,7 +665,7 @@ impl<'a> WriteScope<'a> {
                 .push((at, group));
         }
         let later = Later::new(known.labels(), in_order(top));
-        Ok(plan(&sets.here, at_once, later))
+        Ok((plan(&sets.here, at_once, later), counted))
     }
 
     /// Adds the fields a selection set asks of an object, those in fragments
@@ -622,8 +694,12 @@ impl<'a> WriteScope<'a> {
                     // Many fragments may ask for the same fields, so each time counts.
                     #[cfg(feature = "incremental-delivery")]
                     if from.is_some() {
-                        self.count_planned(Selected::Fields, 1)?;
+                        self.count_planned(&mut selected.counted, Selected::Fields, 1)?;
                     }
+                    #[cfg(feature = "incremental-delivery")]
+                    let is_compared = from.is_some() && selected.is_compared(&field.node);
+                    #[cfg(not(feature = "incremental-delivery"))]
+                    let is_compared = false;
                     let Some(first) = selected.first(&field.node.response_key().node) else {
                         selected.add(field, from);
                         continue;
@@ -631,7 +707,7 @@ impl<'a> WriteScope<'a> {
                     #[cfg(feature = "incremental-delivery")]
                     first.ask(from);
                     // Even if there is nothing to add, an argument is not left out.
-                    if first.conflict.is_none() {
+                    if first.conflict.is_none() && !is_compared {
                         first.conflict = difference(&first.field.node, &field.node);
                     }
                     let more = &field.node.selection_set.node.items;
@@ -643,11 +719,14 @@ impl<'a> WriteScope<'a> {
                         Some(_) => 0,
                         None => first.field.node.selection_set.node.items.len(),
                     };
-                    self.count_planned(Selected::Merged, copied + more.len())?;
+                    let mut counted = Counted::default();
+                    self.count_planned(&mut counted, Selected::Merged, copied + more.len())?;
                     let items = &mut first.merged().node.selection_set.node.items;
                     items.to_mut().extend(more.iter().cloned());
                     #[cfg(feature = "incremental-delivery")]
                     first.asked.grow(more.len());
+                    let so_far = &mut selected.counted.merged;
+                    *so_far = so_far.saturating_add(counted.merged);
                     // The list is no longer the one in the query.
                     self.query_env.prepared.grew(2 * size_of_val(&**more));
                 }
@@ -708,7 +787,7 @@ impl<'a> WriteScope<'a> {
         selected: &mut Fields<'_>,
         from: From,
     ) -> ServerResult<From> {
-        self.count_planned(Selected::Fields, 1)?;
+        self.count_planned(&mut selected.counted, Selected::Fields, 1)?;
         Ok(Some(selected.known.defer(directive, from)))
     }
 
@@ -900,6 +979,12 @@ struct Fields<'s> {
     /// Where they are, by the name that they have in the response. Only once there
     /// are many, a few are found sooner without.
     index: Option<HashMap<Name, usize>>,
+    /// What was counted for them.
+    counted: Counted,
+    /// Where the fields are that were compared with the first ones of their names. A fragment
+    /// that is deferred many times is gone through as often, and has the same fields.
+    #[cfg(feature = "incremental-delivery")]
+    compared: crate::hash::HashSet<*const Field>,
     /// The fragments with `@defer`.
     #[cfg(feature = "incremental-delivery")]
     known: Known<'s>,
@@ -972,6 +1057,14 @@ impl<'s> Picked<'s> {
 
 impl<'s> Fields<'s> {
     const FEW: usize = 16;
+
+    /// Whether this very field was compared before. One without arguments and directives is
+    /// as soon compared as looked for.
+    #[cfg(feature = "incremental-delivery")]
+    fn is_compared(&mut self, field: &Field) -> bool {
+        let is_quick = field.arguments.is_empty() && field.directives.is_empty();
+        !is_quick && !self.compared.insert(field)
+    }
 
     /// The field that has the name in the response already.
     fn first(&mut self, key: &Name) -> Option<&mut Picked<'s>> {

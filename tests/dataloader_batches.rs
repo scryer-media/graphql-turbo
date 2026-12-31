@@ -438,3 +438,37 @@ async fn a_task_that_does_not_run_ends_the_load() {
     let rows = value!([{ "value": null }, { "value": null }]);
     assert_eq!(data, value!({ "rows": rows }));
 }
+
+/// Its keys are 0 to `count`, each of which has ten times itself.
+async fn load_all(loader: &DataLoader<Rows>, keys: impl IntoIterator<Item = i32>) -> usize {
+    let values = loader.load_many(keys).await.unwrap();
+    assert!(values.iter().all(|(key, value)| *value == key * 10));
+    values.len()
+}
+
+#[tokio::test]
+async fn many_keys_at_once_are_loaded_in_batches() {
+    for (most, count, batches) in [
+        (100, 250, vec![100, 100, 50]),
+        (100, 200, vec![100, 100]),
+        (100, 100, vec![100]),
+        (1, 3, vec![1, 1, 1]),
+    ] {
+        let (rows, loader) = rows(Now);
+        let loader = loader.max_batch_size(most).delay(Duration::ZERO);
+        assert_eq!(load_all(&loader, 0..count).await, count as usize);
+        let mut sizes = rows.0.lock().unwrap().clone();
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(sizes, batches, "{most} of {count}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_is_there_twice_is_loaded_once_in_all_batches() {
+    let (rows, loader) = rows(Now);
+    let loader = loader.max_batch_size(10).delay(Duration::ZERO);
+    let keys = (0..25).chain(0..25).chain(20..30);
+    assert_eq!(load_all(&loader, keys).await, 30);
+    assert_eq!(rows.0.lock().unwrap().iter().sum::<usize>(), 30);
+    assert!(rows.0.lock().unwrap().iter().all(|size| *size <= 10));
+}

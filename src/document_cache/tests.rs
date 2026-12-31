@@ -123,13 +123,10 @@ fn a_document_that_passed_both_is_checked_for_neither() {
 
 #[test]
 fn the_operations_of_a_document_pass_one_by_one() {
-    let query = "query A { value } query B { value b: value }";
+    // Each has one field that is asked for twice. What runs is counted in any case.
+    let query = "query A { value value } query B { b: value b: value }";
     let named = |name: &str| Request::new(query).operation_name(name);
-    let no_selection = Limits {
-        selections: 0,
-        ..Limits::default()
-    };
-    let too_many = || refused(ErrorCode::TooManySelections, 0);
+    let too_many = || refused(ErrorCode::TooManySelections, 1);
     for [first, second] in ORDERS {
         let mut schema = build().finish().unwrap();
         let mut send = |name, mode, limits| send(&mut schema, named(name), mode, limits);
@@ -138,10 +135,10 @@ fn the_operations_of_a_document_pass_one_by_one() {
             assert_eq!(send("A", first, Limits::default()), Ok(()));
             assert_eq!(send("B", second, Limits::default()), Ok(()));
         }
-        assert_eq!(send("A", first, no_selection), Ok(()));
-        assert_eq!(send("B", second, no_selection), Ok(()));
-        assert_eq!(send("B", first, no_selection), too_many());
-        assert_eq!(send("A", second, no_selection), too_many());
+        assert_eq!(send("A", first, one_selection()), Ok(()));
+        assert_eq!(send("B", second, one_selection()), Ok(()));
+        assert_eq!(send("B", first, one_selection()), too_many());
+        assert_eq!(send("A", second, one_selection()), too_many());
     }
 }
 

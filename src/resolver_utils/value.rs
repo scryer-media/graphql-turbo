@@ -3,12 +3,13 @@
 
 use std::future::Future;
 
-use graphql_turbo_value::__private::{Spot, TextRow};
+use graphql_turbo_value::__private::{Spot, TextRow, within_room};
 
 use crate::{
     ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
-    budget::CHARGED_AT_ONCE,
+    budget::{CHARGED_AT_ONCE, TOO_LARGE},
+    context::QueryEnv,
     parser::types::Field,
     resolver_utils::{
         WriteScope,
@@ -20,6 +21,7 @@ use crate::{
         pinned::Pinned,
         stage::Staged,
     },
+    validation::Limits,
 };
 
 pub(super) type BoxValue<'a> = Staged<Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>>;
@@ -158,8 +160,8 @@ pub(super) fn plain_value(
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
         }
-        Kind::Leaf(leaf) => leaf
-            .value()
+        Kind::Leaf(leaf) => within_room(ctx.limits().response_bytes, || leaf.value())
+            .ok_or_else(|| *scalar_too_long(ctx.query_env, ctx.limits()))?
             .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
         Kind::Short(scalar) => scalar
             .leaf()
@@ -361,23 +363,49 @@ pub(super) fn write_leaf(view: &View<'_>, scope: &WriteScope<'_>, out: &mut Json
         Kind::Float(value) => return out.float(*value).is_ok(),
         Kind::Str(value) => out.string(value),
         Kind::Enum(name) => out.string(name),
-        Kind::Leaf(leaf) => return write_scalar(*leaf, view.nullable, out),
+        Kind::Leaf(leaf) => return write_scalar(*leaf, view.nullable, scope, out),
         _ => return false,
     }
     true
 }
 
-/// Writes a scalar, unless it is null and must not be that.
-fn write_scalar(leaf: &dyn Leaf, nullable: bool, out: &mut JsonWriter) -> bool {
+/// Writes a scalar, unless it is null and must not be that. What it is made of can be short
+/// and its JSON long, so that is not to be made if it is more than there may be.
+fn write_scalar(
+    leaf: &dyn Leaf,
+    nullable: bool,
+    scope: &WriteScope<'_>,
+    out: &mut JsonWriter,
+) -> bool {
     let mark = out.mark();
-    if !leaf.write(out) {
-        return false;
+    match within_room(scope.limits().response_bytes, || leaf.write(out)) {
+        Some(true) => {}
+        Some(false) => return false,
+        None => {
+            // The response ends with the error, whatever is in it.
+            drop(scalar_too_long(scope.query_env, scope.limits()));
+            out.rollback(mark);
+            out.null();
+            return true;
+        }
     }
     if nullable || !out.is_null_since(mark) {
         return true;
     }
     out.rollback(mark);
     false
+}
+
+/// The error for a scalar that is longer than the whole response may be. It is noted as if it
+/// was there, so the response is refused wherever this goes.
+#[cold]
+#[inline(never)]
+fn scalar_too_long(env: &QueryEnv, limits: &Limits) -> Box<ServerError> {
+    let meter = env.meter();
+    meter.go_over(limits);
+    let code = ErrorCode::ResponseTooLarge;
+    let refused = meter.counters.noted(limits).err();
+    refused.unwrap_or_else(|| Box::new(limits.refuse(code, TOO_LARGE, None, None)))
 }
 
 pub(super) fn write_in<F: Form>(

@@ -1033,7 +1033,7 @@ macro_rules! resolve_called {
         let returned = if batch {
             Err(returned)
         } else {
-            returned.into_value()
+            returned.into_value(ctx.limits().response_bytes)
         };
         match returned {
             Ok(value) => Ok(value),
@@ -1219,8 +1219,8 @@ async fn call_field<'a>(
         Source::Flattened => {
             let inputs = way.guarded_inputs(planned);
             let value = match *planned.parts {
-                [number] => run_flattened(object, number, inputs, ctx, told),
-                _ => run_named(object, inputs, ctx, told),
+                [number] => run_flattened(object, number, inputs, ctx, told, 0),
+                _ => run_named(object, inputs, ctx, told, 0),
             };
             return value.await.map(Called::Done);
         }
@@ -1230,7 +1230,9 @@ async fn call_field<'a>(
     };
     let Some(part) = any_part_of(object, planned) else {
         let inputs = way.guarded_inputs(planned);
-        return run_named(object, inputs, ctx, told).await.map(Called::Done);
+        return run_named(object, inputs, ctx, told, 0)
+            .await
+            .map(Called::Done);
     };
     let (guards, takes) = (planned.guards, planned.takes);
     let returned = if guards.inputs() {
@@ -1407,15 +1409,26 @@ pub(super) fn finish_list<'a>(
     }))
 }
 
+/// How many flattened or merged objects may be in each other, on the way to a field.
+const MOST_FLATTENED: u8 = 32;
+
 /// Resolves the field an object has by the name in `ctx`, when the plan does not
-/// say where it is. `inputs` is as in [`ask_guards`].
+/// say where it is. `inputs` is as in [`ask_guards`]. The object is in so many others that
+/// do not have the field.
 fn run_named<'a>(
     object: ObjectRef<'a>,
     inputs: Option<&'a str>,
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
+    depth: u8,
 ) -> BoxFieldResult<'a> {
     Box::pin(async move {
+        // A flattened resolver may return its own object again, and then this has no end.
+        if depth > MOST_FLATTENED {
+            let code = ErrorCode::InternalServerError;
+            let message = "The flattened objects of the type are in each other too deep.";
+            return Err(ServerError::coded(code, message, Some(ctx.item.pos)));
+        }
         if let Located::Here(place) = locate(object, ctx.item.node.name.node.as_str()) {
             let mut part = object;
             for number in &place.parts {
@@ -1439,7 +1452,7 @@ fn run_named<'a>(
         let registry = &ctx.schema_env.registry;
         let resolvers = match table.flattened_owner(registry, name) {
             FlattenedOwner::Resolver(number) => {
-                return run_flattened(object, number, inputs, ctx, told).await;
+                return run_flattened(object, number, inputs, ctx, told, depth).await;
             }
             FlattenedOwner::Nobody => 0,
             FlattenedOwner::Unknown => table.all_flattened(),
@@ -1450,13 +1463,13 @@ fn run_named<'a>(
                 .into_object()
                 .map_err(|err| err.into_server_error(ctx.item.pos))?;
             if let Some(part) = part
-                && let Some(value) = run_named(part, inputs, ctx, told).await?
+                && let Some(value) = run_named(part, inputs, ctx, told, depth + 1).await?
             {
                 return Ok(Some(value));
             }
         }
         for number in 0..resolvers {
-            if let Some(value) = run_flattened(object, number, inputs, ctx, told).await? {
+            if let Some(value) = run_flattened(object, number, inputs, ctx, told, depth).await? {
                 return Ok(Some(value));
             }
         }
@@ -1472,6 +1485,7 @@ fn run_flattened<'a>(
     inputs: Option<&'a str>,
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
+    depth: u8,
 ) -> BoxFieldResult<'a> {
     Box::pin(async move {
         // The slot is for the guard of a field, which is not asked here.
@@ -1482,7 +1496,7 @@ fn run_flattened<'a>(
         let returned = object.flattened(number, ctx).wait(ctx).await?;
         let view = returned.as_view();
         match view.as_object() {
-            Some(part) => run_named(part, inputs, ctx, told).await,
+            Some(part) => run_named(part, inputs, ctx, told, depth + 1).await,
             None => Ok(None),
         }
     })

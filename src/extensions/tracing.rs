@@ -282,7 +282,7 @@ impl Extension for TracingExtension {
             target: "graphql_turbo::graphql",
             Level::DEBUG,
             "field",
-            path = %info.path_node,
+            path = %info.path_node.shortened(),
             parent_type = info.parent_type,
             return_type = info.return_type,
         );

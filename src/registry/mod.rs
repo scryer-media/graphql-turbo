@@ -2060,104 +2060,15 @@ impl Registry {
 
     #[cfg(feature = "resolvers")]
     pub(crate) fn find_visible_types(&self, ctx: &Context<'_>) -> HashSet<&str> {
-        let mut visible_types = HashSet::default();
-
-        fn traverse_field<'a>(
-            ctx: &Context<'_>,
-            registry: &'a Registry,
-            visible_types: &mut HashSet<&'a str>,
-            field: &'a MetaField,
-        ) {
-            if !is_visible(ctx, field.visible()) {
-                return;
-            }
-
-            let type_name = MetaTypeName::concrete_typename(field.ty());
-            traverse_type(ctx, registry, visible_types, type_name);
-            // Without its type the field is left out, and its arguments are with it.
-            if !visible_types.contains(type_name) {
-                return;
-            }
-            for arg in field.args().values() {
-                traverse_input_value(ctx, registry, visible_types, arg);
-            }
-        }
-
-        fn traverse_input_value<'a>(
-            ctx: &Context<'_>,
-            registry: &'a Registry,
-            visible_types: &mut HashSet<&'a str>,
-            input_value: &'a MetaInputValue,
-        ) {
-            if !is_visible(ctx, input_value.visible()) {
-                return;
-            }
-
-            traverse_type(
-                ctx,
-                registry,
-                visible_types,
-                MetaTypeName::concrete_typename(input_value.ty()),
-            );
-        }
-
-        fn traverse_type<'a>(
-            ctx: &Context<'_>,
-            registry: &'a Registry,
-            visible_types: &mut HashSet<&'a str>,
-            type_name: &'a str,
-        ) {
-            if visible_types.contains(type_name) {
-                return;
-            }
-
-            if let Some(ty) = registry.types.get(type_name) {
-                if !ty.is_visible(ctx) {
-                    return;
-                }
-
-                visible_types.insert(type_name);
-                for name in registry.implements.get(type_name).into_iter().flatten() {
-                    traverse_type(ctx, registry, visible_types, name);
-                }
-                match ty {
-                    MetaType::Object { fields, .. } => {
-                        for field in fields.values() {
-                            traverse_field(ctx, registry, visible_types, field);
-                        }
-                    }
-                    MetaType::Interface {
-                        fields,
-                        possible_types,
-                        ..
-                    } => {
-                        for field in fields.values() {
-                            traverse_field(ctx, registry, visible_types, field);
-                        }
-                        for type_name in possible_types.iter() {
-                            traverse_type(ctx, registry, visible_types, type_name);
-                        }
-                    }
-                    MetaType::Union { possible_types, .. } => {
-                        for type_name in possible_types.iter() {
-                            traverse_type(ctx, registry, visible_types, type_name);
-                        }
-                    }
-                    MetaType::InputObject { input_fields, .. } => {
-                        for field in input_fields.values() {
-                            traverse_input_value(ctx, registry, visible_types, field);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
+        let mut found = VisibleTypes {
+            registry: self,
+            ctx,
+            types: HashSet::default(),
+            left: Vec::new(),
+        };
         for directive in self.directives.values() {
             if is_visible(ctx, directive.visible) {
-                for arg in directive.args.values() {
-                    traverse_input_value(ctx, self, &mut visible_types, arg);
-                }
+                found.add_input_values(&directive.args);
             }
         }
 
@@ -2166,27 +2077,28 @@ impl Registry {
             .chain(self.mutation_type.iter())
             .chain(self.subscription_type.iter())
         {
-            traverse_type(ctx, self, &mut visible_types, type_name);
+            found.add(type_name);
         }
 
         for ty in self.types.values().filter(|ty| !ty.keys().is_empty()) {
-            traverse_type(ctx, self, &mut visible_types, ty.name());
+            found.add(ty.name());
         }
+        found.go_on();
 
         for ty in self.types.values() {
             if let MetaType::Interface { possible_types, .. } = ty
                 && ty.is_visible(ctx)
-                && !visible_types.contains(ty.name())
+                && !found.types.contains(ty.name())
+                && possible_types
+                    .iter()
+                    .any(|name| found.types.contains(name.as_ref()))
             {
-                for type_name in possible_types.iter() {
-                    if visible_types.contains(type_name.as_ref()) {
-                        traverse_type(ctx, self, &mut visible_types, ty.name());
-                        break;
-                    }
-                }
+                found.add(ty.name());
+                found.go_on();
             }
         }
 
+        let visible_types = found.types;
         self.types
             .values()
             .filter_map(|ty| {
@@ -2198,6 +2110,88 @@ impl Registry {
                 }
             })
             .collect()
+    }
+}
+
+/// Finds the types that a request may see. Types can be in each other as deep as there are
+/// types, so those to look into are in a list and not on the stack.
+#[cfg(feature = "resolvers")]
+struct VisibleTypes<'a, 'c> {
+    registry: &'a Registry,
+    ctx: &'c Context<'c>,
+    types: HashSet<&'a str>,
+    /// Those of them that were not looked into.
+    left: Vec<&'a MetaType>,
+}
+
+#[cfg(feature = "resolvers")]
+impl<'a> VisibleTypes<'a, '_> {
+    /// Adds a type if it may be seen, and says whether it may.
+    fn add(&mut self, name: &'a str) -> bool {
+        if self.types.contains(name) {
+            return true;
+        }
+        let ty = self.registry.types.get(name);
+        let Some(ty) = ty.filter(|ty| ty.is_visible(self.ctx)) else {
+            return false;
+        };
+        self.types.insert(name);
+        self.left.push(ty);
+        true
+    }
+
+    fn add_input_values(&mut self, values: &'a IndexMap<Text, MetaInputValue>) {
+        for value in values.values() {
+            if is_visible(self.ctx, value.visible()) {
+                self.add(MetaTypeName::concrete_typename(value.ty()));
+            }
+        }
+    }
+
+    fn add_fields(&mut self, fields: &'a IndexMap<Text, MetaField>) {
+        for field in fields.values() {
+            // Without its type the field is left out, and its arguments are with it.
+            if is_visible(self.ctx, field.visible())
+                && self.add(MetaTypeName::concrete_typename(field.ty()))
+            {
+                self.add_input_values(field.args());
+            }
+        }
+    }
+
+    /// Adds all that is in the types.
+    fn go_on(&mut self) {
+        while let Some(ty) = self.left.pop() {
+            for name in self
+                .registry
+                .implements
+                .get(ty.name())
+                .into_iter()
+                .flatten()
+            {
+                self.add(name);
+            }
+            match ty {
+                MetaType::Object { fields, .. } => self.add_fields(fields),
+                MetaType::Interface {
+                    fields,
+                    possible_types,
+                    ..
+                } => {
+                    self.add_fields(fields);
+                    for name in possible_types.iter() {
+                        self.add(name);
+                    }
+                }
+                MetaType::Union { possible_types, .. } => {
+                    for name in possible_types.iter() {
+                        self.add(name);
+                    }
+                }
+                MetaType::InputObject { input_fields, .. } => self.add_input_values(input_fields),
+                MetaType::Scalar { .. } | MetaType::Enum { .. } => {}
+            }
+        }
     }
 }
 

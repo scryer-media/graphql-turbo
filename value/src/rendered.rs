@@ -24,7 +24,7 @@ use crate::{
     escape::{self, TextRow},
     json,
     key::Key,
-    write_quoted,
+    room, write_quoted,
 };
 
 /// A value that is already JSON text.
@@ -177,7 +177,7 @@ fn object_len(fields: usize) -> usize {
 /// How long a key is in JSON, with its colon and with the comma or the brace after its
 /// value.
 fn key_len(name: &str) -> usize {
-    name.len() + 4
+    json::str_len(name) + 2
 }
 
 fn length_of(holes: &[Hole]) -> usize {
@@ -264,7 +264,7 @@ impl Rendered {
         out
     }
 
-    /// How long the text is, or a little less when it has values that are not text.
+    /// How long the text is.
     #[doc(hidden)]
     #[must_use]
     pub fn size(&self) -> usize {
@@ -577,6 +577,9 @@ struct Content<'a>(&'a Rendered);
 impl Serialize for Content<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let HandOver::Wanted = HAND_OVER.replace(HandOver::No) {
+            if !room::take(self.0.len()) {
+                return Err(S::Error::custom("no room"));
+            }
             HAND_OVER.set(HandOver::Given(self.0.clone()));
             return serializer.serialize_unit();
         }
@@ -863,7 +866,8 @@ impl JsonWriter {
     ///
     /// # Errors
     ///
-    /// When `to_value` fails. Nothing is written then.
+    /// When `to_value` fails, or the value is longer than a response may be. Nothing is
+    /// written then.
     pub fn serialize<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), SerializerError> {
         if value.serialize(crate::leaf::Leaf(self)).is_err() {
             self.value(&crate::to_value(value)?);
@@ -1293,8 +1297,7 @@ impl ConstValue {
         }
     }
 
-    /// How long the JSON is, but for what is escaped in a string: that takes a little
-    /// more.
+    /// How long the JSON is.
     #[doc(hidden)]
     #[must_use]
     pub fn json_len(&self) -> usize {
@@ -1313,8 +1316,8 @@ impl ConstValue {
             ConstValue::Null => 4,
             ConstValue::Boolean(value) => 5 - usize::from(*value),
             ConstValue::Number(number) => number.with_text(str::len),
-            ConstValue::String(text) => text.len() + 2,
-            ConstValue::Enum(name) => name.len() + 2,
+            ConstValue::String(text) => json::str_len(text),
+            ConstValue::Enum(name) => json::str_len(name),
             ConstValue::Binary(bytes) => {
                 let digits = |byte: &u8| 1 + usize::from(*byte > 9) + usize::from(*byte > 99);
                 list_len(bytes.len()) + bytes.iter().map(digits).sum::<usize>()

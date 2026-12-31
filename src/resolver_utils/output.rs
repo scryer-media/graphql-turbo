@@ -9,13 +9,15 @@
 
 use std::{future::Future, pin::Pin, task::Poll};
 
+use graphql_turbo_value::__private::within_room;
+
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::NamedObject;
 use crate::{
     Context, Error, ErrorCode, Guard, InputObjectType, InputType, JsonWriter, Name, Number,
     OutputType, ScalarType, ServerError, ServerResult, Value,
     base::ResolverError,
-    budget::{Charged, HeldValues},
+    budget::{Charged, HeldValues, TOO_LARGE},
     context::Argument,
     resolver_utils::{
         ContainerType, HeldObject, ObjectRef, Source, Supplied,
@@ -26,6 +28,7 @@ use crate::{
         pinned::{Pinned, keep, pin, pin_waiter},
     },
     types::ShortScalar,
+    validation::Limits,
 };
 
 /// A value that can go into a response. The derive macros implement it.
@@ -383,18 +386,22 @@ impl<'a> View<'a> {
     }
 
     /// The cursors of the first and the last edge, if this shows the edges of a
-    /// connection.
+    /// connection. Nothing here knows the request, so each may be as long as a response is
+    /// unless a schema says otherwise.
     pub(crate) fn ends_of_page(&self) -> Result<[Option<String>; 2], Error> {
         let Kind::Slice(edges) = self.kind else {
             return Ok([None, None]);
         };
+        let most = Limits::DEFAULT.response_bytes;
         let cursor = |index| -> Result<_, Error> {
             let Kind::Object(edge) = edges.at(index).kind else {
                 return Ok(None);
             };
             // Of the fields of an edge, the cursor is the second.
             match edge.held(1).kind {
-                Kind::Leaf(cursor) => match cursor.value()? {
+                Kind::Leaf(cursor) => match within_room(most, || cursor.value())
+                    .ok_or_else(|| Error::coded(ErrorCode::ResponseTooLarge, TOO_LARGE))??
+                {
                     Value::String(cursor) => Ok(Some(cursor)),
                     _ => Ok(None),
                 },
@@ -547,8 +554,9 @@ impl<'a> Returned<'a> {
         Self(self.0.nullable())
     }
 
-    /// The value itself, if nothing has to be asked of it.
-    pub(super) fn into_value(self) -> Result<Value, Self> {
+    /// The value itself, if nothing has to be asked of it and its JSON has at most about
+    /// `most` bytes.
+    pub(super) fn into_value(self, most: usize) -> Result<Value, Self> {
         let Self(View { kind, nullable }) = self;
         // One that is null and must not be that is an error.
         let may_be = |value: &Value| nullable || !matches!(value, Value::Null);
@@ -566,7 +574,7 @@ impl<'a> Returned<'a> {
             Kind::Number(value) => Value::Number(value),
             Kind::Value(value) if may_be(&value) => *value,
             Kind::Leaf(leaf)
-                if let Ok(value) = leaf.value()
+                if let Some(Ok(value)) = within_room(most, || leaf.value())
                     && may_be(&value) =>
             {
                 value
@@ -909,11 +917,12 @@ pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, 
         Ok(value) => value,
         Err(err) => return Err(err),
     };
+    // The default takes as much room as a value that is given.
+    if let Some(err) = value.spend_room(size_of::<T>(), 1) {
+        return Err(argument.refused(err));
+    }
     if argument.is_absent() {
         return Ok(None);
-    }
-    if let Some(err) = value.spend_argument(size_of::<T>()) {
-        return Err(argument.refused(err));
     }
     match T::read_value(&mut value) {
         Ok(value) => Ok(Some(value)),

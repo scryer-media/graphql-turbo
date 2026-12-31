@@ -115,6 +115,7 @@ fn join<K: EventKind>(member: &mut Member, view: K::View, ctx: &Context<'_>) {
             variables,
             limits: env.limits.clone(),
             own_values: env.requested().own_values(),
+            tracks_plans: env.tracks_plans(),
             has_many_fields: env.has_many_fields(),
             is_unchecked,
             key: key.clone(),
@@ -269,6 +270,7 @@ struct GroupResolver<K: EventKind> {
     variables: Variables,
     limits: Arc<Limits>,
     own_values: u32,
+    tracks_plans: bool,
     has_many_fields: bool,
     is_unchecked: bool,
     /// The name of the field in the response.
@@ -326,10 +328,11 @@ impl<K: EventKind> GroupResolver<K> {
         extensions.attach_query_data(SharedData::from(data));
         let requested = Requested::default();
         requested.set_own_values(self.own_values);
-        let has_seldom = self.has_many_fields || self.is_unchecked;
+        let has_seldom = self.has_many_fields || self.is_unchecked || self.tracks_plans;
         let seldom = has_seldom.then(|| {
             Box::new(Seldom {
                 has_many_fields: self.has_many_fields,
+                tracks_plans: self.tracks_plans,
                 #[cfg(feature = "dynamic-schema")]
                 is_unchecked: self.is_unchecked,
                 ..Seldom::default()

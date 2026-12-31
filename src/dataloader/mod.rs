@@ -572,7 +572,7 @@ impl Slot {
 
     /// Takes the next batch, if there are keys for it, and lets others join it
     /// if they may.
-    fn start(self: &Arc<Self>, mut state: MutexGuard<'_, SlotState>) -> Option<Loading> {
+    fn start(self: &Arc<Self>, state: &mut SlotState) -> Option<Loading> {
         let answer = state.take(&*self.loader)?;
         let id = if self.share.is_some() {
             Some(state.start_running(&answer))
@@ -596,12 +596,16 @@ fn in_list(at: usize) -> u32 {
 
 impl SlotState {
     /// Adds a key to the next batch unless a load that is running has it, one
-    /// that is no older than `share`. Returns where its value will be, and
-    /// whether that is in the next batch.
-    fn ask(&mut self, key: &dyn Key, share: Option<Duration>) -> (Place, bool) {
-        let hash = key.hash(&self.hasher);
+    /// that is no older than `share`. Of these only the first `running` are looked at.
+    /// Returns where its value will be, and whether that is in the next batch.
+    fn ask(
+        &mut self,
+        (hash, key): (u64, &dyn Key),
+        share: Option<Duration>,
+        running: usize,
+    ) -> (Place, bool) {
         if let Some(max_age) = share {
-            let running = self.running.iter().find_map(|running| {
+            let running = self.running.iter().take(running).find_map(|running| {
                 let young = running.started.elapsed() <= max_age;
                 let at = running.index.find(hash, key, running.answer.keys())?;
                 young.then_some((&running.answer, at))
@@ -736,12 +740,12 @@ impl Scheduled {
     /// Takes the batch, unless that has happened.
     fn start(&mut self) -> Option<Loading> {
         let answer = self.answer.take()?;
-        let state = lock(&self.slot.state);
+        let mut state = lock(&self.slot.state);
         let next = state.answer.as_ref();
         if !next.is_some_and(|next| Arc::ptr_eq(next, &answer)) {
             return None;
         }
-        self.slot.start(state)
+        self.slot.start(&mut state)
     }
 }
 
@@ -873,13 +877,11 @@ impl Schedule {
     /// Loads the batch if it is full, or schedules that when it is new.
     fn start(&self, slot: &Arc<Slot>, mut state: MutexGuard<'_, SlotState>, disable_cache: bool) {
         if state.waiting.len() >= self.max_batch_size {
-            let Some(loading) = slot.start(state) else {
-                return;
-            };
-            let task: BoxFuture<'static, ()> = Box::pin(loading.run(disable_cache));
-            #[cfg(feature = "tracing")]
-            let task = traced(task, info_span!("immediate_load"));
-            self.spawn(task);
+            let loading = slot.start(&mut state);
+            drop(state);
+            if let Some(loading) = loading {
+                self.load_now(loading, disable_cache);
+            }
         } else if !std::mem::replace(&mut state.scheduled, true) {
             let scheduled = Scheduled {
                 slot: slot.clone(),
@@ -902,6 +904,14 @@ impl Schedule {
         }
     }
 
+    /// Loads a batch that is full.
+    fn load_now(&self, loading: Loading, disable_cache: bool) {
+        let task: BoxFuture<'static, ()> = Box::pin(loading.run(disable_cache));
+        #[cfg(feature = "tracing")]
+        let task = traced(task, info_span!("immediate_load"));
+        self.spawn(task);
+    }
+
     /// Hands a task to the runtime. If that refuses it, the task is dropped,
     /// which ends the load.
     fn spawn(&self, task: BoxFuture<'static, ()>) {
@@ -920,42 +930,73 @@ impl Schedule {
         key: &dyn Key,
         disable_cache: bool,
     ) -> Place {
-        let (place, added) = state.ask(key, slot.share);
+        let hash = key.hash(&state.hasher);
+        let (place, added) = state.ask((hash, key), slot.share, usize::MAX);
         if added {
             self.start(slot, state, disable_cache);
         }
         place
     }
 
-    /// Asks for several keys, with their slot locked. `cached` looks for one in
-    /// the cache, keeps what it finds, and says whether it did.
+    /// Asks for several keys, with their slot locked. `all` is the list that has them.
+    /// `cached` looks for one in the cache, keeps what it finds, and says whether it did.
+    ///
+    /// A batch that is full is loaded, and the keys after that are in the next one.
     fn ask_all(
         &self,
         slot: &Arc<Slot>,
-        mut state: MutexGuard<'_, SlotState>,
-        keys: &mut dyn ExactSizeIterator<Item = &dyn Key>,
+        state: MutexGuard<'_, SlotState>,
+        (keys, all): (&mut dyn ExactSizeIterator<Item = &dyn Key>, &Keys),
         disable_cache: bool,
         cached: &mut dyn FnMut(&mut SlotState, usize) -> bool,
     ) -> Asked {
         let mut asked = Asked {
             answers: Vec::new(),
             within: Vec::with_capacity(keys.len()),
+            order: Vec::new(),
             seat: Seat::NEW,
         };
+        let mut full = Vec::new();
+        // After `full`, so that it is unlocked before one of these is dropped.
+        let mut state = state;
         let has_cache = state.cache.is_some();
+        // Where each key is first in `all`, if they may not all be in one batch: one that is
+        // there again is not loaded again.
+        let fits = state.waiting.len().saturating_add(keys.len()) <= self.max_batch_size;
+        let mut seen = (!fits).then(Index::default);
+        // A key of a batch that is filled here is found in `seen`, or was in it before.
+        let running = state.running.len().saturating_add(1);
         let mut any_added = false;
         for (at, key) in keys.enumerate() {
             if has_cache && cached(&mut state, at) {
                 asked.within.push(CACHED);
                 continue;
             }
-            let (place, added) = state.ask(key, slot.share);
+            let hash = key.hash(&state.hasher);
+            if let Some(seen) = &mut seen {
+                match seen.find(hash, key, all) {
+                    Some(first) if asked.repeat(first, &state) => continue,
+                    Some(_) => {}
+                    None => seen.add(hash, at),
+                }
+            }
+            let (place, added) = state.ask((hash, key), slot.share, running);
             asked.wait_for(place);
             any_added |= added;
+            if added && state.waiting.len() >= self.max_batch_size {
+                full.extend(slot.start(&mut state));
+                any_added = false;
+            }
         }
         if any_added {
             self.start(slot, state, disable_cache);
+        } else {
+            drop(state);
         }
+        for loading in full {
+            self.load_now(loading, disable_cache);
+        }
+        asked.sort();
         asked
     }
 }
@@ -966,6 +1007,9 @@ struct Asked {
     answers: Vec<Arc<Answer>>,
     /// For each key, which of the answers it is, and where the key is in that.
     within: Vec<(u32, u32)>,
+    /// The keys without those in the cache, in the order of their answers. Empty if there is
+    /// one answer at most.
+    order: Vec<u32>,
     /// For the last of the answers.
     seat: Seat,
 }
@@ -983,6 +1027,38 @@ impl Asked {
         self.within.push((in_list(which), at));
     }
 
+    /// Waits once more for what the key at `first` waits for, unless that is in the next
+    /// batch, which finds it itself.
+    fn repeat(&mut self, first: usize, state: &SlotState) -> bool {
+        let Some(&(which, at)) = self.within.get(first) else {
+            return false;
+        };
+        let Some(answer) = self.answers.get(place(which)) else {
+            return false;
+        };
+        let next = state.answer.as_ref();
+        if next.is_some_and(|next| Arc::ptr_eq(next, answer)) {
+            return false;
+        }
+        answer.repeat(place(at));
+        self.within.push((which, at));
+        true
+    }
+
+    /// Once all keys are there: each answer finds its own without a look at the others.
+    fn sort(&mut self) {
+        if self.answers.len() < 2 {
+            return;
+        }
+        let keys = self.within.iter().enumerate();
+        self.order = keys
+            .filter(|(_, place)| **place != CACHED)
+            .map(|(key, _)| in_list(key))
+            .collect();
+        let answer_of = |key: &u32| self.within.get(place(*key)).map(|(answer, _)| *answer);
+        self.order.sort_by_key(answer_of);
+    }
+
     /// Waits for the answers, the last one first, and gives each of them to `take`
     /// with the places of its keys.
     #[expect(clippy::type_complexity, reason = "the type is used in this one place")]
@@ -997,12 +1073,20 @@ impl Asked {
         while let Some(answer) = self.answers.last() {
             let mut state = ready!(answer.poll(cx, &mut self.seat));
             let which = in_list(self.answers.len() - 1);
-            let mut places = self
-                .within
-                .iter()
-                .enumerate()
-                .filter(|(_, (answer, _))| *answer == which)
-                .map(|(key, (_, at))| (key, *at));
+            let within = &self.within;
+            let answer_of = |key: usize| within.get(key).filter(|(answer, _)| *answer == which);
+            let first = self
+                .order
+                .partition_point(|key| answer_of(place(*key)).is_none());
+            let (mut every, mut own);
+            let keys: &mut dyn Iterator<Item = usize> = if self.order.is_empty() {
+                every = 0..within.len();
+                &mut every
+            } else {
+                own = self.order.drain(first..).map(place);
+                &mut own
+            };
+            let mut places = keys.filter_map(|key| Some((key, answer_of(key)?.1)));
             take(&mut state, &mut places)?;
             drop(state);
             self.answers.pop();
@@ -1289,7 +1373,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         let asked = self.schedule.ask_all(
             slot,
             lock(&slot.state),
-            &mut keys.iter().map(|key| key as &dyn Key),
+            (&mut keys.iter().map(|key| key as &dyn Key), &keys),
             disable_cache,
             &mut |state, at| {
                 let value = keys
@@ -1645,8 +1729,10 @@ mod tests {
     async fn test_a_task_that_does_not_run_ends_the_load() {
         // A full batch is loaded by a task of its own.
         for (accept, max_batch_size) in [(false, 1000), (true, 1000), (false, 1), (true, 1)] {
+            // One for each load, or for each key.
+            let tasks = if max_batch_size == 1 { 4 } else { 3 };
             let spawner = Refusing {
-                left: 3.into(),
+                left: tasks.into(),
                 accept,
                 spawner: TokioSpawner::current(),
             };

@@ -268,3 +268,35 @@ fn what_others_skip_does_not_prepare_an_operation_again() {
     assert_ne!(prepare("B", true), prepare("B", false));
     assert_eq!(lock(&known.prepared).len(), 4);
 }
+
+/// The events of a subscription plan the selections of its fields where they are, and that is
+/// to go with the operation, which is counted.
+#[test]
+fn a_subscription_has_the_lists_of_its_root() {
+    let cache = cache(DocumentCacheOptions::default());
+    let query = "subscription { ... on S { ...F } } fragment F on S { ...G } \
+                 fragment G on S { a { b ...G } }";
+    let known = insert(&cache, query);
+    let prepared = known.clone().prepare(None, &Variables::default()).unwrap();
+    let items =
+        |set: &crate::parser::types::SelectionSet| std::ptr::from_ref(&*set.items).cast::<()>();
+    let of_document = document(query).document;
+    assert_eq!(of_document.fragments.len(), 2);
+    let own = &prepared.operation.operation.node.selection_set.node;
+    let first = &known.document.operations.iter().next().unwrap().1.node;
+    assert_ne!(items(own), items(&first.selection_set.node));
+    for (name, fragment) in &known.document.fragments {
+        let own = &prepared.operation.fragments[name].node.selection_set.node;
+        assert_ne!(
+            items(own),
+            items(&fragment.node.selection_set.node),
+            "{name}"
+        );
+    }
+    // A query has none of its own: its plans begin at its root.
+    let known = insert(&cache, "{ a { b } }");
+    let prepared = known.clone().prepare(None, &Variables::default()).unwrap();
+    let first = &known.document.operations.iter().next().unwrap().1.node;
+    let own = &prepared.operation.operation.node.selection_set.node;
+    assert_eq!(items(own), items(&first.selection_set.node));
+}

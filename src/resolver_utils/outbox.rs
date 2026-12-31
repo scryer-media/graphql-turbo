@@ -20,6 +20,8 @@ use std::{
     task::Poll,
 };
 
+use graphql_turbo_value::json;
+
 use crate::{
     PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, Value,
     budget::{Held, Requested, Reserved, length_of},
@@ -473,7 +475,7 @@ pub(super) fn note_told<'l>(
     const AROUND: usize = r#"{"id":"1000000","path":[]},"#.len() + r#"{"id":"1000000"},"#.len();
     const DATA: usize = r#"{"id":"1000000","data":},"#.len();
     const BELOW: usize = r#""subPath":[],"#.len();
-    const LABEL: usize = r#","label":"""#.len();
+    const LABEL: usize = r#","label":"#.len();
     let (mut each, mut names, mut depth) = (0, 0, 0);
     if let Some(path) = path {
         path.for_each(|segment| {
@@ -481,15 +483,16 @@ pub(super) fn note_told<'l>(
             each += match segment {
                 QueryPathSegment::Name(name) => {
                     names += name.len();
-                    name.len() + 3
+                    json::str_len(name) + 1
                 }
-                QueryPathSegment::Index(_) => 2,
+                QueryPathSegment::Index(idx) => json::uint_len(*idx as u64) + 1,
             }
         });
     }
     let mut count = 0;
     let labels = labels.inspect(|_| count += 1);
-    let labels = labels.map(|label| AROUND + each + label.map_or(0, |label| LABEL + label.len()));
+    let labels =
+        labels.map(|label| AROUND + each + label.map_or(0, |label| LABEL + json::str_len(label)));
     let told: usize = labels.sum();
     let pieces = groups.iter().map(|group| {
         // Only what is further down than its fragment is has a path of its own.

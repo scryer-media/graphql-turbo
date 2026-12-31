@@ -68,6 +68,13 @@ impl<'a> __Type<'a> {
             )
         })
     }
+
+    /// Whether the request may see the type. The query root is there also if it may not, as
+    /// `queryType` cannot be `null`, and then tells no more than its name.
+    #[cfg(feature = "resolvers")]
+    fn is_visible(&self, ty: &registry::MetaType) -> bool {
+        self.visible_types.contains(ty.name())
+    }
 }
 
 /// The fundamental unit of any GraphQL Schema is the type. There are many kinds
@@ -109,9 +116,8 @@ impl<'a> __Type<'a> {
     #[inline]
     async fn description(&self) -> Option<&str> {
         match &self.detail {
-            TypeDetail::Named(ty) => ty.description(),
-            TypeDetail::NonNull(_) => None,
-            TypeDetail::List(_) => None,
+            TypeDetail::Named(ty) if self.is_visible(ty) => ty.description(),
+            TypeDetail::Named(_) | TypeDetail::NonNull(_) | TypeDetail::List(_) => None,
         }
     }
 
@@ -132,6 +138,7 @@ impl<'a> __Type<'a> {
             ty.fields().map(|fields| {
                 fields
                     .values()
+                    .filter(|_| self.is_visible(ty))
                     .filter(|field| is_visible(ctx, field.visible()))
                     .filter(|field| has_visible_type(self.visible_types, field.ty()))
                     .filter(|field| {
@@ -161,6 +168,7 @@ impl<'a> __Type<'a> {
                     .get(ty.name())
                     .into_iter()
                     .flatten()
+                    .filter(|_| self.is_visible(ty))
                     .filter(|ty| self.visible_types.contains(ty.as_ref()))
                     .filter_map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),

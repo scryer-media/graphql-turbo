@@ -607,7 +607,7 @@ impl<'a> Came<'a> {
             Ok(returned) => returned,
             Err(err) => return failed(ctx, nullable, resolver_error(ctx, err)).map(Ok),
         };
-        let returned = match returned.into_value() {
+        let returned = match returned.into_value(scope.limits().response_bytes) {
             Ok(value) => return Ok(Ok(value)),
             Err(returned) => returned,
         };

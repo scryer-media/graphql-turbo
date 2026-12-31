@@ -105,9 +105,17 @@ pub(crate) fn same_directives(a: &Field, b: &Field, spend: &mut dyn FnMut(usize)
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often two fields were compared.
+    pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What keeps two fields from being one, while they are merged. It takes no longer than
 /// to go over the second one, which would run otherwise.
 pub(crate) fn difference(first: &Field, other: &Field) -> Option<Difference> {
+    #[cfg(test)]
+    COMPARED.with(|compared| compared.set(compared.get() + 1));
     if first.name.node != other.name.node {
         Some(Difference::Name)
     } else if !same_arguments(&first.arguments, &other.arguments, &mut |_| true) {
@@ -148,4 +156,38 @@ pub(crate) fn conflict(name: &str, reason: &str) -> String {
          both if this was intentional.",
         crate::echo(&name)
     )
+}
+
+#[cfg(all(test, feature = "resolvers", feature = "incremental-delivery"))]
+mod tests {
+    use futures_util::StreamExt;
+
+    use super::COMPARED;
+    use crate::*;
+
+    struct Query;
+
+    #[Object(internal)]
+    impl Query {
+        async fn sum(&self, of: Vec<i32>) -> i32 {
+            of.into_iter().sum()
+        }
+    }
+
+    /// Each fragment that comes later goes through the same field, which is compared with the
+    /// first one of its name: a field of the document once, however often it is asked for.
+    #[tokio::test]
+    async fn a_field_is_compared_once_for_all_that_defer_it() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        let spreads: String = (0..50)
+            .map(|at| format!(r#"...F @defer(label: "{at}") "#))
+            .collect();
+        let query =
+            format!("{{ sum(of: [1, 2]) {spreads} }} fragment F on Query {{ sum(of: [1, 2]) }}");
+        COMPARED.with(|compared| compared.set(0));
+        let request = Request::new(query).accept_parts();
+        let all: Vec<_> = schema.execute_stream(request).collect().await;
+        assert!(all.iter().all(|response| response.errors.is_empty()));
+        assert_eq!(COMPARED.with(std::cell::Cell::get), 1);
+    }
 }

@@ -176,6 +176,16 @@ pub(crate) fn write_string(out: &mut Vec<u8>, value: &str) {
     scalar::write(out, value);
 }
 
+/// How long a string is once it is written.
+pub(crate) fn string_len(value: &str) -> usize {
+    let bytes = value.as_bytes();
+    let clean = skip(bytes).len;
+    let rest = bytes.get(clean..).unwrap_or_default().iter();
+    // The highest byte is how many there are for one.
+    let rest = rest.map(|byte| (WRITTEN[usize::from(*byte)] >> 56) as usize);
+    clean + rest.sum::<usize>() + 2
+}
+
 /// The bytes before the first quote, backslash or control character: what is in a string
 /// of JSON up to its end or to an escape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

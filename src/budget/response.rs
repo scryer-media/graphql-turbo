@@ -8,14 +8,17 @@ use std::sync::{Mutex, OnceLock, atomic::Ordering};
 use graphql_turbo_value::Rendered;
 
 use super::{Counters, Meter};
-#[cfg(feature = "dynamic-schema")]
-use crate::hash::HashSet;
 #[cfg(feature = "incremental-delivery")]
 use crate::parser::__private::plan::Later;
 use crate::{
-    ErrorCode, JsonWriter, PathSegment, Response, ServerError, ServerResult, Value,
+    ErrorCode, JsonWriter, Response, ServerError, ServerResult, Value,
     document_cache::PreparedOperation, error_order, validation::Limits,
 };
+#[cfg(feature = "dynamic-schema")]
+use crate::{PathSegment, hash::HashSet};
+
+pub(crate) const TOO_LARGE: &str =
+    "The response is too large. Ask for fewer fields, or for fewer items at a time.";
 
 impl Meter<'_> {
     /// Notes some more of the response.
@@ -28,6 +31,17 @@ impl Meter<'_> {
             // One task writes the response.
             let before = bytes.load(Ordering::Relaxed);
             bytes.store(before.saturating_add(count), Ordering::Relaxed);
+        }
+    }
+
+    /// Notes that there was to be more than the response may have. That is not made, and the
+    /// response is refused wherever this is found.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn go_over(self, limits: &Limits) {
+        if !self.counters.is_over(limits) {
+            let more = limits.response_bytes.saturating_add(1);
+            self.add_bytes(more.min(Limits::MOST_BYTES));
         }
     }
 }
@@ -70,6 +84,14 @@ impl Counters {
     pub(crate) fn note_error(&self, error: &ServerError) -> u32 {
         self.add_bytes(length_of(error));
         self.errors.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The same for the error that ends the work. The one that says that a limit is reached
+    /// does not count for it.
+    pub(crate) fn note_last_error(&self, error: &ServerError, limits: &Limits) {
+        if !self.is_over(limits) {
+            self.note_error(error);
+        }
     }
 
     /// Counts what an answer took that was made once for several, as if it was made here.
@@ -151,10 +173,7 @@ impl Counters {
                  at a time.",
             )
         } else if bytes > limits.response_bytes {
-            (
-                ErrorCode::ResponseTooLarge,
-                "The response is too large. Ask for fewer fields, or for fewer items at a time.",
-            )
+            (ErrorCode::ResponseTooLarge, TOO_LARGE)
         } else {
             (
                 ErrorCode::TooManyExecutionErrors,
@@ -386,16 +405,9 @@ fn drop_told_nulls(errors: &mut Vec<ServerError>) {
     errors.retain(|_| kept.next().unwrap_or(true));
 }
 
-/// How long an error is as JSON, about.
+/// How long an error is as JSON in a list of them, with what is after it there.
 pub(crate) fn length_of(error: &ServerError) -> usize {
-    const AROUND: usize = r#"{"message":"","locations":[{"line":1,"column":1}],"path":[]},"#.len();
-    let path = error.path().iter().map(|segment| match segment {
-        PathSegment::Field(name) => name.len() + 3,
-        PathSegment::Index(_) => 2,
-    });
-    let extensions = error.extensions().iter();
-    let extensions = extensions.map(|(name, value)| name.len() + 4 + value.json_len());
-    AROUND + error.message.len() + path.sum::<usize>() + extensions.sum::<usize>()
+    error.json_len() + 1
 }
 
 #[cfg(all(test, feature = "incremental-delivery"))]

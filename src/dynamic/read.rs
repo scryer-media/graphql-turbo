@@ -15,7 +15,8 @@ use super::{
     checks::{Part, Steps, Taken},
 };
 use crate::{
-    Context, ContextBase, ContextDirective, Name, Number, Pos, Positioned, ServerResult, Value,
+    Context, ContextBase, ContextDirective, ErrorCode, Name, Number, Pos, Positioned, ServerResult,
+    Value,
     budget::{Charged, Values},
     context::{Argument, Arguments, QueryEnv},
     dynamic::ObjectAccessor,
@@ -60,10 +61,10 @@ fn read_given<'a, T>(
     (arguments, pos): (&'a Arguments, Pos),
     definitions: &'a IndexMap<Text, InputValue>,
 ) -> ServerResult<ObjectAccessor<'a>> {
-    let mut args = IndexMap::with_capacity_and_hasher(definitions.len(), Default::default());
     if definitions.is_empty() {
-        return Ok(ObjectAccessor::arguments(args));
+        return Ok(ObjectAccessor::arguments(IndexMap::default()));
     }
+    let mut args = room_for(arguments, definitions);
     let values = ctx.values();
     values.begin();
     let rules = ctx.input_rules();
@@ -74,6 +75,7 @@ fn read_given<'a, T>(
         },
         rules,
         is_checked: ctx.query_env.is_checked(),
+        depth: 0,
     };
     let mut argument = Argument::new(pos);
     argument.enter(rules);
@@ -82,9 +84,14 @@ fn read_given<'a, T>(
         let (from, charged) = ctx
             .lend_argument((arguments, pos), name, &mut argument)
             .map_err(|err| located(*err))?;
+        let is_absent = matches!(from, Source::Absent);
         let value = reader
             .argument(definition, (from, charged), &values, Reader::given)
             .map_err(|error| located(*argument.refused(error)))?;
+        // What the schema has is lent, and yet it has a place among the arguments.
+        if is_absent && matches!(value, Some(Cow::Borrowed(_))) && values.add(1).is_none() {
+            return Err(located(*argument.refused(values.refused())));
+        }
         if let Some(value) = value {
             args.insert(definition.key(), value);
         }
@@ -110,8 +117,9 @@ pub(super) fn arguments_for_complexity<'v>(
         rules: ctx.limits.input,
         // The rules look at the values after the limits.
         is_checked: false,
+        depth: 0,
     };
-    let mut args = IndexMap::with_capacity_and_hasher(definitions.len(), Default::default());
+    let mut args = room_for(&field.arguments, definitions);
     for (name, definition) in definitions {
         let mut argument = Argument::default();
         let from = ctx
@@ -133,6 +141,18 @@ pub(super) fn arguments_for_complexity<'v>(
     Ok(ObjectAccessor::arguments(args))
 }
 
+/// Room for the arguments that are given and for those with a default: a request does not
+/// have others.
+fn room_for<'a>(
+    given: &Arguments,
+    definitions: &IndexMap<Text, InputValue>,
+) -> IndexMap<Name, Cow<'a, Value>> {
+    let all = definitions.values();
+    let defaults = all.filter(|it| it.default_value.is_some()).count();
+    let room = definitions.len().min(given.len().saturating_add(defaults));
+    IndexMap::with_capacity_and_hasher(room, Default::default())
+}
+
 /// Where a type is found by its name.
 struct Known<'a> {
     types: &'a Types,
@@ -147,9 +167,28 @@ struct Reader<'a> {
     /// Whether the scalars, the enums and the names of the fields were looked at before. The
     /// validation does, unless it is the fast one, and the schema does for its defaults.
     is_checked: bool,
+    /// How many lists and objects the value is in, with those that the schema adds.
+    depth: u16,
 }
 
+/// The most lists and objects that are read inside each other. JSON has half as many, and a
+/// list may be added around each of its values. The default of a field, whose type has a field
+/// with a default, goes on without any end that the request has a say in.
+const MOST_DEEP: u16 = 256;
+
 impl Reader<'_> {
+    /// The reader of what is in a list or an object.
+    #[inline]
+    fn deeper(self) -> Result<Self, Box<InputErrorParts>> {
+        if self.depth >= MOST_DEEP {
+            return Err(too_deep());
+        }
+        Ok(Self {
+            depth: self.depth + 1,
+            ..self
+        })
+    }
+
     /// An argument, or its default if it is left out. `read` is what is done with either.
     #[inline]
     fn argument<'v>(
@@ -295,10 +334,11 @@ impl Reader<'_> {
         items: &[Value],
         value: &Supplied<'_>,
     ) -> Read {
+        let reader = self.deeper()?;
         let mut all: Option<Vec<Value>> = None;
         for (index, item) in items.iter().enumerate() {
             let mut item = value.part(Source::Lent(item));
-            let made = match self.value(item_ty, &mut item) {
+            let made = match reader.value(item_ty, &mut item) {
                 Ok(made) => made,
                 Err(error) => return Err(in_list(error, Some(index), item_ty, ty)),
             };
@@ -318,10 +358,11 @@ impl Reader<'_> {
         (items, env): (&[WrittenValue], &QueryEnv),
         value: &Supplied<'_>,
     ) -> Read {
+        let reader = self.deeper()?;
         let mut all = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
             let mut item = value.part(Source::written_item(item, env));
-            match self.value(item_ty, &mut item) {
+            match reader.value(item_ty, &mut item) {
                 Ok(made) => all.push(or_given(made, &mut item)),
                 Err(error) => return Err(in_list(error, Some(index), item_ty, ty)),
             }
@@ -333,7 +374,7 @@ impl Reader<'_> {
     #[inline(never)]
     fn list_of_one(self, ty: &TypeRef, item_ty: &TypeRef, value: &mut Supplied<'_>) -> Read {
         let _ = value.spend_list_of_one()?;
-        match self.value(item_ty, value) {
+        match self.deeper()?.value(item_ty, value) {
             Ok(made) => Ok(Some(Value::List(vec![or_given(made, value)]))),
             Err(error) => Err(in_list(error, None, item_ty, ty)),
         }
@@ -420,10 +461,11 @@ impl Reader<'_> {
         if !value.is_object() {
             return Err(value.unexpected(object.name.to_string().into()));
         }
+        let reader = self.deeper()?;
         let made = if object.oneof {
-            self.one_field(object, value)
+            reader.one_field(object, value)
         } else {
-            self.fields(object, value)
+            reader.fields(object, value)
         };
         if object.steps.is_empty() {
             return made;
@@ -557,6 +599,17 @@ fn new_object(fields: usize) -> IndexMap<Name, Value> {
     let mut object = IndexMap::default();
     object.reserve_exact(fields);
     object
+}
+
+/// It is about no value in particular, as the schema may have added most of what is there.
+#[cold]
+#[inline(never)]
+fn too_deep() -> Box<InputErrorParts> {
+    InputErrorParts::too_many_values(
+        ErrorCode::RecursionLimitExceeded,
+        "An argument is nested too deep.".to_owned(),
+        MOST_DEEP.into(),
+    )
 }
 
 #[cold]

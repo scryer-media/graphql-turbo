@@ -8,7 +8,7 @@ use serde_core::{
     ser::{self, Impossible},
 };
 
-use crate::{ConstValue, Name, hash::IndexMap};
+use crate::{ConstValue, Name, hash::IndexMap, room};
 
 /// This type represents errors that can occur when serializing.
 #[derive(Debug)]
@@ -42,6 +42,26 @@ impl ser::Error for SerializerError {
     }
 }
 
+/// Asks for room before a value is made, see [`room`].
+#[inline]
+fn take(bytes: usize) -> Result<(), SerializerError> {
+    if room::take(bytes) {
+        Ok(())
+    } else {
+        Err(no_room())
+    }
+}
+
+#[cold]
+fn no_room() -> SerializerError {
+    SerializerError("The value is too long.".to_string())
+}
+
+/// The same for a key, with its quotes, its colon and what comes after its value.
+fn take_key(name: &str) -> Result<(), SerializerError> {
+    take(name.len() + 4)
+}
+
 /// Convert a `T` into `ConstValue` which is an enum that can represent any
 /// valid GraphQL data.
 #[inline]
@@ -64,46 +84,55 @@ impl ser::Serializer for Serializer {
 
     #[inline]
     fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error> {
+        take(4)?;
         Ok(ConstValue::Boolean(v))
     }
 
     #[inline]
     fn serialize_i8(self, v: i8) -> Result<Self::Ok, Self::Error> {
+        take(1)?;
         Ok(ConstValue::Number(v.into()))
     }
 
     #[inline]
     fn serialize_i16(self, v: i16) -> Result<Self::Ok, Self::Error> {
+        take(1)?;
         Ok(ConstValue::Number(v.into()))
     }
 
     #[inline]
     fn serialize_i32(self, v: i32) -> Result<Self::Ok, Self::Error> {
+        take(1)?;
         Ok(ConstValue::Number(v.into()))
     }
 
     #[inline]
     fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
+        take(1)?;
         Ok(ConstValue::Number(v.into()))
     }
 
     #[inline]
     fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error> {
+        take(1)?;
         Ok(ConstValue::Number(v.into()))
     }
 
     #[inline]
     fn serialize_u16(self, v: u16) -> Result<Self::Ok, Self::Error> {
+        take(1)?;
         Ok(ConstValue::Number(v.into()))
     }
 
     #[inline]
     fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error> {
+        take(1)?;
         Ok(ConstValue::Number(v.into()))
     }
 
     #[inline]
     fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
+        take(1)?;
         Ok(ConstValue::Number(v.into()))
     }
 
@@ -114,6 +143,7 @@ impl ser::Serializer for Serializer {
 
     #[inline]
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
+        take(1)?;
         v.try_into()
     }
 
@@ -124,16 +154,20 @@ impl ser::Serializer for Serializer {
 
     #[inline]
     fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+        take(v.len() + 2)?;
         Ok(ConstValue::String(v.to_string()))
     }
 
     #[inline]
     fn serialize_bytes(self, v: &[u8]) -> Result<Self::Ok, Self::Error> {
+        // A digit and a comma for each.
+        take(v.len().saturating_mul(2))?;
         Ok(ConstValue::Binary(v.to_vec().into()))
     }
 
     #[inline]
     fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+        take(4)?;
         Ok(ConstValue::Null)
     }
 
@@ -147,11 +181,13 @@ impl ser::Serializer for Serializer {
 
     #[inline]
     fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+        take(4)?;
         Ok(ConstValue::Null)
     }
 
     #[inline]
     fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
+        take(4)?;
         Ok(ConstValue::Null)
     }
 
@@ -162,6 +198,7 @@ impl ser::Serializer for Serializer {
         _variant_index: u32,
         variant: &'static str,
     ) -> Result<Self::Ok, Self::Error> {
+        take(variant.len() + 2)?;
         Ok(ConstValue::String(variant.to_string()))
     }
 
@@ -193,6 +230,7 @@ impl ser::Serializer for Serializer {
     where
         T: ser::Serialize + ?Sized,
     {
+        take_key(variant)?;
         value.serialize(self).map(|v| {
             let mut map = IndexMap::default();
             map.insert(Name::new(variant), v);
@@ -227,9 +265,10 @@ impl ser::Serializer for Serializer {
         variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+        take_key(variant)?;
         Ok(SerializeTupleVariant(
             Name::new(variant),
-            Vec::with_capacity(len),
+            Vec::with_capacity(len.min(16)),
         ))
     }
 
@@ -264,6 +303,7 @@ impl ser::Serializer for Serializer {
         variant: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
+        take_key(variant)?;
         Ok(SerializeStructVariant(
             Name::new(variant),
             IndexMap::default(),
@@ -287,6 +327,7 @@ impl ser::SerializeSeq for SerializeSeq {
     where
         T: ser::Serialize + ?Sized,
     {
+        take(1)?;
         let value = value.serialize(Serializer)?;
         self.0.push(value);
         Ok(())
@@ -309,6 +350,7 @@ impl ser::SerializeTuple for SerializeTuple {
     where
         T: ser::Serialize + ?Sized,
     {
+        take(1)?;
         let value = value.serialize(Serializer)?;
         self.0.push(value);
         Ok(())
@@ -331,6 +373,7 @@ impl ser::SerializeTupleStruct for SerializeTupleStruct {
     where
         T: ser::Serialize + ?Sized,
     {
+        take(1)?;
         let value = value.serialize(Serializer)?;
         self.0.push(value);
         Ok(())
@@ -353,6 +396,7 @@ impl ser::SerializeTupleVariant for SerializeTupleVariant {
     where
         T: ser::Serialize + ?Sized,
     {
+        take(1)?;
         let value = value.serialize(Serializer)?;
         self.1.push(value);
         Ok(())
@@ -381,6 +425,7 @@ impl ser::SerializeMap for SerializeMap {
         T: ser::Serialize + ?Sized,
     {
         let key = key.serialize(MapKeySerializer)?;
+        take_key(&key)?;
         self.key = Some(key);
         Ok(())
     }
@@ -417,6 +462,15 @@ impl ser::SerializeStruct for SerializeStruct {
     where
         T: ser::Serialize + ?Sized,
     {
+        // The names of `serde_json` are not written, and nor are the quotes of what they name.
+        #[cfg(feature = "serde_json")]
+        if self.name == key {
+            room::give_back(2);
+        } else {
+            take_key(key)?;
+        }
+        #[cfg(not(feature = "serde_json"))]
+        take_key(key)?;
         let key = Name::new(key);
         let value = value.serialize(Serializer)?;
         self.fields.insert(key, value);
@@ -456,6 +510,7 @@ impl ser::SerializeStructVariant for SerializeStructVariant {
     where
         T: ser::Serialize + ?Sized,
     {
+        take_key(key)?;
         let key = Name::new(key);
         let value = value.serialize(Serializer)?;
         self.1.insert(key, value);

@@ -43,6 +43,51 @@ reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDD
   library added `internal: non-null types require a return value` for the same place. It
   still does if the resolver reported nothing, or an error without the path of the field.
 
+#### Limits of requests and responses
+
+- A long key of an object and a long enum name in an argument or a variable count by their
+  length for `limit_input_values` and `limit_input_reads`, as a text does. Names under 64
+  bytes count as before.
+- The default of an argument that a request leaves out counts for `limit_input_values`
+  before it is made, for resolvers and directives, and in dynamic schemas. A request with a
+  lot of fields whose defaults are large can be refused with `TOO_MANY_INPUT_VALUES`.
+- An argument of a dynamic schema is read at most 256 lists and objects deep, with the lists
+  and defaults that the schema adds around and inside what the request gave. Deeper ones are
+  refused with `RECURSION_LIMIT_EXCEEDED`.
+- `limit_selections` counts what an earlier request with the same query has planned. A query
+  over the limit is refused with `TOO_MANY_SELECTIONS` whether or not it is in the cache.
+- What is planned for the events of a subscription is freed with its prepared operation, and
+  does not stay with the cached document outside of its byte limit.
+- A field that many `@defer` fragments share has its arguments compared once.
+- Validating a `BigDecimal` with a large exponent does not write out its digits.
+- `DataLoader::load_many` and `load_each` keep to `max_batch_size`. **More keys than that are
+  loaded in several batches**, so the loader is called more than once; a key that is there
+  twice is loaded once.
+- Every error counts for `limit_response_bytes` and `limit_execution_errors`, also the one
+  that makes `data` `null` or ends a part or an event, and so in `limits_used`. The size of
+  an error, and of the paths and labels of incremental delivery, is counted as it is written,
+  so what a response counts differs a little from 2.0.
+- A custom scalar, `Json`, `OpaqueCursor` or `Bytes` whose JSON is longer than
+  `limit_response_bytes` is refused with `RESPONSE_TOO_LARGE` before it is made. The cursors
+  in `pageInfo` have 64 MiB.
+- A list of objects with batch resolvers is refused with `RESPONSE_TOO_LARGE` before a
+  resolver is called, if its items cannot fit in the response.
+- **A field whose type has more than 8 lists in each other is refused when the schema is
+  built**, with the new `SchemaError::NestedLists`. Each of them takes stack every time a
+  request selects the field inside itself.
+- Objects with `#[graphql(flatten)]` can be 32 deep in each other. A field beyond that, as of
+  one that returns itself, has an `INTERNAL_SERVER_ERROR`.
+- Introspection of a schema with a long chain of types takes no more stack than that of a
+  small one.
+- Introspection gives the name and the kind of a query root that the request may not see,
+  and nothing else: no description, fields or interfaces.
+
+#### Extensions
+
+- The name of an OpenTelemetry span, and `path` in a span of `Tracing`, has the first 512
+  bytes of the path of a field at most.
+- `ApolloTracing` stops measuring once the names in the paths of a response come to 4 MiB.
+
 ### Added
 
 #### GraphQL specification
