@@ -541,6 +541,108 @@ fn a_type_that_is_left_out_has_no_say() {
     );
 }
 
+/// A directive of the schema's own and the attribute with its name would both be `@cost`.
+#[test]
+fn a_directive_of_that_name_is_in_the_way() {
+    macro_rules! check {
+        ($($name:ident $text:literal $on:tt ($($object:tt)*) ($($argument:tt)*);)*) => {$({
+            #[TypeDirective(name = $text, location = "Object")]
+            fn $name() {}
+
+            #[derive(SimpleObject)]
+            #[graphql(directive = $name::apply())]
+            struct Own {
+                id: ID,
+            }
+
+            struct Query;
+
+            #[Object($($object)*)]
+            impl Query {
+                async fn own(&self, #[graphql($($argument)*)] a: Option<i32>) -> Option<Own> {
+                    None
+                }
+
+                #[graphql $on]
+                async fn all(&self) -> Vec<i32> {
+                    Vec::new()
+                }
+            }
+
+            let error = Schema::new(Query, EmptyMutation, EmptySubscription).err();
+            let at = concat!("@", $text).to_owned();
+            assert_eq!(error, Some(SchemaError::Duplicate { at }));
+        })*};
+    }
+    check! {
+        authenticated "authenticated" (authenticated) () ();
+        policy "policy" (policy = "a") () ();
+        cost "cost" (cost = 1) () ();
+        list_size "listSize" (list_size(assumed_size = 1)) () ();
+        cache_tag "cacheTag" (cache_tag = "a") () ();
+        context "context" () (context = "a") ();
+        from_context "fromContext" () () (from_context = "$a { b }");
+    }
+}
+
+/// It is as it was if the attribute is not used, also beside others of the new ones.
+#[test]
+fn a_directive_of_that_name_alone_is_left_as_it_is() {
+    #[TypeDirective(location = "Object")]
+    fn cost(weight: i32) {}
+
+    #[derive(SimpleObject)]
+    #[graphql(directive = cost::apply(3))]
+    struct Product {
+        id: ID,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn product(&self) -> Option<Product> {
+            None
+        }
+    }
+
+    assert_eq!(
+        federated(Query),
+        concat!(
+            "type Product @cost(weight: 3) {\n",
+            "\tid: ID!\n",
+            "}\n\n",
+            "type Query {\n",
+            "\tproduct: Product\n",
+            "}\n\n",
+            "directive @cost(weight: Int!) on OBJECT\n",
+            "extend schema @link(\n",
+            "\turl: \"https://specs.apollo.dev/federation/v2.5\",\n",
+            "\timport: [\"@key\", \"@tag\", \"@shareable\", \"@inaccessible\", \"@override\", ",
+            "\"@external\", \"@provides\", \"@requires\", \"@composeDirective\", ",
+            "\"@interfaceObject\", \"@requiresScopes\"]\n",
+            ")\n",
+        )
+    );
+
+    struct Other;
+
+    #[Object(name = "Query")]
+    impl Other {
+        #[graphql(authenticated)]
+        async fn product(&self) -> Option<Product> {
+            None
+        }
+    }
+
+    let sdl = federated(Other);
+    assert_eq!(linked(&sdl), ("2.5", ", \"@authenticated\""));
+    assert!(
+        sdl.contains("directive @cost(weight: Int!) on OBJECT\n"),
+        "{sdl}"
+    );
+}
+
 /// The setters of a dynamic schema say the same.
 #[cfg(feature = "dynamic-schema")]
 #[test]

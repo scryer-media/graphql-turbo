@@ -717,6 +717,8 @@ A `MergedObject` has the same attributes of these as other objects, but for `req
 
 The router has to be at least the one in the table, and so does the version with which the supergraph is composed.
 
+A schema can have a [directive of its own](custom_directive.md#type-system-directives) with the name of one of these, such as `@cost`. If it uses the attribute with that name too, there would be two, and `finish` returns `SchemaError::Duplicate`.
+
 A higher version can bring rules of its own. From 2.9 on, composition refuses `@authenticated`, `@requiresScopes` and `@policy` on an interface, on a field of one and on an interface object. So a schema with `requires_scopes` on an interface has to move it to the object types before it uses `cost`, `list_size` or `cache_tag`.
 
 `SDLExportOptions::federation_version` asks for a version in what is written to a file. It is higher if a directive needs that. The field `_service` always has the version that the directives need.
