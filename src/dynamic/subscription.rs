@@ -137,11 +137,15 @@ impl SubscriptionField {
     ///
     /// ```
     /// # #[cfg(all(feature = "resolvers", feature = "tokio"))] {
-    /// use graphql_turbo::{dynamic::*, runtime::TokioSpawner, shared_subscriptions::*};
+    /// use graphql_turbo::{
+    ///     dynamic::*,
+    ///     runtime::{TokioSpawner, TokioTimer},
+    ///     shared_subscriptions::*,
+    /// };
     ///
     /// let options = SharedOptions::new(16, Lag::Skip);
     /// let ticks: SharedEvents<FieldValue<'static>> =
-    ///     SharedEvents::new(TokioSpawner::default(), options);
+    ///     SharedEvents::new(TokioSpawner::default(), TokioTimer::default(), options);
     /// let hub = ticks.clone();
     /// let field = SubscriptionField::shared("ticks", TypeRef::named_nn(TypeRef::INT), move |_| {
     ///     let events = hub.subscribe();

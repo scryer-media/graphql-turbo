@@ -1589,7 +1589,7 @@ fn shared(row: &Held) {
 
     use futures_channel::mpsc;
     use graphql_turbo::{
-        runtime::{FutureObj, Spawn, SpawnError},
+        runtime::{FutureObj, Spawn, SpawnError, Timer},
         shared_subscriptions::{Lag, SharedEvents, SharedOptions, SharedStream},
     };
 
@@ -1672,6 +1672,18 @@ fn shared(row: &Held) {
         }
     }
 
+    /// Nothing in a hub waits for a time.
+    struct NoTimer;
+
+    impl Timer for NoTimer {
+        fn delay(
+            &self,
+            _duration: std::time::Duration,
+        ) -> futures_util::future::BoxFuture<'static, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
     impl Tasks {
         fn run(&self) {
             let tasks = std::mem::take(&mut *self.0.lock().unwrap());
@@ -1704,7 +1716,7 @@ fn shared(row: &Held) {
         ),
     ] {
         let tasks = Tasks::default();
-        let hub = SharedEvents::new(tasks.clone(), SharedOptions::new(1, Lag::Skip));
+        let hub = SharedEvents::new(tasks.clone(), NoTimer, SharedOptions::new(1, Lag::Skip));
         let senders = Senders::default();
         let root = Hub(hub.clone(), senders.clone());
         let schema = Schema::build(Pages(row.clone()), EmptyMutation, root)

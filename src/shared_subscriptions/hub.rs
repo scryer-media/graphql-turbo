@@ -17,7 +17,12 @@ use super::{
     resolution::Spawner,
     topic::{Closed, DataFactory, ScopeValue, Settings, Topic, Topics},
 };
-use crate::{Data, ServerError, hash::HashMap, registry::UnsharedBy, runtime::Spawn};
+use crate::{
+    Data, ServerError,
+    hash::HashMap,
+    registry::UnsharedBy,
+    runtime::{Spawn, Timer},
+};
 
 /// What becomes of a subscriber that is so far behind that the oldest event it has not got is
 /// no longer kept.
@@ -107,13 +112,14 @@ impl<T> SharedOptions<T> {
         self
     }
 
-    fn settings(self, spawner: Spawner) -> (Settings, usize) {
+    fn settings(self, spawner: Spawner, timer: Arc<dyn Timer>) -> (Settings, usize) {
         let settings = Settings {
             capacity: self.capacity,
             lag: self.lag,
             max_groups: self.max_groups,
             factories: Arc::new(self.factories),
             spawner,
+            timer,
         };
         (settings, self.max_topics)
     }
@@ -209,12 +215,16 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     /// a [`TokioSpawner`](https://docs.rs/graphql-turbo/latest/graphql_turbo/runtime/struct.TokioSpawner.html),
     /// as with a `DataLoader`. If it refuses the task or drops it, the subscribers get an error
     /// with the code [`SharedEventFailed`](crate::ErrorCode::SharedEventFailed) for this event.
+    ///
+    /// The timer, such as a `TokioTimer`, is for options that hold an event back for a time.
+    /// There are none so far, so nothing waits for it today.
     #[must_use]
-    pub fn new<S>(spawner: S, options: SharedOptions<T>) -> Self
+    pub fn new<S, TR>(spawner: S, timer: TR, options: SharedOptions<T>) -> Self
     where
         S: Spawn + Send + Sync + 'static,
+        TR: Timer,
     {
-        let (settings, _) = options.settings(Arc::new(spawner));
+        let (settings, _) = options.settings(Arc::new(spawner), Arc::new(timer));
         Self {
             hub: Arc::new(Hub(Arc::new(Topic::new(settings, None)))),
             events: PhantomData,
@@ -304,13 +314,15 @@ where
     K: Clone + Eq + Hash + Send + Sync + 'static,
     T: Send + Sync + 'static,
 {
-    /// Topics that each keep to these options. The spawner is that of [`SharedEvents::new`].
+    /// Topics that each keep to these options. The spawner and the timer are those of
+    /// [`SharedEvents::new`].
     #[must_use]
-    pub fn new<S>(spawner: S, options: SharedOptions<T>) -> Self
+    pub fn new<S, TR>(spawner: S, timer: TR, options: SharedOptions<T>) -> Self
     where
         S: Spawn + Send + Sync + 'static,
+        TR: Timer,
     {
-        let (settings, max_topics) = options.settings(Arc::new(spawner));
+        let (settings, max_topics) = options.settings(Arc::new(spawner), Arc::new(timer));
         Self {
             topics: Arc::new(Handle(Arc::new(Topics::new(settings, max_topics)))),
             events: PhantomData,

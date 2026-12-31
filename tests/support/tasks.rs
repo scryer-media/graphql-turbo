@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! A spawner whose tasks run when the test says so, on the thread of the test.
+//! A spawner whose tasks run when the test says so, on the thread of the test, and a timer that
+//! nothing may ask.
 
 use std::{
     cell::RefCell,
@@ -11,9 +12,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Wake, Waker},
+    time::Duration,
 };
 
-use graphql_turbo::runtime::{FutureObj, Spawn, SpawnError};
+use futures_util::future::BoxFuture;
+use graphql_turbo::runtime::{FutureObj, Spawn, SpawnError, Timer};
 
 struct Task {
     future: FutureObj<'static, ()>,
@@ -41,6 +44,16 @@ impl Spawn for Tasks {
         let is_woken = Arc::new(Woken(AtomicBool::new(true)));
         TASKS.with_borrow_mut(|tasks| tasks.push(Task { future, is_woken }));
         Ok(())
+    }
+}
+
+/// Panics if something wants to wait for a time.
+#[derive(Clone, Copy)]
+pub struct NoTimer;
+
+impl Timer for NoTimer {
+    fn delay(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        panic!("nothing waits for {duration:?}")
     }
 }
 

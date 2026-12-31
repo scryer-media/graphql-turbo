@@ -55,7 +55,8 @@
 //!
 //! The spawner is what a `DataLoader` takes too: with the feature `tokio` it is a
 //! `TokioSpawner`, and for another runtime an implementation of
-//! [`Spawn`](crate::runtime::Spawn).
+//! [`Spawn`](crate::runtime::Spawn). A hub takes a [`Timer`](crate::runtime::Timer) with it,
+//! which nothing waits for today.
 //!
 //! A resolver with side effects runs once for a group, and not for each subscriber. If it
 //! panics, it is not called again: each member gets an error with the code

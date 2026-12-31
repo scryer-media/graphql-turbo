@@ -18,7 +18,7 @@ use super::{
     Lag,
     resolution::{self, Spawner, Wait, Work},
 };
-use crate::{Data, Error, ErrorCode, Name, hash::HashMap, subscription::Payload};
+use crate::{Data, Error, ErrorCode, Name, hash::HashMap, runtime::Timer, subscription::Payload};
 
 /// An event, without its type.
 pub(crate) type AnyEvent = Arc<dyn Any + Send + Sync>;
@@ -65,6 +65,8 @@ pub(super) struct Settings {
     pub(super) max_groups: usize,
     pub(super) factories: Arc<HashMap<TypeId, DataFactory>>,
     pub(super) spawner: Spawner,
+    #[expect(dead_code, reason = "nothing in a hub waits for a time yet")]
+    pub(super) timer: Arc<dyn Timer>,
 }
 
 /// What subscribers have in common that get the same bytes.

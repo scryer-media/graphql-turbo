@@ -16,7 +16,7 @@ use graphql_turbo::{shared_subscriptions::*, *};
 #[allow(dead_code)]
 mod tasks;
 
-use tasks::Tasks;
+use tasks::{NoTimer, Tasks};
 
 /// What the guards and the resolvers write down. It is data of the schema, so that a guard
 /// that is asked for nobody in particular is there too.
@@ -252,7 +252,7 @@ fn not_shared(field: &str) -> String {
 #[test]
 fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
     let (hub, log) = (
-        SharedEvents::new(Tasks, SharedOptions::new(2, Lag::End)),
+        SharedEvents::new(Tasks, NoTimer, SharedOptions::new(2, Lag::End)),
         Log::default(),
     );
     let schema = schema(&hub, &log);
@@ -305,7 +305,7 @@ fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
 #[test]
 fn a_field_without_a_guarded_input_is_shared() {
     let (hub, log) = (
-        SharedEvents::new(Tasks, SharedOptions::new(2, Lag::End)),
+        SharedEvents::new(Tasks, NoTimer, SharedOptions::new(2, Lag::End)),
         Log::default(),
     );
     let schema = schema(&hub, &log);
@@ -340,7 +340,7 @@ fn a_field_without_a_guarded_input_is_shared() {
 #[test]
 fn a_shared_field_asks_the_guards_of_its_own_inputs_for_each_subscriber() {
     let (hub, log) = (
-        SharedEvents::new(Tasks, SharedOptions::new(2, Lag::End)),
+        SharedEvents::new(Tasks, NoTimer, SharedOptions::new(2, Lag::End)),
         Log::default(),
     );
     let schema = schema(&hub, &log);
@@ -382,7 +382,7 @@ mod with_a_dynamic_schema {
     use graphql_turbo::dynamic::*;
 
     use super::{
-        FutureExt, Lag, Log, SharedEvents, SharedOptions, StreamExt, Tasks, Viewer, ask,
+        FutureExt, Lag, Log, NoTimer, SharedEvents, SharedOptions, StreamExt, Tasks, Viewer, ask,
         each_is_asked, not_shared, poll, read, resolved, value,
     };
 
@@ -438,7 +438,7 @@ mod with_a_dynamic_schema {
     #[test]
     fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
         let (hub, log) = (
-            Hub::new(Tasks, SharedOptions::new(2, Lag::End)),
+            Hub::new(Tasks, NoTimer, SharedOptions::new(2, Lag::End)),
             Log::default(),
         );
         let schema = schema(&hub, &log);
@@ -466,7 +466,7 @@ mod with_a_dynamic_schema {
     #[test]
     fn a_shared_field_asks_the_guards_of_its_own_inputs_for_each_subscriber() {
         let (hub, log) = (
-            Hub::new(Tasks, SharedOptions::new(2, Lag::End)),
+            Hub::new(Tasks, NoTimer, SharedOptions::new(2, Lag::End)),
             Log::default(),
         );
         let schema = schema(&hub, &log);

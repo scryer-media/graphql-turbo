@@ -145,7 +145,12 @@ Each subscriber usually has a stream of its own, and each event is resolved for 
 ```rust
 # extern crate graphql_turbo;
 # extern crate tokio;
-use graphql_turbo::{futures_util::StreamExt, runtime::TokioSpawner, shared_subscriptions::*, *};
+use graphql_turbo::{
+    futures_util::StreamExt,
+    runtime::{TokioSpawner, TokioTimer},
+    shared_subscriptions::*,
+    *,
+};
 
 #[derive(SimpleObject)]
 struct Progress {
@@ -173,7 +178,8 @@ impl Subscription {
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 # #[tokio::main]
 # async fn main() {
-let jobs = SharedTopics::new(TokioSpawner::current(), SharedOptions::new(32, Lag::Skip));
+let options = SharedOptions::new(32, Lag::Skip);
+let jobs = SharedTopics::new(TokioSpawner::current(), TokioTimer::default(), options);
 let subscription = Subscription { jobs: jobs.clone() };
 let schema = Schema::new(Query, EmptyMutation, subscription).unwrap();
 let query = "subscription { jobProgress(id: 7) { percent } }";
@@ -197,7 +203,7 @@ The resolvers below the field see the data of the schema and the scope, as `ctx.
 
 > **A resolver below a shared field that reads data of the request or the connection must have `shared = false`.** While an event is resolved for several subscribers there is no such data: `ctx.data` returns the usual error for data that does not exist, and `ctx.data_opt` returns `None`. A subscriber that resolves its events itself has the data, so without the mark the same query gets one answer or the other.
 
-A shared event is resolved on a task of its own, which the spawner of the hub starts. That is the first argument of `SharedTopics::new` and `SharedEvents::new`, and the same as for a [`DataLoader`](dataloader.md): `TokioSpawner::current()` with the feature `tokio`, and an implementation of `runtime::Spawn` for another runtime. So a resolver does not see the task-locals, the thread-locals or the current tracing span of any subscriber. To have a span around the work, or a task-local in it, give the hub a `Spawn` of your own that wraps the future and passes it to the other spawner; the documentation of the module `shared_subscriptions` has one for a span.
+A shared event is resolved on a task of its own, which the spawner of the hub starts. That is the first argument of `SharedTopics::new` and `SharedEvents::new`, and the same as for a [`DataLoader`](dataloader.md): `TokioSpawner::current()` with the feature `tokio`, and an implementation of `runtime::Spawn` for another runtime. The second one is a timer, as there. It is for options that hold an event back for a time; there are none so far, and nothing waits for it. So a resolver does not see the task-locals, the thread-locals or the current tracing span of any subscriber. To have a span around the work, or a task-local in it, give the hub a `Spawn` of your own that wraps the future and passes it to the other spawner; the documentation of the module `shared_subscriptions` has one for a span.
 
 If a resolver panics, or the runtime drops the task, each subscriber that waits for the event gets an error with the code `SHARED_EVENT_FAILED`, and its subscription goes on with the next event. The event is not resolved again.
 

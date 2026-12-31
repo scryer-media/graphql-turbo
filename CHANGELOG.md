@@ -132,8 +132,8 @@ Nothing in this version asks an application on 2.0.0 for a change.
   it does for a field with a guard, one that takes an input with a guard, or one with a custom
   directive. The resolvers of each event of the field have the scope and what
   `SharedOptions::data` makes as data. Those of a shared event have no data of a request or a
-  connection, so a resolver that reads such data needs `shared = false`. A hub takes a spawner,
-  as a `DataLoader` does, and a shared event is resolved on a task of its own. If a resolver
+  connection, so a resolver that reads such data needs `shared = false`. A hub takes a spawner
+  and a timer, as a `DataLoader` does. Nothing waits for the timer yet. A shared event is resolved on a task of its own. If a resolver
   panics there, each subscriber gets an error for that event, and the next one. The number of events
   that are kept, of groups and of topics is bounded, and `Lag` says what becomes of a
   subscriber that is too far behind.

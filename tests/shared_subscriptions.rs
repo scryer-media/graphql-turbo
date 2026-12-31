@@ -41,7 +41,7 @@ mod socket;
 mod tasks;
 
 use socket::Socket;
-use tasks::Tasks;
+use tasks::{NoTimer, Tasks};
 
 tokio::task_local! {
     static OF_TASK: &'static str;
@@ -325,10 +325,10 @@ impl Test {
         set: impl FnOnce(Builder) -> Builder,
     ) -> Self {
         let hubs = Hubs {
-            jobs: SharedEvents::new(spawner, options.clone()),
-            topics: SharedTopics::new(Tasks, options),
-            behind: SharedEvents::new(Tasks, SharedOptions::new(1, Lag::Skip)),
-            parts: SharedEvents::new(Tasks, SharedOptions::new(1, Lag::Skip)),
+            jobs: SharedEvents::new(spawner, NoTimer, options.clone()),
+            topics: SharedTopics::new(Tasks, NoTimer, options),
+            behind: SharedEvents::new(Tasks, NoTimer, SharedOptions::new(1, Lag::Skip)),
+            parts: SharedEvents::new(Tasks, NoTimer, SharedOptions::new(1, Lag::Skip)),
         };
         let schema = Schema::build(Query, EmptyMutation, Subscription(hubs.clone()))
             .document_cache(DocumentCacheOptions::default())
@@ -428,7 +428,7 @@ fn an_event_is_resolved_once_for_all_who_ask_for_the_same() {
 /// The streams end when no more events can be sent, after those that were.
 #[test]
 fn the_streams_end_with_the_hub() {
-    let jobs = SharedEvents::new(Tasks, SharedOptions::new(4, Lag::Skip));
+    let jobs = SharedEvents::new(Tasks, NoTimer, SharedOptions::new(4, Lag::Skip));
     let mut events = jobs.subscribe();
     let other = jobs.clone();
     drop(jobs);
@@ -438,7 +438,7 @@ fn the_streams_end_with_the_hub() {
     assert_eq!(*first.unwrap().unwrap(), 1);
     assert!(events.next().now_or_never().unwrap().is_none());
 
-    let topics = SharedTopics::new(Tasks, SharedOptions::new(4, Lag::Skip));
+    let topics = SharedTopics::new(Tasks, NoTimer, SharedOptions::new(4, Lag::Skip));
     let mut events = topics.subscribe(&"a");
     assert_eq!(topics.send(&"a", 1).unwrap().subscribers(), 1);
     assert_eq!(topics.send(&"b", 2).unwrap().subscribers(), 0);

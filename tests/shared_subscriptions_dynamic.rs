@@ -18,7 +18,7 @@ use graphql_turbo::{
 #[allow(dead_code)]
 mod tasks;
 
-use tasks::Tasks;
+use tasks::{NoTimer, Tasks};
 
 type Hub = SharedEvents<FieldValue<'static>>;
 
@@ -125,7 +125,7 @@ fn read(response: &Response) -> Value {
 #[test]
 fn an_event_is_resolved_once_for_all_who_ask_for_the_same() {
     let (hub, calls) = (
-        Hub::new(Tasks, SharedOptions::new(4, Lag::End)),
+        Hub::new(Tasks, NoTimer, SharedOptions::new(4, Lag::End)),
         Calls::default(),
     );
     let schema = schema(&hub, &calls);
@@ -151,7 +151,7 @@ fn an_event_is_resolved_once_for_all_who_ask_for_the_same() {
 #[test]
 fn what_is_not_the_same_for_all_is_not_shared() {
     let (hub, calls) = (
-        Hub::new(Tasks, SharedOptions::new(4, Lag::End)),
+        Hub::new(Tasks, NoTimer, SharedOptions::new(4, Lag::End)),
         Calls::default(),
     );
     let schema = schema(&hub, &calls);
@@ -205,7 +205,7 @@ fn what_is_not_the_same_for_all_is_not_shared() {
 #[test]
 fn an_error_of_the_resolver_or_the_hub_is_the_last_response() {
     let (hub, calls) = (
-        Hub::new(Tasks, SharedOptions::new(1, Lag::End)),
+        Hub::new(Tasks, NoTimer, SharedOptions::new(1, Lag::End)),
         Calls::default(),
     );
     let schema = schema(&hub, &calls);
