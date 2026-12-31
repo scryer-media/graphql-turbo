@@ -24,7 +24,7 @@
 /en/query_and_mutation.html /query_and_mutation/ 301
 /en/subscription.html /subscription/ 301
 /en/sdl_export.html /sdl_export/ 301
-/en/utilities.html /utilities/ 301
+/en/utilities.html / 301
 /en/field_guard.html /field_guard/ 301
 /en/input_value_validators.html /input_value_validators/ 301
 /en/cache_control.html /cache_control/ 301
@@ -40,7 +40,7 @@
 /en/integrations.html /integrations/ 301
 /en/integrations_to_axum.html /integrations_to_axum/ 301
 /en/integrations_to_actix_web.html /integrations_to_actix_web/ 301
-/en/advanced_topics.html /advanced_topics/ 301
+/en/advanced_topics.html / 301
 /en/custom_scalars.html /custom_scalars/ 301
 /en/dataloader.html /dataloader/ 301
 /en/custom_directive.html /custom_directive/ 301
