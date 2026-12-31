@@ -157,6 +157,16 @@ where
     }
 
     fn register(&self, registry: &mut Registry) {
+        let DirectiveDefinition {
+            name, locations, ..
+        } = &self.definition;
+        // The checks tell of one without any location.
+        if !locations.is_empty() && !locations.contains(&__DirectiveLocation::FIELD) {
+            let at = SchemaCoordinate::Directive(name).to_string();
+            registry
+                .error
+                .get_or_insert(SchemaError::NotOnFields { at });
+        }
         TypeDirective::register(&self.definition, registry);
     }
 

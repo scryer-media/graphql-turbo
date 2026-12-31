@@ -300,6 +300,12 @@ pub enum SchemaError {
         /// The directive.
         at: String,
     },
+    /// A directive for the operations of a dynamic schema that cannot be on a field, which is
+    /// the only thing it would run for.
+    NotOnFields {
+        /// The directive.
+        at: String,
+    },
     /// A setter of the builder allows requests that are nested deeper than there is stack
     /// for.
     LimitTooLarge {
@@ -502,6 +508,10 @@ impl Display for SchemaError {
             ),
             Self::TooManyFields { at } => write!(f, "\"{at}\" has more than 65535 fields"),
             Self::NoLocations { at } => write!(f, "\"{at}\" has no locations"),
+            Self::NotOnFields { at } => write!(
+                f,
+                "\"{at}\" is a directive for operations and does not have the location FIELD"
+            ),
             Self::LimitTooLarge { limit, value, most } => write!(
                 f,
                 "The limit {} is {value}, and can be {most} at most",

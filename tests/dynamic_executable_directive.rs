@@ -367,6 +367,20 @@ fn what_the_schema_refuses() {
             at: "@nowhere".to_owned()
         }
     );
+    let elsewhere = DirectiveDefinition::new("elsewhere")
+        .location(DirectiveLocation::QUERY)
+        .location(DirectiveLocation::FIELD_DEFINITION);
+    let error = of(elsewhere);
+    assert_eq!(
+        error,
+        SchemaError::NotOnFields {
+            at: "@elsewhere".to_owned()
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        r#""@elsewhere" is a directive for operations and does not have the location FIELD"#
+    );
     let argument = |ty: &str| InputValue::new("a", TypeRef::named(ty));
     assert_eq!(
         of(at_field("twice")

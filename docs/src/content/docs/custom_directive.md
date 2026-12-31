@@ -95,7 +95,7 @@ let schema = Schema::build("Query", None, None)
 # }
 ```
 
-The function gets the arguments with their defaults, after their validators, and its error is that of the field. The definition can have more locations than `FIELD`. The directive is allowed and checked there, but only runs on fields.
+The function gets the arguments with their defaults, after their validators, and its error is that of the field. The definition needs the location `FIELD`, or `finish` returns `SchemaError::NotOnFields`, and can have more. The directive is allowed and checked there, but only runs on fields.
 
 ## Type system directives
 
