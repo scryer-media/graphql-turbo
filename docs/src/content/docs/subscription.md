@@ -209,7 +209,7 @@ As the task is that of no subscriber, a resolver there does not see the task-loc
 
 Resolvers that compute for long hold up a thread of the runtime there as anywhere else. A `Spawn` that runs the future on a pool of threads for blocking work, such as `spawn_blocking` of Tokio with `Handle::block_on` in it, keeps them off those threads. It has its costs: a thread for as long as each event is resolved, also while its resolvers wait, from a pool that has a limit and that the program uses for other things, and work that goes on when all subscribers have left. So use it only for a hub whose resolvers compute more than they wait.
 
-If a resolver panics, or the runtime drops the task, each subscriber that waits for the event gets an error with the code `SHARED_EVENT_FAILED`, and its subscription goes on with the next event. The event is not resolved again.
+If a resolver panics, or the runtime drops the task, each subscriber that waits for the event gets an error with the code `SHARED_EVENT_FAILED`, and its subscription goes on with the next event. The event is not resolved again for them. If a resolver panicked, nor is it for a subscriber that comes later and asks for the same: that one gets the error too, for as long as the hub keeps the event.
 
 A subscriber resolves its events itself, with the data of its request beside that of its scope, if
 

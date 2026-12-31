@@ -1828,6 +1828,96 @@ fn there_are_not_too_many_topics_for_long() {
     assert!(is_over(&mut refused));
 }
 
+/// Nor one after it whose group is gone, as long as the event is kept.
+#[test]
+fn who_comes_later_does_not_call_a_resolver_that_panicked() {
+    for delivery in [Delivery::Every, Delivery::latest_by_key(4, |_: &Job| 1)] {
+        let options = SharedOptions::new(8, Lag::Skip).delivery(delivery);
+        let test = Test::with(options.replay(), |schema| schema);
+        let failed = |fields: &str| {
+            let query = format!("subscription {{ topic(id: 1) {{ {fields} }} }}");
+            let mut responses = test.schema.execute_stream(query).boxed();
+            let response = poll(&mut responses).unwrap();
+            response.errors.first().and_then(|err| err.code.clone())
+        };
+        let mut first = test.subscribe_as(1, 1, "panics");
+        test.send_long(1, 13, 1);
+        assert_eq!(poll(&mut first).unwrap().errors.len(), 1);
+        for _ in 0..3 {
+            assert_eq!(failed("panics"), Some(ErrorCode::SharedEventFailed));
+        }
+        drop(first);
+        assert_eq!(test.hubs.topics.stats().topics, 0);
+        for _ in 0..3 {
+            assert_eq!(failed("panics"), Some(ErrorCode::SharedEventFailed));
+        }
+        assert_eq!(test.seen.take_calls(), [13]);
+        // Another group has not called it, and the next event is resolved.
+        assert_eq!(failed("number"), None);
+        assert_eq!(failed("a: panics"), Some(ErrorCode::SharedEventFailed));
+        assert_eq!(test.seen.take_calls(), [13, 13]);
+        let query = "subscription { topic(id: 1) { panics } }";
+        let mut last = test.schema.execute_stream(query).boxed();
+        assert_eq!(poll(&mut last).unwrap().errors.len(), 1);
+        test.send_long(1, 14, 1);
+        assert_eq!(poll(&mut last).unwrap().errors, []);
+        drop(last);
+        assert_eq!(test.seen.take_calls(), [14]);
+        // Only so many groups without members are remembered, and the oldest one is not.
+        test.send_long(1, 13, 1);
+        for at in 0..65 {
+            assert!(failed(&format!("n{at}: panics")).is_some());
+        }
+        assert_eq!(test.seen.take_calls().len(), 65);
+        assert!(failed("n1: panics").is_some());
+        assert_eq!(test.seen.take_calls(), [0; 0]);
+        assert!(failed("n0: panics").is_some());
+        assert_eq!(test.seen.take_calls(), [13]);
+    }
+}
+
+/// Nor one that is in the group only once there is room for its client.
+#[test]
+fn who_is_in_the_group_later_does_not_call_a_resolver_that_panicked() {
+    for group_stays in [true, false] {
+        // A client is in one of the groups.
+        let options = SharedOptions::new(8, Lag::Skip).max_groups(8);
+        let test = Test::with(options, |schema| schema);
+        let own = test.subscribe_as(1, 1, "number");
+        let mut fast = test.subscribe_as(2, 1, "panics");
+        let mut alone = test.subscribe_as(1, 1, "panics");
+        assert_eq!(test.hubs.topics.stats().members_alone, 1);
+        test.send_long(1, 13, 1);
+        assert_eq!(poll(&mut fast).unwrap().errors.len(), 1);
+        drop(own);
+        if !group_stays {
+            drop(fast);
+        }
+        assert_eq!(poll(&mut alone).unwrap().errors.len(), 1);
+        assert_eq!(test.hubs.topics.stats().members_alone, 0);
+        assert_eq!(test.seen.take_calls(), [13]);
+    }
+}
+
+/// A resolver that nobody waits for any more has not panicked.
+#[test]
+fn who_comes_later_calls_a_resolver_that_was_dropped() {
+    let options = SharedOptions::new(8, Lag::Skip).replay();
+    let test = Test::with(options, |schema| schema);
+    let mut first = test.subscribe_as(1, 1, "later");
+    test.send_long(1, 7, 1);
+    assert!(poll(&mut first).is_none());
+    assert_eq!(test.seen.waiting(), 1);
+    drop(first);
+    while Tasks::run() {}
+    assert_eq!(test.seen.waiting(), 0);
+    test.gate.add_permits(1);
+    let request = Request::new("subscription { topic(id: 1) { later } }");
+    let mut second = test.schema.execute_stream(request).boxed();
+    assert_eq!(poll(&mut second).unwrap().errors, []);
+    assert_eq!(test.seen.take_calls(), [7, 7]);
+}
+
 #[test]
 fn a_connection_makes_few_of_the_topics() {
     let options = SharedOptions::new(8, Lag::Skip).max_topics(100);

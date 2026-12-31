@@ -52,9 +52,19 @@ struct Slot {
     left: usize,
     /// `None` if no member asked for it yet, or if there was no room to keep it.
     resolution: Option<Arc<Resolution>>,
-    /// The answer is not one for those who come later. It is `false` without a resolution, and
-    /// for one that is not done.
-    has_failed: bool,
+    known: Known,
+}
+
+/// What a group knows of an event beside its answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Known {
+    Nothing,
+    /// The resolution is not one for those who come later: its answer has errors, or it was not
+    /// finished.
+    NotForLater,
+    /// A resolver panicked. What it did before must not be done again, so this stays for as long
+    /// as the event does, whoever comes.
+    Panicked,
 }
 
 impl Slot {
@@ -63,7 +73,7 @@ impl Slot {
             group,
             left,
             resolution: None,
-            has_failed: false,
+            known: Known::Nothing,
         }
     }
 }
@@ -83,9 +93,11 @@ impl Slot {
         }
     }
 
-    /// The next one to ask has it resolved, of which nothing is known then.
+    /// The next one to ask has it resolved, unless a resolver panicked.
     fn forget(&mut self) -> Option<Arc<Resolution>> {
-        self.has_failed = false;
+        if self.known != Known::Panicked {
+            self.known = Known::Nothing;
+        }
         self.resolution.take()
     }
 }
@@ -93,8 +105,11 @@ impl Slot {
 /// How an event was resolved for a group.
 #[derive(Clone, Copy)]
 pub(super) enum Outcome {
+    /// There is no answer, as the work was dropped before it was done. Either nobody waits for
+    /// it any more, or the runtime did not run it.
+    Dropped,
     /// There is no answer, and to resolve the event again is not to be tried.
-    Failed,
+    Panicked,
     Answer {
         bytes: usize,
         has_errors: bool,
@@ -131,7 +146,11 @@ impl Entry {
 
     /// What it comes to for a group, once a member asked for that.
     pub(super) fn resolution(&mut self, group: u64) -> Option<&mut Option<Arc<Resolution>>> {
-        self.slot(group).map(|slot| &mut slot.resolution)
+        let slot = self.slot(group)?;
+        if slot.known == Known::Panicked && slot.resolution.is_none() {
+            slot.resolution = Some(Resolution::failed());
+        }
+        Some(&mut slot.resolution)
     }
 
     /// Lets go of the answers that nobody has yet to take.
@@ -194,6 +213,8 @@ pub(super) struct Events {
     answers: Answers,
     /// The newest event, or that of each key, stays for those who come later.
     replay: bool,
+    /// The number after the newest event for which a resolver panicked.
+    panicked_before: u64,
     kept: Kept,
 }
 
@@ -267,6 +288,7 @@ impl Events {
             end: 0,
             answers,
             replay,
+            panicked_before: 0,
             kept: match mode {
                 Mode::Every => in_order(capacity, false),
                 Mode::Latest => in_order(1, true),
@@ -525,21 +547,27 @@ impl Events {
         }
     }
 
-    /// Forgets a group that is gone. Only the events that are kept for those who come later
-    /// could have it for longer than they have members.
-    pub(super) fn forget_group(&mut self, group: u64, dropped: &mut Dropped) {
-        if !self.replay {
-            return;
+    /// Forgets a group that is gone, but for the events for which one of its resolvers panicked.
+    /// Gives the numbers of these. Only the events that are kept for those who come later could
+    /// have something else of it, as they are there for longer than they have members.
+    pub(super) fn forget_group(&mut self, group: u64, dropped: &mut Dropped) -> Vec<u64> {
+        let mut panicked = Vec::new();
+        if !self.replay && self.panicked_before <= self.first() {
+            return panicked;
         }
         let answers = &mut self.answers;
         let mut forget = |number: u64, entry: &mut Entry| {
             let slots = &mut entry.slots;
             if let Ok(at) = slots.binary_search_by_key(&group, |slot| slot.group) {
-                let mut slot = slots.remove(at);
+                slots[at].release(number, answers, dropped);
+                if slots[at].known == Known::Panicked {
+                    panicked.push(number);
+                    return;
+                }
+                slots.remove(at);
                 if slots.is_empty() {
                     *slots = Vec::new();
                 }
-                slot.release(number, answers, dropped);
             }
         };
         match &mut self.kept {
@@ -555,14 +583,34 @@ impl Events {
                 }
             }
         }
+        panicked
+    }
+
+    /// Forgets also that a resolver of the group, which is gone, panicked for these events.
+    pub(super) fn forget_panics(&mut self, group: u64, events: &[u64]) {
+        for number in events {
+            if let Some(entry) = self.get(*number) {
+                entry.slots.retain(|slot| slot.group != group);
+            }
+        }
+    }
+
+    /// The number of the oldest event, or of the next one if there is none.
+    fn first(&self) -> u64 {
+        match &self.kept {
+            Kept::InOrder { entries, .. } => self.end - entries.len() as u64,
+            Kept::ByKey(latest) => {
+                let first = latest.order.first_key_value();
+                first.map_or(self.end, |(number, _)| *number)
+            }
+        }
     }
 
     /// Takes note of what an event came to for a group. If the answers are too long together,
     /// some of them go, see [`Answers`], and maybe this one. Who waits for it already has it in
     /// any case.
     ///
-    /// That there is no answer has no length, and stays for as long as someone has yet to take
-    /// the event: what a resolver did before it panicked must not be done again.
+    /// That a resolver panicked has no length, and stays for as long as the event does.
     pub(super) fn resolved(
         &mut self,
         number: u64,
@@ -576,14 +624,26 @@ impl Events {
         let Some(slot) = entry.slot(group) else {
             return;
         };
+        if let Outcome::Panicked = outcome {
+            slot.known = Known::Panicked;
+            if slot.left == 0 {
+                dropped.resolutions.extend(slot.forget());
+            }
+            self.panicked_before = self.panicked_before.max(number + 1);
+            return;
+        }
         if slot.resolution.is_none() {
             return;
         }
-        slot.has_failed = match outcome {
-            Outcome::Failed => true,
-            Outcome::Answer { has_errors, .. } => has_errors,
-        };
-        if slot.left == 0 && slot.has_failed {
+        if slot.known != Known::Panicked {
+            slot.known = match outcome {
+                Outcome::Answer {
+                    has_errors: false, ..
+                } => Known::Nothing,
+                Outcome::Dropped | Outcome::Answer { .. } | Outcome::Panicked => Known::NotForLater,
+            };
+        }
+        if slot.left == 0 && slot.known != Known::Nothing {
             // It is only for those who wait for it now.
             dropped.resolutions.extend(slot.forget());
             return;
@@ -667,7 +727,7 @@ impl Entry {
         self.left = self.left.saturating_sub(1);
         let slot = self.slot(group?)?;
         slot.left = slot.left.saturating_sub(1);
-        if slot.left > 0 || (keeps && !slot.has_failed) {
+        if slot.left > 0 || (keeps && slot.known == Known::Nothing) {
             return None;
         }
         Some((slot.forget()?, slot.group))

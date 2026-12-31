@@ -62,8 +62,11 @@
 //! A resolver with side effects runs once for a group, and not for each subscriber. If it
 //! panics, it is not called again: each member gets an error with the code
 //! [`SharedEventFailed`](crate::ErrorCode::SharedEventFailed) for this event, and its
-//! subscription goes on with the next one. The same happens if the spawner refuses the task,
-//! or if the runtime drops it.
+//! subscription goes on with the next one. So does one that comes later and asks for the same,
+//! for as long as the topic keeps the event. For that a topic remembers up to 64 groups which
+//! have no members any more, each with its operation and variables, until these events are gone.
+//! If the spawner refuses the task, or if the runtime drops it, the members get the same error,
+//! but who comes later has the event resolved once more.
 //!
 //! A subscriber that is in no group resolves its events in its own task, as with any other
 //! subscription, and a panic is one of that task.

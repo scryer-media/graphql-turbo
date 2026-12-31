@@ -7,9 +7,10 @@
 
 use std::{
     any::{Any, TypeId},
-    collections::{BTreeMap, hash_map},
+    collections::{BTreeMap, VecDeque, hash_map},
     hash::{BuildHasher, Hash, Hasher},
     mem::{replace, take},
+    panic::AssertUnwindSafe,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -17,6 +18,8 @@ use std::{
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
+
+use futures_util::FutureExt;
 
 use super::{
     Lag,
@@ -237,14 +240,23 @@ fn start(
     let mut keep = keep();
     let work = Box::pin(async move {
         let _resolves = resolves;
-        let payload = work.await?;
-        keep.set(&payload);
-        Some(payload)
+        match AssertUnwindSafe(work).catch_unwind().await {
+            Ok(payload) => {
+                let payload = payload?;
+                keep.set(&payload);
+                Some(payload)
+            }
+            // The members have no answer.
+            Err(_) => {
+                keep.set_panicked();
+                None
+            }
+        }
     });
     Some(Resolution::new(work, spawner.clone()))
 }
 
-/// Tells the topic what the work came to, also if it panics or is dropped.
+/// Tells the topic what the work came to, also if it is dropped.
 struct Keep {
     topic: Weak<Topic>,
     /// Of the event.
@@ -260,6 +272,11 @@ impl Keep {
             bytes: payload.bytes(),
             has_errors: payload.has_errors(),
         };
+    }
+
+    /// A method for the same reason.
+    fn set_panicked(&mut self) {
+        self.outcome = Outcome::Panicked;
     }
 }
 
@@ -278,6 +295,20 @@ struct Group {
     /// How many of the members each client has.
     clients: HashMap<Client, usize>,
 }
+
+/// A group without members that has kept events for which one of its resolvers panicked. A group
+/// with the same key has its number, and so knows of them.
+struct Panicked {
+    key: Arc<HashedKey>,
+    /// The key is only the same while this is there, see [`GroupKey`].
+    _resolver: Arc<dyn Resolve>,
+    group: u64,
+    /// The numbers of these events.
+    events: Vec<u64>,
+}
+
+/// How many of them a topic has at most. The one that is there for the longest time goes first.
+const MAX_PANICKED: usize = 64;
 
 /// What a client has of a topic.
 struct OfClient {
@@ -323,6 +354,8 @@ struct State {
     last_group: u64,
     groups: BTreeMap<u64, Group>,
     by_key: HashMap<Arc<HashedKey>, u64>,
+    /// The oldest one is the first.
+    panicked: VecDeque<Panicked>,
     /// How many groups there are of a scope.
     scopes: HashMap<ScopeOf, usize>,
     clients: HashMap<Client, OfClient>,
@@ -337,6 +370,7 @@ struct State {
 pub(super) struct After {
     dropped: Dropped,
     group: Option<Group>,
+    panicked: Vec<Panicked>,
     scope: Option<ScopeOf>,
     client: Option<(Client, OfClient)>,
     waker: Option<Waker>,
@@ -384,6 +418,7 @@ impl State {
             last_group: 0,
             groups: BTreeMap::new(),
             by_key: HashMap::default(),
+            panicked: VecDeque::new(),
             scopes: HashMap::default(),
             clients: HashMap::default(),
             version: 0,
@@ -397,7 +432,33 @@ impl State {
         let groups = groups.map(|(group, it)| (*group, it.members));
         let entry = Entry::new(event, self.members, groups);
         self.events.add(key, entry, &mut after.dropped);
+        self.forget_panics(after);
         self.wake_all(after);
+    }
+
+    /// Forgets the groups without members whose events are all gone.
+    fn forget_panics(&mut self, after: &mut After) {
+        if self.panicked.is_empty() {
+            return;
+        }
+        for it in take(&mut self.panicked) {
+            match it.events.iter().any(|it| self.events.get(*it).is_some()) {
+                true => self.panicked.push_back(it),
+                false => after.panicked.push(it),
+            }
+        }
+    }
+
+    /// Keeps the number of a group that is gone, for the events for which a resolver panicked.
+    fn keep_panics(&mut self, panicked: Panicked, after: &mut After) {
+        self.forget_panics(after);
+        if self.panicked.len() >= MAX_PANICKED
+            && let Some(oldest) = self.panicked.pop_front()
+        {
+            self.events.forget_panics(oldest.group, &oldest.events);
+            after.panicked.push(oldest);
+        }
+        self.panicked.push_back(panicked);
     }
 
     /// Nobody can wait again before this is unlocked, so the first time takes all of them.
@@ -487,6 +548,7 @@ impl State {
         joined: &Joined,
         key: &Arc<HashedKey>,
         resolver: &mut dyn FnMut() -> Arc<dyn Resolve>,
+        after: &mut After,
     ) -> bool {
         let known = self.by_key.get(key).copied();
         if let Some(client) = &joined.client
@@ -513,6 +575,7 @@ impl State {
                 {
                     return false;
                 }
+                let panicked = self.panicked.iter().position(|it| it.key == *key);
                 *self.scopes.entry(scope).or_default() += 1;
                 let group = Group {
                     key: key.clone(),
@@ -520,12 +583,22 @@ impl State {
                     resolver: resolver(),
                     clients: HashMap::default(),
                 };
-                self.last_group += 1;
+                let id = match panicked.and_then(|at| self.panicked.remove(at)) {
+                    Some(it) => {
+                        let id = it.group;
+                        after.panicked.push(it);
+                        id
+                    }
+                    None => {
+                        self.last_group += 1;
+                        self.last_group
+                    }
+                };
                 self.version += 1;
-                self.groups.insert(self.last_group, group);
-                self.by_key.insert(key.clone(), self.last_group);
+                self.groups.insert(id, group);
+                self.by_key.insert(key.clone(), id);
                 add(&settings.counts.groups);
-                self.last_group
+                id
             }
         };
         if let Some(group) = self.groups.get_mut(&id) {
@@ -603,7 +676,16 @@ impl State {
         let Some(group) = self.groups.remove(&id) else {
             return;
         };
-        self.events.forget_group(id, &mut after.dropped);
+        let events = self.events.forget_group(id, &mut after.dropped);
+        if !events.is_empty() {
+            let panicked = Panicked {
+                key: group.key.clone(),
+                _resolver: group.resolver.clone(),
+                group: id,
+                events,
+            };
+            self.keep_panics(panicked, after);
+        }
         self.version += 1;
         subtract(&settings.counts.groups);
         self.by_key.remove(&group.key);
@@ -802,6 +884,7 @@ impl Topic {
             }
             state.life = Life::Closed;
             state.events.end_replay(&mut after.dropped);
+            state.forget_panics(&mut after);
             state.wake_all(&mut after);
             state.members > 0
         };
@@ -1026,9 +1109,10 @@ impl Member {
         let settings = &joined.topic.settings;
         let hash = settings.hashes.hash_one(&key);
         let key = Arc::new(HashedKey { hash, key });
+        let mut after = After::default();
         let seen = {
             let mut state = joined.topic.state();
-            if state.join(settings, joined, &key, &mut resolver) {
+            if state.join(settings, joined, &key, &mut resolver, &mut after) {
                 return;
             }
             state.version
@@ -1102,11 +1186,13 @@ impl Joined {
     /// Looks once more for a group, before the member takes an event.
     fn join_again(&mut self) -> Option<Wants> {
         let mut wants = self.wants.take()?;
+        let mut after = After::default();
         let mut state = self.topic.state();
         let resolver = &wants.resolver;
         let is_new = state.version != wants.seen;
         let mut resolver = || resolver.clone();
-        if is_new && state.join(&self.topic.settings, self, &wants.key, &mut resolver) {
+        let settings = &self.topic.settings;
+        if is_new && state.join(settings, self, &wants.key, &mut resolver, &mut after) {
             drop(state);
             return Some(wants);
         }
@@ -1182,7 +1268,7 @@ impl Joined {
                     topic: Arc::downgrade(&self.topic),
                     number,
                     group: id,
-                    outcome: Outcome::Failed,
+                    outcome: Outcome::Dropped,
                 };
                 let connection = self.connection.as_ref();
                 let spawner = &settings.spawner;

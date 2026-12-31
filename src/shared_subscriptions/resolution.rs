@@ -64,6 +64,18 @@ impl<T: Send + Sync + 'static> Resolution<T> {
         })
     }
 
+    /// One that has no answer.
+    pub(crate) fn failed() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State {
+                stage: Stage::Done(None),
+                waiting: Vec::new(),
+                free: Vec::new(),
+            }),
+            task: AtomicWaker::new(),
+        })
+    }
+
     /// Nothing panics while it is locked but what has no memory left.
     fn state(&self) -> MutexGuard<'_, State<T>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
