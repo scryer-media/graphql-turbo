@@ -872,6 +872,8 @@ fn a_flattened_argument_has_nothing_to_say_about_itself() {
         ("deprecation", "deprecation"),
         ("tag = \"b\"", "tag"),
         ("directive = a::apply()", "directive"),
+        ("cost = 1", "cost"),
+        ("from_context = \"$b { c }\"", "from_context"),
     ];
     for kind in [
         MacroKind::Object,
@@ -1078,6 +1080,14 @@ fn an_entity_resolver_for_many() {
     assert_eq!(
         batch("entity, batch", "(&self, ids: Vec<i32>) -> Option<B>"),
         ["A batch resolver must return a `Vec` with one value for each representation."]
+    );
+    // It is not in the schema, so there is nothing to flatten.
+    assert_eq!(
+        batch(
+            "entity, batch",
+            "(&self, #[graphql(flatten)] by: Vec<By>) -> Vec<B>"
+        ),
+        ["An argument of an entity resolver has no use for `flatten`: it is not in the schema."]
     );
     // It is for entities only.
     assert_eq!(

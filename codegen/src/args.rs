@@ -419,6 +419,8 @@ impl Argument {
             ("deprecation", self.deprecation.is_set()),
             ("tag", !self.tags.is_empty()),
             ("directive", !self.directives.is_empty()),
+            ("cost", self.cost.is_some()),
+            ("from_context", self.from_context.is_some()),
         ]);
         match unused {
             Some(name) => Err(no_use_flattened(ident, name)),
@@ -816,6 +818,8 @@ impl InterfaceFieldArgument {
             ("deprecation", self.deprecation.is_set()),
             ("tag", !self.tags.is_empty()),
             ("directive", !self.directives.is_empty()),
+            ("cost", self.cost.is_some()),
+            ("from_context", self.from_context.is_some()),
         ]);
         match unused.filter(|_| self.flatten) {
             Some(name) => Err(no_use_flattened(interface, name)),
