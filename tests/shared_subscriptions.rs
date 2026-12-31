@@ -1763,6 +1763,60 @@ fn the_reports_of_extensions_are_those_of_each_member() {
     assert_eq!(test.seen.take_calls(), [1, 2]);
 }
 
+/// With an error, with a null that goes up to a field or to the root, and with extensions.
+#[test]
+fn a_shared_answer_is_byte_for_byte_that_of_one_subscriber() {
+    let failed = |at| {
+        format!(
+            r#"{{"message":"no","locations":[{{"line":2,"column":19}}],"path":["job","failures",{at},"of"]}}"#
+        )
+    };
+    let no_data = std::any::type_name::<Tenant>();
+    // How many resolvers note the event, what is asked for and what is sent.
+    let cases = [
+        (
+            2,
+            "{ text failures { of } } }",
+            format!(
+                r#"{{"errors":[{},{}],"data":{{"job":{{"text":"xx","failures":[null,null]}}}},"extensions":{{"analyzer":{{"complexity":4,"depth":3}}}}}}"#,
+                failed(0),
+                failed(1)
+            ),
+        ),
+        (
+            1,
+            "{ text tenant } }",
+            format!(
+                r#"{{"errors":[{{"message":"Data `{no_data}` does not exist.","locations":[{{"line":2,"column":8}}],"path":["job","tenant"],"extensions":{{"code":"INTERNAL_SERVER_ERROR"}}}}],"data":null,"extensions":{{"analyzer":{{"complexity":3,"depth":2}}}}}}"#
+            ),
+        ),
+    ];
+    for (calls, selection, expected) in cases {
+        let options = SharedOptions::new(8, Lag::Skip);
+        let test = Test::with(options, |schema| schema.extension(Analyzer));
+        let query = |field| format!("subscription {{ job: {field}\n{selection}");
+        let queries = [query("job"), query("job"), query("unshared")];
+        let mut all = queries.each_ref().map(|query| test.subscribe(query));
+        let mut sockets = connect(&test, &queries.clone().map(|query| vec![query]));
+        for socket in &mut sockets {
+            assert_eq!(sent(socket), [""; 0]);
+        }
+        test.send(2);
+        for responses in &mut all {
+            let text = poll(responses).unwrap().into_json_text();
+            assert_eq!(String::from_utf8(text).unwrap(), expected);
+        }
+        let frames: Vec<_> = sockets.iter_mut().flat_map(sent).collect();
+        assert_eq!(frames.len(), 3);
+        for frame in &frames {
+            assert_eq!(frame, &frames[2]);
+            assert!(frame.contains(&expected), "{frame}");
+        }
+        // Four that share it, and two that do not.
+        assert_eq!(test.seen.take_calls(), vec![2; 3 * calls]);
+    }
+}
+
 /// It is resolved once anyway, and in the order of the hub.
 #[test]
 fn events_at_once_change_nothing_for_a_shared_field() {
