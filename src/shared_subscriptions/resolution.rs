@@ -156,7 +156,7 @@ impl<T: Send + Sync + 'static> Drop for Task<T> {
     }
 }
 
-/// A member that waits.
+/// A member that waits. Once there is an outcome, it has that whenever it is asked again.
 #[must_use]
 pub(crate) struct Wait<T: Send + Sync + 'static> {
     resolution: Arc<Resolution<T>>,

@@ -577,6 +577,64 @@ fn answers_are_compared_with_those_of_their_key() {
     }
 }
 
+/// The subscribers of a group have the same text with an extension in the schema and without
+/// one: answers with an error, without a value, for the first time, once more, and after others
+/// that were replaced.
+#[test]
+fn an_answer_is_the_same_with_an_extension_and_without_one() {
+    const QUERY: &str = "subscription { price { cents } }";
+    const NO_PRICE: &str = r#"{"errors":[{"message":"no price","locations":[{"line":1,"column":24}],"path":["price","cents"]}],"data":{"price":{"cents":null}}"#;
+    let options = || by_key(10).distinct().report_skipped();
+    let with_one = Test::new(options());
+    let mut plain = Test::new(options());
+    let subscription = Subscription {
+        prices: plain.prices.clone(),
+        topics: plain.topics.clone(),
+    };
+    plain.schema = Schema::build(Query, EmptyMutation, subscription)
+        .document_cache(DocumentCacheOptions::default())
+        .finish()
+        .unwrap();
+    for test in [with_one, plain] {
+        let mut all = [test.subscribe(QUERY), test.subscribe(QUERY)];
+        for (events, expected) in [
+            (&[(101, 5)][..], Some(r#"{"data":{"price":{"cents":5}}}"#.to_owned())),
+            (&[(102, 5)], None),
+            // An error is sent each time, and so is what comes after it.
+            (&[(103, -1)], Some(format!("{NO_PRICE}}}"))),
+            (&[(104, -1)], Some(format!("{NO_PRICE}}}"))),
+            (&[(105, 5)], Some(r#"{"data":{"price":{"cents":5}}}"#.to_owned())),
+            // One of them is replaced. The answer to the other is known, so it is told later.
+            (&[(106, 7), (107, 5)], None),
+            (
+                &[(108, 7), (109, 7), (110, 8)],
+                Some(
+                    r#"{"data":{"price":{"cents":8}},"extensions":{"skippedEvents":[{"count":3,"cause":"CONFLATED"}]}}"#
+                        .to_owned(),
+                ),
+            ),
+            (
+                &[(111, 1), (112, -1)],
+                Some(format!(
+                    r#"{NO_PRICE},"extensions":{{"skippedEvents":[{{"count":1,"cause":"CONFLATED"}}]}}}}"#
+                )),
+            ),
+        ] {
+            for (number, cents) in events {
+                test.send_cents(*number, *cents);
+            }
+            for subscriber in &mut all {
+                assert_eq!(subscriber.next(), expected, "{events:?}");
+                assert_eq!(subscriber.next(), None);
+            }
+            // Those that are replaced are not resolved, and the others are once.
+            assert_eq!(test.take_calls(), [events[events.len() - 1].0]);
+        }
+        drop(all);
+        assert_eq!((test.alive(), Tasks::count()), (0, 0));
+    }
+}
+
 /// How long the one time is that is waited for.
 fn waits_at_most_an_interval() {
     let waits = Clock::waits();

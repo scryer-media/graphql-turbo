@@ -27,7 +27,7 @@ use crate::{
     parser::types::{Field, Selection, VariableDefinition},
     registry::{MetaField, MetaTypeName},
     resolver_utils::{Told, pin},
-    response_stream::send,
+    response_stream::{send, send_made},
     shared_subscriptions::{
         self, AnyEvent, ConflationKey, DataFactory, Distinct, GroupKey, Member, Next, NotShared,
         PerSubscriberCause, Resolve, ScopeValue, Skipped, Taken, Work,
@@ -64,6 +64,13 @@ impl shared_subscriptions::Answer for Payload {
 }
 
 impl Payload {
+    /// What one of the group gets.
+    fn respond(&self) -> Response {
+        let mut response = Response::new(self.data.clone());
+        response.errors.clone_from(&self.errors);
+        response
+    }
+
     /// How long it is.
     pub(crate) fn bytes(&self) -> usize {
         self.counters.bytes()
@@ -369,7 +376,28 @@ pub(super) async fn run_shared<K: EventKind>(
     let mut answering = env.room().is_some().then(|| env.answering());
     let mut env = env.clone();
     let mut distinct = member.distinct();
-    while let Some(next) = poll_fn(|cx| member.poll_next(cx)).await {
+    let is_plain = env.extensions.is_empty();
+    while let Some(mut next) = poll_fn(|cx| member.poll_next(cx)).await {
+        // This is most of them: there is an answer to wait for, and nothing else to run. It
+        // holds nothing meanwhile that a connection would have to count. If there is no answer,
+        // it goes on below, where the error is made.
+        if is_plain
+            && let Next::Event(taken) = &mut next
+            && let Some(resolution) = &mut taken.resolution
+            && let Some(payload) = resolution.await
+        {
+            let key = taken.key.take();
+            // The answer waits for whoever reads it, which is no reason to keep the event.
+            drop(next);
+            let mut before = ToldBefore {
+                distinct: distinct.as_mut(),
+                skipped: member.skipped(),
+            };
+            if before.is_new(key.as_ref(), &payload) {
+                send_made(|| before.notice(payload.respond())).await;
+            }
+            continue;
+        }
         let is_last = matches!(next, Next::Failed(_));
         env.start_event();
         let mut respond = {
@@ -398,15 +426,38 @@ struct ToldBefore<'a> {
 }
 
 impl ToldBefore<'_> {
+    /// Whether the subscriber does not have the answer yet that its group has.
+    fn is_new(&mut self, key: Option<&ConflationKey>, payload: &Arc<Payload>) -> bool {
+        let Some(distinct) = &mut self.distinct else {
+            return true;
+        };
+        if payload.errors.is_empty() {
+            return distinct.changed(key, payload);
+        }
+        distinct.forget(key);
+        true
+    }
+
+    /// Adds what the subscriber was not sent before this, if it is to be told.
+    fn notice(&mut self, response: Response) -> Response {
+        if let Some(skipped) = &mut self.skipped
+            && let Some((name, value)) = skipped.entry()
+        {
+            **skipped = Skipped::default();
+            return response.extension(name, value);
+        }
+        response
+    }
+
     /// `None` if the subscriber has this answer already. `payload` is what it is made of, if
     /// the event was resolved for a group.
     fn tell(
-        self,
+        mut self,
         mut response: Response,
         key: Option<&ConflationKey>,
         payload: Option<Arc<Payload>>,
     ) -> Option<Response> {
-        if let Some(distinct) = self.distinct {
+        if let Some(distinct) = &mut self.distinct {
             if response.errors.is_empty() {
                 // An extension may have put something else there.
                 let payload = payload.filter(|payload| payload.data.is_same_text(&response.data));
@@ -427,13 +478,7 @@ impl ToldBefore<'_> {
                 distinct.forget(key);
             }
         }
-        if let Some(skipped) = self.skipped
-            && let Some((name, value)) = skipped.entry()
-        {
-            *skipped = Skipped::default();
-            response = response.extension(name, value);
-        }
-        Some(response)
+        Some(self.notice(response))
     }
 }
 
@@ -493,8 +538,7 @@ impl MessageField<'_> {
                     "The event could not be resolved.",
                 ));
             };
-            let mut response = Response::new(payload.data.clone());
-            response.errors.clone_from(&payload.errors);
+            let response = payload.respond();
             self.env.finish_shared(&payload.counters);
             *resolved = Some(payload);
             return response;
