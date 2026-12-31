@@ -44,6 +44,9 @@ Nothing in this version asks an application on 2.0.0 for a change.
   `#[Subscription]`, `batch` and `derived` fields, and in `arg(..)` of an `Interface`. A
   guard and a `complexity` can use the object. Two arguments of one name are
   `SchemaError::Duplicate`, and a oneof input object is the new `SchemaError::FlattenedOneof`.
+- `Schema::with_context` and `dynamic::Schema::with_context` call a function with the
+  `Context` of the first field of a request, for unit tests of a resolver, a guard, a loader
+  or a helper that takes one. `with_context_at` does so for a field inside others.
 
 ## [2.0.0]
 

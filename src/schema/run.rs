@@ -595,7 +595,7 @@ fn map_errors(response: &mut Response, error_mapper: &ErrorMapper) {
 type PreparedRequest = Result<(QueryEnv, CacheControl), Refusal>;
 
 /// Why a request is not executed.
-enum Refusal {
+pub(super) enum Refusal {
     Errors(Vec<ServerError>),
     /// It is no query, and came with `GET`.
     NeedsPost,
@@ -606,7 +606,7 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn into_response(self) -> Response {
+    pub(super) fn into_response(self) -> Response {
         match self {
             Self::Errors(errors) => Response::from_request_errors(errors),
             Self::NeedsPost => Response::needs_post(),
@@ -854,7 +854,7 @@ fn share_document(
 
 /// The future of a request has room for this one in it, so it holds little: there is
 /// only a pointer to what an extension or a store does.
-async fn prepare_request(
+pub(super) async fn prepare_request(
     mut extensions: Extensions,
     request: &mut Request,
     schema_env: &SchemaEnvInner,
