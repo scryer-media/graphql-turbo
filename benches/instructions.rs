@@ -1433,6 +1433,8 @@ fn main() {
     wide();
     long();
     pages(&row);
+    #[cfg(feature = "shared-subscriptions")]
+    shared(&row);
     #[cfg(feature = "tracing")]
     traced();
     #[cfg(feature = "dataloader")]
@@ -1573,6 +1575,69 @@ fn pages(row: &Held) {
         let events = events.filter(|event| ready(event.is_ok())).count();
         assert_eq!(events.now_or_never(), Some(100));
     });
+}
+
+/// What one event costs for many subscribers that ask for the same: resolved once for all of
+/// them, and once for each.
+#[cfg(feature = "shared-subscriptions")]
+fn shared(row: &Held) {
+    use graphql_turbo::shared_subscriptions::{Lag, SharedEvents, SharedStream};
+
+    struct Hub(SharedEvents<Held>);
+
+    #[Subscription]
+    impl Hub {
+        #[graphql(shared)]
+        async fn shared(&self) -> SharedStream<Held> {
+            self.0.subscribe()
+        }
+
+        async fn apart(&self) -> SharedStream<Held> {
+            self.0.subscribe()
+        }
+    }
+
+    for (name, query, subscribers, times) in [
+        (
+            "shared-1000",
+            "subscription { shared { a b c } }",
+            1_000,
+            100,
+        ),
+        ("apart-1000", "subscription { apart { a b c } }", 1_000, 100),
+        (
+            "shared-10000",
+            "subscription { shared { a b c } }",
+            10_000,
+            12,
+        ),
+        (
+            "apart-10000",
+            "subscription { apart { a b c } }",
+            10_000,
+            12,
+        ),
+    ] {
+        let hub = SharedEvents::new(1, Lag::Skip);
+        let schema = Schema::build(Pages(row.clone()), EmptyMutation, Hub(hub.clone()))
+            .document_cache(cache())
+            .finish()
+            .unwrap();
+        let mut all: Vec<_> = (0..subscribers)
+            .map(|_| schema.execute_stream(query).boxed())
+            .collect();
+        for responses in &mut all {
+            assert!(responses.next().now_or_never().is_none());
+        }
+        measure(name, times, || {
+            hub.send(row.clone());
+            for responses in &mut all {
+                let response = responses.next().now_or_never().flatten().unwrap();
+                assert!(response.is_ok());
+                black_box(response);
+            }
+        });
+    }
 }
 
 /// The cost of the spans, for a subscriber that takes all of them and keeps none.
