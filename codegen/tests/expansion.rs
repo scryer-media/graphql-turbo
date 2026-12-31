@@ -649,12 +649,16 @@ fn the_type_of_a_variant_can_come_from_a_macro() {
 }
 
 /// What is not the same for all subscribers is a value in the table of its type, and nothing
-/// else. A library without the feature does not have it.
+/// else. Without the feature nothing is written for it.
 #[test]
 fn a_field_that_is_not_shared_has_a_mark() {
     let has = cfg!(feature = "shared-subscriptions");
-    let mark = "unshared : true";
-    let marks = |kind, mode, item: &str| text_in(mode, kind, item).matches(mark).count();
+    let marks = |kind, mode, item: &str| {
+        let text = text_in(mode, kind, item);
+        let marks = ["unshared : true", "guarded : true"].map(|mark| text.matches(mark).count());
+        assert!(!text.contains(": false"), "{text}");
+        marks.iter().sum::<usize>()
+    };
     let object = |attributes: &str| {
         format!(
             "impl Thing {{ {attributes} async fn a(&self) -> i32 {{ 1 }} \

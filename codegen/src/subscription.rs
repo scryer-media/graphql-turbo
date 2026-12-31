@@ -160,7 +160,7 @@ pub fn generate(
                 override_from: None,
                 requires_scopes: &[],
                 shared: field.shared && mode == Mode::Full,
-                unshared: false,
+                unshared: None,
                 federation: Federation::default(),
             };
             if let Some(fields) = &mut entries {

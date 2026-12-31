@@ -29,7 +29,8 @@ use crate::{
     resolver_utils::{Told, pin},
     response_stream::send,
     shared_subscriptions::{
-        AnyEvent, DataFactory, GroupKey, Member, Next, NotShared, Resolve, ScopeValue, Taken, Work,
+        AnyEvent, DataFactory, GroupKey, Member, Next, NotShared, PerSubscriberCause, Resolve,
+        ScopeValue, Taken, Work,
     },
     validation::Limits,
 };
@@ -136,23 +137,26 @@ fn may_share(
             let field = coordinate();
             return Err(NotShared::UnknownField { field });
         };
-        if registry.is_unshared(meta) {
-            let field = coordinate();
-            return Err(NotShared::PerSubscriber { field });
+        if let Some(by) = registry.unshared_by(meta) {
+            let (field, cause) = (coordinate(), by.into());
+            return Err(NotShared::PerSubscriber { field, cause });
         }
         Ok(MetaTypeName::concrete_typename(meta.ty()))
     };
-    let no_directive = |field: &Field| {
+    let no_directive = |parent: &str, field: &Field| {
         let mut directives = field.directives.iter().map(|it| &it.node.name.node);
         match directives.find(|name| !matches!(name.as_str(), "skip" | "include")) {
-            Some(name) => Err(NotShared::HasDirective {
-                directive: name.to_string(),
+            Some(name) => Err(NotShared::PerSubscriber {
+                field: format!("{parent}.{}", field.name.node),
+                cause: PerSubscriberCause::Directive {
+                    name: name.to_string(),
+                },
             }),
             None => Ok(()),
         }
     };
 
-    no_directive(&field.node)?;
+    no_directive(root_name(schema_env), &field.node)?;
     // The guards of the field itself and of its arguments were asked for this subscriber.
     let root = registry.types.get(root_name(schema_env));
     let root = root.and_then(|root| root.field_by_name(&field.node.name.node));
@@ -163,7 +167,7 @@ fn may_share(
         for selection in &set.items {
             match &selection.node {
                 Selection::Field(field) => {
-                    no_directive(&field.node)?;
+                    no_directive(parent, &field.node)?;
                     if field.node.name.node != "__typename" {
                         let ty = type_of(parent, &field.node)?;
                         sets.push((ty, &field.node.selection_set.node));

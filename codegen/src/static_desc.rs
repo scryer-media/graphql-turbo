@@ -11,7 +11,7 @@ use quote::{ToTokens, quote};
 use syn::{Ident, Type};
 
 use crate::{
-    args::{self, CacheControl},
+    args::{self, CacheControl, Mark},
     code::code,
     entry::{Field, InputObject, InputValue, Object, has_visible},
     item::{Doc, Docs},
@@ -667,7 +667,7 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         || override_from.is_some()
         || !requires_scopes.is_empty()
         || *shared
-        || *unshared
+        || unshared.is_some()
         || federation.is_set();
     if !has_extra {
         return Some(None);
@@ -695,9 +695,16 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         ("requires_scopes", requires_scopes),
         ("federation", federation.slice(crate_name)),
     ];
-    // Only the library of the feature has these.
-    if cfg!(feature = "shared-subscriptions") {
-        parts.extend([("shared", quote!(#shared)), ("unshared", quote!(#unshared))]);
+    // A library from before these is not asked for them.
+    if *shared {
+        parts.push(("shared", quote!(true)));
+    }
+    if let Some(mark) = unshared {
+        let part = match mark {
+            Mark::Unshared => "unshared",
+            Mark::Guarded => "guarded",
+        };
+        parts.push((part, quote!(true)));
     }
     let extra = quote!(#crate_name::__private::FieldExtra);
     Some(Some(entry(extra, &parts)))
@@ -813,9 +820,13 @@ pub fn object_desc(
         ("requires_scopes", requires_scopes),
         ("federation", federation.slice(crate_name)),
     ];
-    // Only the library of the feature has this, and only a `ComplexObject` needs it.
-    if *complex_unshared {
-        parts.push(("complex_unshared", quote!(true)));
+    // Only a `ComplexObject` needs this.
+    if let Some(mark) = complex_unshared {
+        let part = match mark {
+            Mark::Unshared => "complex_unshared",
+            Mark::Guarded => "complex_guarded",
+        };
+        parts.push((part, quote!(true)));
     }
     Some(Desc::new(
         crate_name,

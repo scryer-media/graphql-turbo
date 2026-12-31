@@ -74,9 +74,9 @@ pub(super) struct Registered<'a> {
     pub parts: &'a mut FieldParts,
     pub complexity: Option<&'a BoxComplexityFn>,
     pub cache_control: CacheControl,
-    /// Whether it may be another for each subscriber: it says so, or a guard is asked before.
+    /// Whether a guard is asked before it.
     #[cfg(feature = "shared-subscriptions")]
-    pub unshared: bool,
+    pub guarded: bool,
     /// Whether its subscribers may have their answers together.
     #[cfg(feature = "shared-subscriptions")]
     pub shared: bool,
@@ -89,7 +89,7 @@ impl<'a> From<&'a mut FieldParts> for Registered<'a> {
             complexity: None,
             cache_control: CacheControl::default(),
             #[cfg(feature = "shared-subscriptions")]
-            unshared: false,
+            guarded: false,
             #[cfg(feature = "shared-subscriptions")]
             shared: false,
         }
@@ -145,7 +145,8 @@ pub(super) fn register_fields<'a>(
         meta.set_directive_invocations(to_meta_directive_invocation(take(&mut parts.directives)));
         #[cfg(feature = "shared-subscriptions")]
         {
-            meta.set_unshared(field.unshared);
+            meta.set_unshared(parts.unshared);
+            meta.set_guarded(field.guarded);
             meta.set_shared(field.shared);
         }
         metas.insert(name, meta);

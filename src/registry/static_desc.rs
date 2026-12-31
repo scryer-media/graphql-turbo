@@ -375,8 +375,9 @@ pub struct ObjectDesc {
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
     /// Whether the fields in `complex` are not the same for all who may ask for them.
-    #[cfg(feature = "shared-subscriptions")]
     pub complex_unshared: bool,
+    /// The same for a guard that is asked before them.
+    pub complex_guarded: bool,
     pub federation: &'static [FederationDirective],
 }
 
@@ -395,8 +396,8 @@ impl ObjectDesc {
         subscription: false,
         tags: &[],
         requires_scopes: &[],
-        #[cfg(feature = "shared-subscriptions")]
         complex_unshared: false,
+        complex_guarded: false,
         federation: &[],
     };
 }
@@ -717,12 +718,14 @@ pub struct FieldExtra {
     pub override_from: Option<&'static str>,
     pub compute_complexity: Option<ComputeComplexityFn>,
     pub requires_scopes: &'static [&'static str],
-    /// The answers of a subscription may be for several subscribers.
-    #[cfg(feature = "shared-subscriptions")]
+    /// The answers of a subscription may be for several subscribers. This and the next two are
+    /// here without the feature too, as the macros may have it when the library of a build
+    /// script has not.
     pub shared: bool,
     /// It is not the same for all who may ask for it.
-    #[cfg(feature = "shared-subscriptions")]
     pub unshared: bool,
+    /// The same for a guard that is asked before it.
+    pub guarded: bool,
     pub federation: &'static [FederationDirective],
 }
 
@@ -744,10 +747,9 @@ impl FieldExtra {
         override_from: None,
         compute_complexity: None,
         requires_scopes: &[],
-        #[cfg(feature = "shared-subscriptions")]
         shared: false,
-        #[cfg(feature = "shared-subscriptions")]
         unshared: false,
+        guarded: false,
         federation: &[],
     };
 }
@@ -1246,10 +1248,10 @@ impl Registry {
                 };
                 if let Some(complex) = object.complex {
                     let more = complex.build(self);
-                    #[cfg(feature = "shared-subscriptions")]
-                    let more = match object.complex_unshared {
-                        true => super::unshared_fields(more),
-                        false => more,
+                    let more = match (object.complex_unshared, object.complex_guarded) {
+                        (true, _) => super::unshared_fields(more),
+                        (false, true) => super::guarded_fields(more),
+                        (false, false) => more,
                     };
                     self.join_fields(&mut fields, more);
                 }
@@ -1343,11 +1345,9 @@ impl Registry {
             field.set_override_from(extra.override_from.map(Text::Borrowed));
             field.set_compute_complexity(extra.compute_complexity);
             field.set_requires_scopes(strings(extra.requires_scopes));
-            #[cfg(feature = "shared-subscriptions")]
-            {
-                field.set_shared(extra.shared);
-                field.set_unshared(extra.unshared);
-            }
+            field.set_shared(extra.shared);
+            field.set_unshared(extra.unshared);
+            field.set_guarded(extra.guarded);
             field.set_federation(Cow::Borrowed(extra.federation));
         }
     }

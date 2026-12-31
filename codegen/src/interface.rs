@@ -242,7 +242,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             requires_scopes,
             shared: false,
             // The registry takes it from the objects.
-            unshared: false,
+            unshared: None,
             federation: field.federation(),
         };
         schema_fields.push(entry.register(

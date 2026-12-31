@@ -95,7 +95,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         subscription: false,
         tags: &object_args.tags,
         requires_scopes: &[],
-        complex_unshared: false,
+        complex_unshared: None,
         federation: object_args.federation(),
     };
     let table = (object_args.generics.params.is_empty()

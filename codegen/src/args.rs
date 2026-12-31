@@ -171,14 +171,26 @@ impl FromMeta for Unshared {
     }
 }
 
+/// Why a field is marked as one that is not the same for all subscribers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// It or its type says so.
+    Unshared,
+    /// A guard is asked before it.
+    Guarded,
+}
+
 impl Unshared {
-    /// Whether a field is marked: for what it or its type says, or for a guard that is asked
-    /// before it. Nothing is without the feature `shared-subscriptions`, whose library is the
-    /// only one that has the mark.
-    pub fn marks(self, of_type: Self, is_guarded: bool, mode: Mode) -> bool {
-        cfg!(feature = "shared-subscriptions")
-            && mode == Mode::Full
-            && (self.0 || of_type.0 || is_guarded)
+    /// How a field is marked. None is without the feature `shared-subscriptions`, as nothing
+    /// would read it.
+    pub fn marks(self, of_type: Self, is_guarded: bool, mode: Mode) -> Option<Mark> {
+        if !cfg!(feature = "shared-subscriptions") || mode != Mode::Full {
+            return None;
+        }
+        match self.0 || of_type.0 {
+            true => Some(Mark::Unshared),
+            false => is_guarded.then_some(Mark::Guarded),
+        }
     }
 }
 

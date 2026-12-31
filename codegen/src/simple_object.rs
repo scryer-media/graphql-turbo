@@ -385,8 +385,9 @@ fn expand(
         }
     };
     // The guard of the struct is asked before the fields of its `ComplexObject` as well.
-    let complex_unshared = object_args.complex
-        && (object_args.unshared).marks(Unshared(false), object_args.guard.is_some(), mode);
+    let is_guarded = object_args.guard.is_some();
+    let mark = (object_args.unshared).marks(Unshared(false), is_guarded, mode);
+    let complex_unshared = mark.filter(|_| object_args.complex);
     let object = Object {
         cache_control: &object_args.cache_control,
         extends: object_args.extends,
@@ -431,7 +432,7 @@ fn expand(
     let mut concat_complex_fields = quote!();
     let mut add_complex_fields = quote!();
     if object_args.complex {
-        let mark = complex_unshared.then(|| mark_unshared(&crate_name));
+        let mark = complex_unshared.map(|mark| mark_unshared(&crate_name, mark));
         concat_complex_fields = code! {[crate_name, mark]
             let more = <Self as #crate_name::__private::ComplexObject>::fields(registry);
             #mark

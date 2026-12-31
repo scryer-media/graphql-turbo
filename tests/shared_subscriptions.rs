@@ -642,11 +642,13 @@ fn what_is_not_the_same_for_all_is_not_shared() {
 #[test]
 fn the_check_says_what_is_shared() {
     let test = Test::new();
-    let per_subscriber = |field: &str| {
-        Err(NotShared::PerSubscriber {
-            field: field.into(),
-        })
+    let differs = |field: &str, cause: &str| {
+        Err(format!(
+            "the field `{field}` is not the same for all subscribers: {cause}"
+        ))
     };
+    let per_subscriber = |field: &str| differs(field, "it is marked with `shared = false`");
+    let guarded = |field: &str| differs(field, "it has a guard");
     for (query, expected) in [
         (NUMBER, Ok(())),
         (
@@ -660,10 +662,7 @@ fn the_check_says_what_is_shared() {
             "subscription { job { viewer } }",
             per_subscriber("Job.viewer"),
         ),
-        (
-            "subscription { job { secret } }",
-            per_subscriber("Job.secret"),
-        ),
+        ("subscription { job { secret } }", guarded("Job.secret")),
         (
             "subscription { job { ...A } } fragment A on Job { number ...B } \
              fragment B on Job { viewer }",
@@ -682,34 +681,42 @@ fn the_check_says_what_is_shared() {
             per_subscriber("Own.id"),
         ),
         // The guard of a struct is that of its `ComplexObject` too.
-        (
-            "subscription { behind { plain } }",
-            per_subscriber("Behind.plain"),
-        ),
+        ("subscription { behind { plain } }", guarded("Behind.plain")),
         (
             "subscription { behind { complex } }",
-            per_subscriber("Behind.complex"),
+            guarded("Behind.complex"),
         ),
         // A part is marked in the object that has it.
         ("subscription { parts { open } }", Ok(())),
         ("subscription { parts { id } }", per_subscriber("Parts.id")),
         (
             "subscription { unshared { number } }",
-            Err(NotShared::FieldNotShared {
-                field: "Subscription.unshared".into(),
-            }),
+            Err("the field `Subscription.unshared` has no `#[graphql(shared)]`".into()),
         ),
-        ("{ node { id } }", Err(NotShared::NoSubscription)),
+        (
+            "{ node { id } }",
+            Err("it is not a subscription with one field".into()),
+        ),
     ] {
-        assert_eq!(test.check(query), expected, "{query}");
+        let check = test.check(query).map_err(|why| why.to_string());
+        assert_eq!(check, expected, "{query}");
     }
     let Err(NotShared::Refused(errors)) = test.check("subscription { job { nothing } }") else {
         panic!("there is no such field")
     };
     assert_eq!(errors[0].code, Some(ErrorCode::ValidationFailed));
+    // An application can decide on the cause.
+    let cause = |query: &str| match test.check(query) {
+        Err(NotShared::PerSubscriber { cause, .. }) => cause,
+        other => panic!("{other:?}"),
+    };
     assert_eq!(
-        per_subscriber("Job.viewer").unwrap_err().to_string(),
-        "the field `Job.viewer` is not the same for all subscribers"
+        cause("subscription { job { viewer } }"),
+        PerSubscriberCause::Marked
+    );
+    assert_eq!(
+        cause("subscription { job { secret } }"),
+        PerSubscriberCause::Guard
     );
 }
 

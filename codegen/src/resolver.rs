@@ -16,7 +16,7 @@ use syn::{
 use crate::{
     Mode,
     args::{
-        Argument, DerivedField, ObjectField, RenameRule, RenameRuleExt, RenameTarget,
+        Argument, DerivedField, Mark, ObjectField, RenameRule, RenameRuleExt, RenameTarget,
         TypeDirectiveLocation, Unshared,
     },
     code::code,
@@ -198,7 +198,7 @@ pub struct Resolvers<'a> {
 /// What a method adds to the fields.
 pub enum Read {
     /// The fields of this type, and whether they are marked, see [`Unshared::marks`].
-    Flattened(Box<Type>, bool),
+    Flattened(Box<Type>, Option<Mark>),
     Field(Box<ReadField>),
 }
 
@@ -259,7 +259,7 @@ impl Resolvers<'_> {
     }
 
     /// See [`Unshared::marks`].
-    fn marks(&self, field: &ObjectField) -> bool {
+    fn marks(&self, field: &ObjectField) -> Option<Mark> {
         let of_type = self.guard.is_some() && !field.skip_object_guard;
         let is_guarded = field.guard.is_some() || of_type;
         field.unshared.marks(self.unshared, is_guarded, self.mode)
@@ -436,7 +436,7 @@ impl ObjectField {
         }
     }
 
-    fn entry<'a>(&'a self, name: &'a str, unshared: bool) -> Field<'a> {
+    fn entry<'a>(&'a self, name: &'a str, unshared: Option<Mark>) -> Field<'a> {
         Field {
             name,
             deprecation: &self.deprecation,
@@ -462,13 +462,13 @@ pub fn register_flattened(
     crate_name: &syn::Path,
     ty: &TokenStream,
     to_list: bool,
-    unshared: bool,
+    unshared: Option<Mark>,
 ) -> TokenStream {
     let add = match to_list {
         true => quote!(::std::iter::Extend::extend(&mut fields, more);),
         false => quote!(registry.join_fields(&mut fields, more);),
     };
-    let mark = unshared.then(|| mark_unshared(crate_name));
+    let mark = unshared.map(|mark| mark_unshared(crate_name, mark));
     code! {[crate_name, ty, mark, add]
         #crate_name::__private::assertions::object::<#ty>();
         {
@@ -480,14 +480,21 @@ pub fn register_flattened(
 }
 
 /// Marks the fields in `more`, see [`Unshared::marks`].
-pub fn mark_unshared(crate_name: &syn::Path) -> TokenStream {
-    quote!(let more = #crate_name::__private::unshared_fields(more);)
+pub fn mark_unshared(crate_name: &syn::Path, mark: Mark) -> TokenStream {
+    match mark {
+        Mark::Unshared => quote!(let more = #crate_name::__private::unshared_fields(more);),
+        Mark::Guarded => quote!(let more = #crate_name::__private::guarded_fields(more);),
+    }
 }
 
 /// The same for an object that a struct holds with no guard before it, if there are others
 /// with one. `flattened_fields` counts those: they are asked for as a resolver is.
-pub fn register_part(crate_name: &syn::Path, ty: &TokenStream, unshared: bool) -> TokenStream {
-    let mark = unshared.then(|| mark_unshared(crate_name));
+pub fn register_part(
+    crate_name: &syn::Path,
+    ty: &TokenStream,
+    unshared: Option<Mark>,
+) -> TokenStream {
+    let mark = unshared.map(|mark| mark_unshared(crate_name, mark));
     code! {[crate_name, ty, mark]
         #crate_name::__private::assertions::object::<#ty>();
         if let ::std::option::Option::Some(#crate_name::__private::MetaType::Object { fields: more, .. }) =

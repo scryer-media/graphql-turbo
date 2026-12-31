@@ -204,9 +204,7 @@ impl Object {
         let is_guarded = !self.guards.is_empty();
         let fields = self.fields.values_mut().map(|field| Registered {
             #[cfg(feature = "shared-subscriptions")]
-            unshared: field.parts.unshared
-                || !field.guards.is_empty()
-                || (is_guarded && !field.skip_object_guard),
+            guarded: !field.guards.is_empty() || (is_guarded && !field.skip_object_guard),
             complexity: field.complexity.as_ref(),
             cache_control: field.cache_control,
             ..Registered::from(&mut field.parts)

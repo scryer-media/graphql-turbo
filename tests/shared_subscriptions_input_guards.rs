@@ -230,17 +230,20 @@ fn schema(hub: &SharedEvents<Job>, log: &Log) -> Schema<Query, EmptyMutation, Su
         .unwrap()
 }
 
+fn not_shared(field: &str) -> String {
+    format!(
+        "the field `{field}` is not the same for all subscribers: it can take an input with a guard"
+    )
+}
+
 #[test]
 fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
     let (hub, log) = (SharedEvents::new(2, Lag::End), Log::default());
     let schema = schema(&hub, &log);
     let deep = "{ middle: { deep: { secret: true } } }";
-    let not_shared = |field: &str| NotShared::PerSubscriber {
-        field: field.into(),
-    };
-    let directive = NotShared::HasDirective {
-        directive: "traced".into(),
-    };
+    let directive = "the field `Job.plain` is not the same for all subscribers: it has the \
+                     directive `@traced`"
+        .to_string();
     for (field, why) in [
         (format!("nested(outer: {deep})"), not_shared("Job.nested")),
         (
@@ -257,7 +260,8 @@ fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
     ] {
         let query = format!("subscription {{ job {{ it: {field} }} }}");
         let check = schema.check_shared_subscription(query.as_str());
-        assert_eq!(check.now_or_never(), Some(Err(why)), "{field}");
+        let check = check.now_or_never().unwrap();
+        assert_eq!(check.unwrap_err().to_string(), why, "{field}");
         each_is_asked(
             &query,
             |request| schema.execute_stream(request).boxed(),
@@ -269,7 +273,8 @@ fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
 
     let query = format!("subscription {{ job {{ node {{ it: of(outer: {deep}) }} }} }}");
     let check = schema.check_shared_subscription(query.as_str());
-    assert_eq!(check.now_or_never(), Some(Err(not_shared("Node.of"))));
+    let check = check.now_or_never().unwrap();
+    assert_eq!(check.unwrap_err().to_string(), not_shared("Node.of"));
     each_is_asked(
         &query,
         |request| schema.execute_stream(request).boxed(),
@@ -355,7 +360,7 @@ mod with_a_dynamic_schema {
     use graphql_turbo::dynamic::*;
 
     use super::{
-        FutureExt, Lag, Log, NotShared, SharedEvents, StreamExt, Viewer, ask, each_is_asked, poll,
+        FutureExt, Lag, Log, SharedEvents, StreamExt, Viewer, ask, each_is_asked, not_shared, poll,
         read, resolved, value,
     };
 
@@ -418,9 +423,8 @@ mod with_a_dynamic_schema {
         ] {
             let query = format!("subscription {{ jobs {{ it: {field} }} }}");
             let check = schema.check_shared_subscription(query.as_str());
-            let field = name.to_string();
-            let expected = Err(NotShared::PerSubscriber { field });
-            assert_eq!(check.now_or_never(), Some(expected));
+            let check = check.now_or_never().unwrap();
+            assert_eq!(check.unwrap_err().to_string(), not_shared(name));
             each_is_asked(
                 &query,
                 |request| schema.execute_stream(request).boxed(),
@@ -430,9 +434,8 @@ mod with_a_dynamic_schema {
             );
         }
         let check = schema.check_shared_subscription("subscription { jobs { node { of } } }");
-        let field = "Node.of".to_string();
-        let expected = Err(NotShared::PerSubscriber { field });
-        assert_eq!(check.now_or_never(), Some(expected));
+        let check = check.now_or_never().unwrap();
+        assert_eq!(check.unwrap_err().to_string(), not_shared("Node.of"));
     }
 
     #[test]

@@ -37,6 +37,8 @@ use input_guards::InputGuardFn;
 #[cfg(feature = "resolvers")]
 pub(crate) use input_guards::{GuardedInputs, InputGuard, InputGuards};
 pub(crate) use macros::*;
+#[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+pub(crate) use rows::UnsharedBy;
 pub use rows::{MetaEnumValue, MetaField, MetaInputValue};
 pub(crate) use static_desc::{Kept, Texts, name_in_list};
 pub(crate) use type_index::TypeIndex;
@@ -65,13 +67,12 @@ use crate::{
 
 /// What the macros name of this module, for [`__private`](crate::__private).
 pub(crate) mod macros {
-    #[cfg(feature = "shared-subscriptions")]
-    pub use super::unshared_fields;
     pub use super::{
         CacheControl, Deprecation, EntityParam, EnumBuilder, EnumValueDef, FederationDirective,
         InputObjectBuilder, InterfaceBuilder, MetaDirective, MetaDirectiveInvocation, MetaField,
         MetaType, MetaTypeId, ObjectBuilder, Registry, Text, UnionBuilder, add_arg,
-        add_directive_argument, add_input, enum_values, refuse_directive_argument, scalar_check,
+        add_directive_argument, add_input, enum_values, guarded_fields, refuse_directive_argument,
+        scalar_check,
         static_desc::{
             Both, Columns, DefaultValue, EnumDesc, EnumValues, FieldExtra, FieldList, FieldMore,
             InputFields, InputMore, InputObjectDesc, InputTypes, InputValueExtra, Joined,
@@ -79,16 +80,25 @@ pub(crate) mod macros {
             default_text, number_text,
         },
         types::ScalarParts,
+        unshared_fields,
     };
     pub use crate::model::{__DirectiveLocation, location_traits};
 }
 
 /// Marks the fields of a part of an object that are not the same for all who may ask for them.
-#[cfg(feature = "shared-subscriptions")]
 #[doc(hidden)]
 pub fn unshared_fields(mut fields: Vec<(Text, MetaField)>) -> Vec<(Text, MetaField)> {
     for (_, field) in &mut fields {
         field.set_unshared(true);
+    }
+    fields
+}
+
+/// The same for a guard that is asked before them.
+#[doc(hidden)]
+pub fn guarded_fields(mut fields: Vec<(Text, MetaField)>) -> Vec<(Text, MetaField)> {
+    for (_, field) in &mut fields {
+        field.set_guarded(true);
     }
     fields
 }

@@ -16,7 +16,7 @@ use super::{
     SharedStream,
     topic::{DataFactory, ScopeValue, Settings, Topic, Topics},
 };
-use crate::{Data, ServerError, hash::HashMap};
+use crate::{Data, ServerError, hash::HashMap, registry::UnsharedBy};
 
 /// What becomes of a subscriber that is so far behind that the oldest event it has not got is
 /// no longer kept.
@@ -288,6 +288,7 @@ pub enum NotShared {
     /// It is not a subscription with one field.
     NoSubscription,
     /// The field of the subscription has no `#[graphql(shared)]`.
+    #[non_exhaustive]
     FieldNotShared {
         /// Such as `Subscription.field`.
         field: String,
@@ -296,23 +297,60 @@ pub enum NotShared {
     DocumentNotKept,
     /// The request came with files.
     HasUploads,
-    /// This field of the selection has a guard or takes an input with one, or it or its type
-    /// is marked with `shared = false`.
+    /// This field of the selection may be another for each subscriber.
+    #[non_exhaustive]
     PerSubscriber {
         /// Such as `Type.field`.
         field: String,
-    },
-    /// A field has a directive that may change what it is.
-    HasDirective {
-        /// The name of the directive.
-        directive: String,
+        /// What makes it so.
+        cause: PerSubscriberCause,
     },
     /// The schema has no such field, which only a schema without the checks of the
     /// specification gets to.
+    #[non_exhaustive]
     UnknownField {
         /// Such as `Type.field`.
         field: String,
     },
+}
+
+/// What makes a field another for each subscriber.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PerSubscriberCause {
+    /// It or its type is marked with `shared = false`.
+    Marked,
+    /// It or its type has a guard, which is asked with the data of the subscriber.
+    Guard,
+    /// It can take an input object that has a field with a guard.
+    GuardedInput,
+    /// The query has a directive on it that may change what it is.
+    #[non_exhaustive]
+    Directive {
+        /// Its name.
+        name: String,
+    },
+}
+
+impl From<UnsharedBy> for PerSubscriberCause {
+    fn from(by: UnsharedBy) -> Self {
+        match by {
+            UnsharedBy::Mark => Self::Marked,
+            UnsharedBy::Guard => Self::Guard,
+            UnsharedBy::GuardedInput => Self::GuardedInput,
+        }
+    }
+}
+
+impl Display for PerSubscriberCause {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Marked => f.write_str("it is marked with `shared = false`"),
+            Self::Guard => f.write_str("it has a guard"),
+            Self::GuardedInput => f.write_str("it can take an input with a guard"),
+            Self::Directive { name } => write!(f, "it has the directive `@{name}`"),
+        }
+    }
 }
 
 impl Display for NotShared {
@@ -331,12 +369,10 @@ impl Display for NotShared {
             }
             Self::DocumentNotKept => f.write_str("the document is not kept for others"),
             Self::HasUploads => f.write_str("the request has files"),
-            Self::PerSubscriber { field } => {
-                write!(f, "the field `{field}` is not the same for all subscribers")
-            }
-            Self::HasDirective { directive } => {
-                write!(f, "a field has the directive `@{directive}`")
-            }
+            Self::PerSubscriber { field, cause } => write!(
+                f,
+                "the field `{field}` is not the same for all subscribers: {cause}"
+            ),
             Self::UnknownField { field } => write!(f, "there is no field `{field}`"),
         }
     }

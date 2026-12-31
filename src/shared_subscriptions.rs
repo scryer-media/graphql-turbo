@@ -106,7 +106,7 @@ mod resolution;
 mod topic;
 
 #[cfg(feature = "resolvers")]
-pub use hub::{Lag, NotShared, SharedEvents, SharedOptions, SharedTopics};
+pub use hub::{Lag, NotShared, PerSubscriberCause, SharedEvents, SharedOptions, SharedTopics};
 #[cfg(feature = "resolvers")]
 pub(crate) use resolution::Work;
 #[cfg(feature = "resolvers")]

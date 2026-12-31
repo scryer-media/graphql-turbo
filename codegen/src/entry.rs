@@ -11,7 +11,7 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
 
 use crate::{
-    args::{CacheControl, Deprecation, Visible},
+    args::{CacheControl, Deprecation, Mark, Visible},
     code::code,
     federation::Federation,
     static_desc, table,
@@ -207,7 +207,7 @@ pub struct Field<'a> {
     /// A subscription whose subscribers may have their answers together.
     pub shared: bool,
     /// See [`Unshared::marks`](crate::args::Unshared::marks).
-    pub unshared: bool,
+    pub unshared: Option<Mark>,
     pub federation: Federation<'a>,
 }
 
@@ -269,7 +269,8 @@ impl Field<'_> {
                 ("directive_invocations", list(code.directives)),
                 ("requires_scopes", text_list(self.requires_scopes)),
                 ("shared", yes(self.shared)),
-                ("unshared", yes(self.unshared)),
+                ("unshared", yes(self.unshared == Some(Mark::Unshared))),
+                ("guarded", yes(self.unshared == Some(Mark::Guarded))),
                 ("federation", self.federation.value(crate_name)),
             ],
         )
@@ -291,7 +292,7 @@ pub struct Object<'a> {
     pub requires_scopes: &'a [String],
     /// Whether the fields of its `ComplexObject` are marked, see
     /// [`Unshared::marks`](crate::args::Unshared::marks).
-    pub complex_unshared: bool,
+    pub complex_unshared: Option<Mark>,
     pub federation: Federation<'a>,
 }
 
@@ -316,7 +317,7 @@ impl<'a> Object<'a> {
             subscription: true,
             tags: &[],
             requires_scopes: &[],
-            complex_unshared: false,
+            complex_unshared: None,
             federation: Federation::default(),
         }
     }

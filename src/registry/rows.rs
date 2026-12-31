@@ -95,6 +95,15 @@ macro_rules! federation_part {
     };
 }
 
+/// Why a field may be another for each of those who ask for it.
+#[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnsharedBy {
+    Mark,
+    Guard,
+    GuardedInput,
+}
+
 /// The box of a row or a type.
 macro_rules! more {
     ($($(#[$attr:meta])* struct $More:ident for $Row:ident {
@@ -156,10 +165,10 @@ more! {
         complexity: Option<Complexity> = None,
         directive_invocations: Vec<MetaDirectiveInvocation> = Vec::new(),
         requires_scopes: Vec<Text> = Vec::new(),
-        #[cfg(feature = "shared-subscriptions")]
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
         shared: bool = false,
-        #[cfg(feature = "shared-subscriptions")]
-        unshared: bool = false,
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        unshared: Option<UnsharedBy> = None,
         federation: List<FederationDirective> = Cow::Borrowed(&[]),
     }
 
@@ -412,27 +421,50 @@ impl MetaField {
         self.more().shared
     }
 
-    #[cfg(feature = "shared-subscriptions")]
+    /// It is there without the feature too, where it does nothing: the macros may have the
+    /// feature when the library of a build script has not.
     #[doc(hidden)] // For the macros.
     pub fn set_shared(&mut self, shared: bool) {
-        if shared || self.has_more() {
-            self.more_mut().shared = shared;
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        if shared {
+            self.more_mut().shared = true;
         }
+        #[cfg(not(all(feature = "resolvers", feature = "shared-subscriptions")))]
+        let _ = shared;
     }
 
-    /// Whether the field itself says that it is not the same for all who may ask for it. See
-    /// [`Registry::is_unshared`](super::Registry::is_unshared).
+    /// Why the field itself is not the same for all who may ask for it, if so. See
+    /// [`Registry::unshared_by`](super::Registry::unshared_by).
     #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
-    pub(super) fn is_unshared(&self) -> bool {
+    pub(super) fn unshared_by(&self) -> Option<UnsharedBy> {
         self.more().unshared
     }
 
-    #[cfg(feature = "shared-subscriptions")]
+    #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+    pub(super) fn set_unshared_by(&mut self, by: UnsharedBy) {
+        self.more_mut().unshared = Some(by);
+    }
+
+    /// It or its type is marked with `shared = false`. See [`set_shared`](Self::set_shared).
     #[doc(hidden)] // For the macros.
     pub fn set_unshared(&mut self, unshared: bool) {
-        if unshared || self.has_more() {
-            self.more_mut().unshared = unshared;
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        if unshared {
+            self.set_unshared_by(UnsharedBy::Mark);
         }
+        #[cfg(not(all(feature = "resolvers", feature = "shared-subscriptions")))]
+        let _ = unshared;
+    }
+
+    /// A guard is asked before it. See [`set_shared`](Self::set_shared).
+    #[doc(hidden)] // For the macros.
+    pub fn set_guarded(&mut self, guarded: bool) {
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        if guarded && self.unshared_by().is_none() {
+            self.set_unshared_by(UnsharedBy::Guard);
+        }
+        #[cfg(not(all(feature = "resolvers", feature = "shared-subscriptions")))]
+        let _ = guarded;
     }
 
     /// The description of the field

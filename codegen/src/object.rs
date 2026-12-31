@@ -367,7 +367,7 @@ pub fn generate(
         subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
-        complex_unshared: false,
+        complex_unshared: None,
         federation: object_args.federation(),
     };
 

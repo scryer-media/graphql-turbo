@@ -136,11 +136,28 @@ fn an_event_is_resolved_once_for_all_who_ask_for_the_same() {
 fn what_is_not_the_same_for_all_is_not_shared() {
     let (hub, calls) = (Hub::new(4, Lag::End), Calls::default());
     let schema = schema(&hub, &calls);
-    for (field, admin, other, times) in [
-        ("viewer", value!("admin"), value!("other"), 2),
-        ("secret", value!(1), value!(null), 2),
+    let cause = |cause: &str, field: &str| {
+        Err(format!(
+            "the field `Job.{field}` is not the same for all subscribers: {cause}"
+        ))
+    };
+    for (field, admin, other, times, check) in [
+        (
+            "viewer",
+            value!("admin"),
+            value!("other"),
+            2,
+            cause("it is marked with `shared = false`", "viewer"),
+        ),
+        (
+            "secret",
+            value!(1),
+            value!(null),
+            2,
+            cause("it has a guard", "secret"),
+        ),
         // A shared event has no data of a request.
-        ("sees", value!(null), value!(null), 1),
+        ("sees", value!(null), value!(null), 1, Ok(())),
     ] {
         let query = format!("subscription {{ job {{ number of: {field} }} }}");
         let request = |name| Request::new(&query).data(Viewer(name));
@@ -155,19 +172,15 @@ fn what_is_not_the_same_for_all_is_not_shared() {
             assert_eq!(read(&response), expected, "{field}");
         }
         assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), vec![1; times]);
-        let check = schema.check_shared_subscription(query.as_str());
-        let expected = match times {
-            1 => Ok(()),
-            _ => Err(NotShared::PerSubscriber {
-                field: format!("Job.{field}"),
-            }),
-        };
-        assert_eq!(check.now_or_never(), Some(expected));
+        let found = schema.check_shared_subscription(query.as_str());
+        let found = found.now_or_never().unwrap();
+        assert_eq!(found.map_err(|why| why.to_string()), check);
     }
     let check = schema.check_shared_subscription("subscription { own { number } }");
-    let field = "Subscription.own".to_string();
-    let expected = Err(NotShared::FieldNotShared { field });
-    assert_eq!(check.now_or_never(), Some(expected));
+    let Some(Err(NotShared::FieldNotShared { field, .. })) = check.now_or_never() else {
+        panic!("the field has no hub")
+    };
+    assert_eq!(field, "Subscription.own");
 }
 
 #[test]
