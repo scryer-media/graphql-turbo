@@ -267,12 +267,18 @@ impl Serialize for Extensions<'_> {
 }
 
 /// Takes the code of this library out of the extensions, if they have one.
+///
+/// Applications wrote `UNAUTHENTICATED` and `FORBIDDEN` by themselves before there was an
+/// [`ErrorCode`] for them. These stay in the extensions as well, where a program that reads
+/// a response looks for them, and at the same place if it is written again.
 fn take_code(extensions: &mut ErrorExtensionValues) -> Option<ErrorCode> {
     let code = match extensions.get("code") {
         Some(Value::String(code)) => ErrorCode::from_wire(code)?,
         _ => return None,
     };
-    extensions.unset("code");
+    if !matches!(code, ErrorCode::Unauthenticated | ErrorCode::Forbidden) {
+        extensions.unset("code");
+    }
     Some(code)
 }
 

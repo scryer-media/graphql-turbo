@@ -85,6 +85,17 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | `SUBSCRIPTION_LAGGED` | — | The capacity in the `SharedOptions`, with `Lag::End` |
 | `SUBSCRIPTION_CLOSED` | — | None. The application closed the hub of a [shared subscription](subscription.md#one-event-for-many-subscribers). |
 
+## Guards
+
+The library never returns these by itself. A [guard](field_guard.md) or a resolver of yours does, and clients of Apollo Server know the names.
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `UNAUTHENTICATED` | 400 | The server does not know who the client is. |
+| `FORBIDDEN` | 400 | The server knows who the client is, and it may not have what it asks for. |
+
+The error of a guard is that of a field, so the response has status 200 for it. The 400 is for an extension that refuses the whole request, as it is for an error without a code.
+
 ## HTTP
 
 | Code | Status | Cause |

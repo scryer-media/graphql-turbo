@@ -227,6 +227,14 @@ wire_names! {
     BatchNotSupported = "BATCH_NOT_SUPPORTED",
     /// The server does not answer questions about its schema.
     IntrospectionDisabled = "INTROSPECTION_DISABLED",
+    /// A guard or a resolver of the application returns this if the server does not know who
+    /// the client is, which can sign in and send the request again. The library itself never
+    /// does. Apollo Server and its clients use the same name.
+    Unauthenticated = "UNAUTHENTICATED",
+    /// A guard or a resolver of the application returns this if the server knows who the
+    /// client is, and this one may not have what it asks for. The library itself never does.
+    /// Apollo Server and its clients use the same name.
+    Forbidden = "FORBIDDEN",
     /// The HTTP method is not one for this request. The header `Allow` has those
     /// that are.
     MethodNotAllowed = "METHOD_NOT_ALLOWED",
@@ -359,6 +367,8 @@ macro_rules! limit_kinds {
                     | Self::BatchTooLarge
                     | Self::BatchNotSupported
                     | Self::IntrospectionDisabled
+                    | Self::Unauthenticated
+                    | Self::Forbidden
                     | Self::MethodNotAllowed
                     | Self::UnsupportedMediaType
                     | Self::UnsupportedContentEncoding
@@ -447,6 +457,9 @@ impl ErrorCode {
             | Self::InvalidJson
             | Self::BodyNotReceived
             | Self::InvalidBodyEncoding
+            // An extension refuses with these, and has the status of one without a code.
+            | Self::Unauthenticated
+            | Self::Forbidden
             | Self::PersistedQueryHashMismatch
             | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
             Self::ValidationFailed
