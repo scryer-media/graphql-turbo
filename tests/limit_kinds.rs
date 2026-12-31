@@ -180,7 +180,7 @@ fn uses(kind: LimitKind, count: usize) -> Request {
         }
         // A list that is read 101 times and is once in the request, whose items are not
         // counted either.
-        LimitKind::InputValues => {
+        LimitKind::InputValues | LimitKind::InputReads => {
             let uses = (0..101).map(|at| format!("a{at:03}: count(numbers: $n) "));
             // The list is one of them.
             let values = (count + ITEMS).div_ceil(100);
@@ -217,6 +217,7 @@ fn limited(kind: LimitKind, limit: usize) -> [AnyExecutor; 2] {
         LimitKind::FieldComparisons => both!(.limit_field_comparisons(limit)),
         LimitKind::ValidationErrors => both!(.limit_validation_errors(limit)),
         LimitKind::InputValues => both!(.limit_input_values(limit)),
+        LimitKind::InputReads => both!(.limit_input_reads(limit)),
         LimitKind::ExecutionErrors => both!(.limit_execution_errors(limit)),
         LimitKind::ResponseBytes => both!(.limit_response_bytes(limit)),
         kind => panic!("a setter for {kind:?} is missing"),
@@ -294,6 +295,8 @@ async fn each_limit_is_what_its_setter_says() {
 async fn each_limit_has_a_default() {
     for kind in LimitKind::ALL.iter().copied() {
         let (schemas, limit) = match kind {
+            // To read as many takes too long for a test. The number is in the page of limits.
+            LimitKind::InputReads => continue,
             LimitKind::Complexity | LimitKind::Aliases => (both!(), usize::MAX),
             LimitKind::Depth => (both!(), usize::MAX),
             LimitKind::RecursiveDepth => (both!(), 32),
@@ -334,6 +337,7 @@ async fn the_larger_of_each_setter_and_its_safe_maximum() {
         let safe_max = match kind {
             LimitKind::Complexity | LimitKind::Depth | LimitKind::Aliases => None,
             LimitKind::Directives | LimitKind::IntrospectionDepth => None,
+            LimitKind::InputReads => None,
             LimitKind::RecursiveDepth => Some(32),
             LimitKind::NestedSelections => Some(128),
             LimitKind::Selections | LimitKind::ExecutionErrors => Some(500_000),

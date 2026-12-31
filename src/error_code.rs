@@ -299,7 +299,7 @@ macro_rules! limit_kinds {
             ///
             /// Each has a setter of the [`SchemaBuilder`](crate::SchemaBuilder). The limits of a
             /// single value, such as `limit_decoded_bytes`, are not among them, and neither are
-            /// `limit_input_reads` and those of a transport. [`ErrorCode::limit_kind`] says which
+            /// those of a transport. [`ErrorCode::limit_kind`] says which
             /// of them an error is about.
             ///
             /// ```
@@ -347,7 +347,6 @@ macro_rules! limit_kinds {
                     | Self::InvalidJson
                     | Self::BodyNotReceived
                     | Self::TooManyJsonValues
-                    | Self::TooManyInputReads
                     | Self::InternalServerError
                     | Self::ServerShuttingDown
                     | Self::TooManyOperations

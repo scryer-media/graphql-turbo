@@ -106,11 +106,6 @@ macro_rules! limits {
             $part:ident = $part_default:expr, safe $part_safe:expr;
             $($part_setter:tt)*
         })*
-        unreported $({
-            $(#[$total_doc:meta])*
-            $total:ident = $total_default:expr, safe $total_safe:expr => $total_code:ident;
-            $($total_setter:tt)*
-        })*
         fixed $({
             $(#[$fixed_doc:meta])*
             $fixed:ident: $fixed_type:ty = $fixed_default:expr;
@@ -122,7 +117,6 @@ macro_rules! limits {
             $(pub(crate) $field: limit_shape!(type $shape),)*
             $($(#[$doc])* pub(crate) $own: $own_type,)*
             $($(#[$cfg])* $(#[$part_doc])* pub(crate) $part: usize,)*
-            $($(#[$total_doc])* pub(crate) $total: usize,)*
             $($(#[$fixed_doc])* pub(crate) $fixed: $fixed_type,)*
             /// What a scalar goes by while it is parsed.
             pub(crate) input: InputRules,
@@ -135,7 +129,6 @@ macro_rules! limits {
                 $($field: $default,)*
                 $($own: $own_default,)*
                 $($(#[$cfg])* $part: $part_default,)*
-                $($total: $total_default,)*
                 $($fixed: $fixed_default,)*
                 input: InputRules::DEFAULT,
             };
@@ -147,7 +140,6 @@ macro_rules! limits {
                 $($field: $safe,)*
                 $($own: $own_default,)*
                 $($(#[$cfg])* $part: $part_safe,)*
-                $($total: $total_safe,)*
                 $($fixed: $fixed_default,)*
                 input: InputRules::SAFE_MAX,
             };
@@ -163,7 +155,6 @@ macro_rules! limits {
                         $(#[$cfg])*
                         $part: limit_shape!(larger number self.$part, safe.$part),
                     )*
-                    $($total: limit_shape!(larger number self.$total, safe.$total),)*
                     $($fixed: self.$fixed,)*
                     input: self.input.or_safe_max(),
                 }

@@ -204,6 +204,17 @@ fn each_error_has_the_limit_of_its_kind() {
                 ErrorCode::TooManyInputValues,
                 r#"{"code":"TOO_MANY_INPUT_VALUES","limit":0}"#,
             )],
+            LimitKind::InputReads => vec![(
+                errors(
+                    build().limit_input_reads(1),
+                    Request::new("query($n: [Int!]!) { a: sum(numbers: $n) b: sum(numbers: $n) }")
+                        .variables(crate::Variables::from_value(
+                            crate::value!({ "n": (vec![1; 1000]) }),
+                        )),
+                ),
+                ErrorCode::TooManyInputReads,
+                r#"{"code":"TOO_MANY_INPUT_READS","limit":1}"#,
+            )],
             LimitKind::ExecutionErrors => vec![(
                 errors(build().limit_execution_errors(1), "{ a: fails b: fails }"),
                 ErrorCode::TooManyExecutionErrors,
@@ -297,15 +308,13 @@ fn the_default_of_each_limit() {
             LimitKind::FieldComparisons => Some(1_000_000),
             LimitKind::ValidationErrors => Some(100),
             LimitKind::InputValues => Some(250_000),
+            LimitKind::InputReads => Some(100_000_000),
             LimitKind::ExecutionErrors => Some(10_000),
             LimitKind::ResponseBytes => Some(64 * 1024 * 1024),
         };
         assert_eq!(Limits::default().of(*kind), expected, "{kind:?}");
     }
     assert_eq!(Limits::default().waiting, 2_048);
-    // It has no kind, and is off with the largest safe limits: it is for time.
-    assert_eq!(Limits::default().input_reads, 100_000_000);
-    assert_eq!(Limits::SAFE_MAX.input_reads, usize::MAX);
 }
 
 /// Each limit by its kind: a new one does not compile without a number here.
@@ -323,6 +332,7 @@ fn the_safe_max_of_each_limit() {
             LimitKind::FieldComparisons => Some(10_000_000),
             LimitKind::ValidationErrors => Some(100_000),
             LimitKind::InputValues => Some(10_000_000),
+            LimitKind::InputReads => Some(usize::MAX),
             LimitKind::ExecutionErrors => Some(500_000),
             LimitKind::ResponseBytes => Some(256 * 1024 * 1024),
         };
@@ -375,6 +385,7 @@ fn the_larger_of_a_limit_and_its_safe_max_holds() {
             let expected = match kind {
                 LimitKind::Complexity | LimitKind::Depth | LimitKind::Aliases => None,
                 LimitKind::Directives | LimitKind::IntrospectionDepth => Some(usize::MAX),
+                LimitKind::InputReads => Some(usize::MAX),
                 _ if number == MOST => Some(MOST as usize),
                 _ => Limits::SAFE_MAX.of(*kind),
             };
@@ -382,7 +393,6 @@ fn the_larger_of_a_limit_and_its_safe_max_holds() {
         }
         // These are not limits that a request is refused for.
         let size = number as usize;
-        assert_eq!(limits.input_reads, usize::MAX);
         assert_eq!(limits.waiting, size);
         assert_eq!(limits.ahead, size);
         assert_eq!(limits.looked_at, number);

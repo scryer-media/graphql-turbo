@@ -491,6 +491,7 @@ impl QueryEnv {
             // Those of a document that is known are not counted for a batch.
             items: used.items.map(|own| own.max(items)),
             input_values: used.input_values.max(values.used()),
+            input_reads: values.read(),
             execution_errors: meter.counters.errors() as usize,
             response_bytes: meter.counters.bytes(),
         });

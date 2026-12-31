@@ -199,7 +199,7 @@ assert_eq!(
 # }
 ```
 
-`used` has each limit that a request can be refused for except `limit_input_reads`, with `null` for a limit that there is none of and for a number that is not known. `wouldRefuse` has the limits of the schema that the request went beyond, which only one with `SafeMax` can. In a batch `shared` is `true`: the selections, items, input values, errors and bytes are those of its requests together so far. The input values are the most that were held at once.
+`used` has each limit that a request can be refused for, with `null` for a limit that there is none of and for a number that is not known. `wouldRefuse` has the limits of the schema that the request went beyond, which only one with `SafeMax` can. In a batch `shared` is `true`: the selections, items, input values, errors and bytes are those of its requests together so far. The input values are the most that were held at once, and the input reads all that were read.
 
 A request that is refused before it runs has the limit in its error, and no report. The report tells whoever reads the response how far a request can go, so leave it to development or to people who may know that. To count in your own way, implement `Extension::limits_used`.
 

@@ -505,9 +505,9 @@ async fn what_waited_is_given_back() {
     assert_eq!(run(50).await.errors, []);
 }
 
-/// The report has the most that there were at once.
+/// The report has the most that there were at once, and all that were read.
 #[test]
-fn the_report_says_how_many_there_were_at_once() {
+fn the_report_says_how_many_there_were() {
     let schema = build()
         .extension(extensions::LimitReport::always())
         .finish()
@@ -522,20 +522,28 @@ fn the_report_says_how_many_there_were_at_once() {
         assert_eq!(response.errors, []);
         response.extensions["limits"].clone()
     };
-    let numbers = |report: Value| {
+    let numbers = |report: &Value, kind: LimitKind| {
         let Value::Object(report) = report else {
             panic!("no report");
         };
         let Value::Object(used) = &report["used"] else {
             panic!("no numbers");
         };
-        used["INPUT_VALUES"].clone()
+        let Value::Object(numbers) = &used[kind.as_str()] else {
+            panic!("no numbers of {kind:?}");
+        };
+        numbers["used"].clone()
     };
     // All of them are in the request.
-    assert_eq!(numbers(used(1)), value!({ "used": 0, "limit": 250_000 }));
+    let one = used(1);
+    assert_eq!(numbers(&one, LimitKind::InputValues), value!(0));
+    assert_eq!(numbers(&one, LimitKind::InputReads), value!(0));
+    // Each row reads the 100 numbers and their list. The document has 105 items.
+    let many = used(1_000);
+    assert_eq!(numbers(&many, LimitKind::InputValues), value!(0));
     assert_eq!(
-        numbers(used(1_000)),
-        value!({ "used": 0, "limit": 250_000 })
+        numbers(&many, LimitKind::InputReads),
+        value!(1_000 * 101 - 105)
     );
 }
 

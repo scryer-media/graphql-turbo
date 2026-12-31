@@ -331,8 +331,6 @@ impl Values<'_> {
     /// the request has itself. That is what the limit is for.
     pub(crate) fn used(&self) -> usize {
         self.counts.map_or(0, |(counters, requested)| {
-            let own = requested.own_values.load(Ordering::Relaxed) as usize;
-            let variables = self.of.variables().map_or(0, weight_of_all);
             let values = match self.of {
                 Of::Nobody => 0,
                 Of::Step(_) => counters.values.load(Ordering::Relaxed),
@@ -343,8 +341,22 @@ impl Values<'_> {
                     most.max(counters.refused_values.load(Ordering::Relaxed) as usize)
                 }
             };
-            values.saturating_sub(own).saturating_sub(variables)
+            self.without_own(requested, values)
         })
+    }
+
+    /// How many the fields have read in all, beyond those too.
+    pub(crate) fn read(&self) -> usize {
+        self.counts.map_or(0, |(counters, requested)| {
+            let read = self.read_by(counters).load(Ordering::Relaxed) as usize;
+            self.without_own(requested, read)
+        })
+    }
+
+    fn without_own(&self, requested: &Requested, values: usize) -> usize {
+        let own = requested.own_values.load(Ordering::Relaxed) as usize;
+        let variables = self.of.variables().map_or(0, weight_of_all);
+        values.saturating_sub(own).saturating_sub(variables)
     }
 
     /// Counts a value, if it may be read. The caller makes the error, as a result with one
