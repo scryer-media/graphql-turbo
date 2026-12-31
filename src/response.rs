@@ -311,7 +311,7 @@ impl Response {
 
     /// Create a response from the errors that a request was refused with before
     /// it was executed, such as those of parsing and validation. It has no
-    /// `data`, as the [specification](https://spec.graphql.org/September2025/#sec-Response-Format)
+    /// `data`, as the [specification](https://spec.graphql.org/September2026/#sec-Response-Format)
     /// wants it.
     #[must_use]
     pub fn from_request_errors(errors: Vec<ServerError>) -> Self {

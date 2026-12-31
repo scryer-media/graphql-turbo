@@ -29,6 +29,7 @@ Nothing in this version asks an application on 2.0.0 for a change.
   the selection set that a field does not have, and make one. Both have no `items`. With the
   feature `serde` a document with `{}` is written as one with `{ ... {} }`, which means the
   same to a version that does not know it, and is read again as `{}`.
+- The documentation refers to the September 2026 edition of the specification throughout.
 
 #### Requests over HTTP and WebSockets
 

@@ -10,7 +10,7 @@ use super::*;
 
 /// An executable GraphQL file or request string.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#ExecutableDocument).
+/// [Reference](https://spec.graphql.org/September2026/#ExecutableDocument).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ExecutableDocument {
@@ -95,7 +95,7 @@ enum OperationsIterInner<'a> {
 /// A GraphQL operation, such as `mutation($content:String!) { makePost(content:
 /// $content) { id } }`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#OperationDefinition).
+/// [Reference](https://spec.graphql.org/September2026/#OperationDefinition).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct OperationDefinition {
@@ -114,7 +114,7 @@ pub struct OperationDefinition {
 /// A variable definition inside a list of variable definitions, for example
 /// `$name:String!`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#VariableDefinition).
+/// [Reference](https://spec.graphql.org/September2026/#VariableDefinition).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct VariableDefinition {
@@ -147,7 +147,7 @@ impl VariableDefinition {
 
 /// A set of fields to be selected, for example `{ name age }`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#SelectionSet).
+/// [Reference](https://spec.graphql.org/September2026/#SelectionSet).
 #[derive(Debug, Default, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SelectionSet {
@@ -242,7 +242,7 @@ mod selections {
 /// A part of an object to be selected; a single field, a fragment spread or an
 /// inline fragment.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#Selection).
+/// [Reference](https://spec.graphql.org/September2026/#Selection).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Selection {
@@ -279,7 +279,7 @@ impl Selection {
 /// A field being selected on an object, such as `name` or `weightKilos:
 /// weight(unit: KILOGRAMS)`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#Field).
+/// [Reference](https://spec.graphql.org/September2026/#Field).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Field {
@@ -317,7 +317,7 @@ impl Field {
 
 /// A fragment selector, such as `... userFields`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#FragmentSpread).
+/// [Reference](https://spec.graphql.org/September2026/#FragmentSpread).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct FragmentSpread {
@@ -329,7 +329,7 @@ pub struct FragmentSpread {
 
 /// An inline fragment selector, such as `... on User { name }`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#InlineFragment).
+/// [Reference](https://spec.graphql.org/September2026/#InlineFragment).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct InlineFragment {
@@ -344,7 +344,7 @@ pub struct InlineFragment {
 /// The definition of a fragment, such as `fragment userFields on User { name
 /// age }`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#FragmentDefinition).
+/// [Reference](https://spec.graphql.org/September2026/#FragmentDefinition).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct FragmentDefinition {
@@ -360,7 +360,7 @@ pub struct FragmentDefinition {
 
 /// A type a fragment can apply to (`on` followed by the type).
 ///
-/// [Reference](https://spec.graphql.org/October2021/#TypeCondition).
+/// [Reference](https://spec.graphql.org/September2026/#TypeCondition).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct TypeCondition {

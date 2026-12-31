@@ -27,7 +27,7 @@ use crate::{
 /// could be left out or added.
 ///
 /// The rest is `FieldsInSetCanBeMerged` of the
-/// [specification](https://spec.graphql.org/September2025/#sec-Field-Selection-Merging),
+/// [specification](https://spec.graphql.org/September2026/#sec-Field-Selection-Merging),
 /// for all fields with one name at a time instead of for each pair of them.
 ///
 /// The fields of each selection set, and those that a fragment leads to, are

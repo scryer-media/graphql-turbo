@@ -15,7 +15,7 @@ use crate::{
 
 /// Checks that a subscription has one field, whose stream it is.
 ///
-/// The [specification](https://spec.graphql.org/September2025/#sec-Single-Root-Field)
+/// The [specification](https://spec.graphql.org/September2026/#sec-Single-Root-Field)
 /// does not let variables decide which one it is either.
 ///
 /// Many subscriptions can lead to the same fragments. What is in a fragment is
