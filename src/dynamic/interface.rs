@@ -11,7 +11,7 @@ use crate::hash::{IndexMap, IndexSet};
 use crate::{
     dynamic::{InputValue, SchemaError, TypeRef},
     registry::Text,
-    registry::{FederationDirective, InterfaceBuilder, Registry},
+    registry::{FederationDirective, InterfaceBuilder, Registry, SchemaCoordinate},
 };
 use std::mem::take;
 
@@ -199,6 +199,17 @@ impl Interface {
                 at: self.name.to_string(),
                 interface: interface.to_string(),
             });
+        }
+        for field in self.fields.values() {
+            let mut arguments = field.parts.arguments.values();
+            if let Some(argument) = arguments.find(|argument| argument.has_guard()) {
+                return Err(SchemaError::GuardOnInterface {
+                    at: SchemaCoordinate::Type(&self.name)
+                        .member(&field.parts.name)
+                        .argument(&argument.name)
+                        .to_string(),
+                });
+            }
         }
         let fields = self
             .fields

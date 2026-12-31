@@ -216,7 +216,7 @@ assert_eq!(response.data, value!({ "users": 1 }));
 - 表达式不能使用该字段的值或其他字段。这种情况请使用[校验器](input_value_validators.md)，或[能使用参数](#使用参数)的字段守卫。
 - 在同时有 `SimpleObject` 和 `InputObject` 的结构体上，守卫同时适用于输出字段和输入字段。
 - 使用 `flatten` 时，请把守卫放在被展开的输入对象的字段上。
-- 在动态模式中使用 `InputValue::guard`。
+- 在动态模式中使用 `InputValue::guard`。对于接口字段的参数，把它放在每个实现该接口的对象的参数上；放在接口上时，`finish` 返回 `SchemaError::GuardOnInterface`。
 
 ## 用函数作为守卫
 

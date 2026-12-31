@@ -176,7 +176,8 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
   and through a variable, before the resolver that takes the argument runs. If it refuses,
   that is the error of the field, as with the guard of a field. What is left out or has its
   default asks nothing. A struct with `SimpleObject` and `InputObject` has the guard on both
-  sides.
+  sides. On an argument of a field of a dynamic interface it is
+  `SchemaError::GuardOnInterface`, as the guard is that of the object that is there.
 
 ## [2.0.0]
 

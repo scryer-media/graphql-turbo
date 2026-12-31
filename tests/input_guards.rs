@@ -887,6 +887,56 @@ mod with_a_dynamic_schema {
             .unwrap()
     }
 
+    /// The guards of the object that is there are asked, and nothing would ask one of the
+    /// interface.
+    #[tokio::test]
+    async fn an_argument_of_an_interface() {
+        let int = || TypeRef::named(TypeRef::INT);
+        let build = |guarded: bool| {
+            let first = || InputValue::new("first", int());
+            let of_interface = match guarded {
+                true => first().guard(Ask("interface")),
+                false => first(),
+            };
+            let shelf = Field::new("books", int(), |ctx| {
+                FieldFuture::from_value(Some(ran(ctx.ctx).into()))
+            });
+            let query = Field::new("shelf", TypeRef::named("Holds"), |_| {
+                FieldFuture::Value(Some(FieldValue::NULL.with_type("Shelf")))
+            });
+            Schema::build("Query", None, None)
+                .register(
+                    Interface::new("Holds")
+                        .field(InterfaceField::new("books", int()).argument(of_interface)),
+                )
+                .register(
+                    Object::new("Shelf")
+                        .implement("Holds")
+                        .field(shelf.argument(first().guard(Ask("object")))),
+                )
+                .register(Object::new("Query").field(query))
+                .finish()
+        };
+        let error = build(true).err().unwrap();
+        assert_eq!(
+            error,
+            SchemaError::GuardOnInterface {
+                at: "Holds.books(first:)".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "\"Holds.books(first:)\" has a guard, which has to be on the argument of the objects \
+             that implement the interface"
+        );
+        let log = Log::default();
+        let request =
+            graphql_turbo::Request::new("{ shelf { books(first: 1) } }").data(log.clone());
+        let response = build(false).unwrap().execute(request).await;
+        assert_eq!(response.errors, []);
+        assert_eq!(log.take(), strings(&["ask object", "resolve"]));
+    }
+
     #[tokio::test]
     async fn a_field_and_a_subscription() {
         let schema = schema();
