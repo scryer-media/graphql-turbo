@@ -18,7 +18,10 @@ use super::{
     Lag,
     resolution::{self, Spawner, Wait, Work},
 };
-use crate::{Data, Error, ErrorCode, Name, hash::HashMap, runtime::Timer, subscription::Payload};
+use crate::{
+    Data, Error, ErrorCode, Name, document_cache::OperationIdentity, hash::HashMap, runtime::Timer,
+    subscription::Payload,
+};
 
 /// An event, without its type.
 pub(crate) type AnyEvent = Arc<dyn Any + Send + Sync>;
@@ -72,9 +75,9 @@ pub(super) struct Settings {
 /// What subscribers have in common that get the same bytes.
 pub(crate) struct GroupKey {
     pub(crate) scope: Arc<dyn ScopeValue>,
-    /// Where the prepared operation is, and what it is held to. The resolver of the group
-    /// keeps both, so nothing else gets to be there.
-    pub(crate) operation: usize,
+    /// The resolver of the group keeps the document of the operation.
+    pub(crate) operation: OperationIdentity,
+    /// Where the limits are, which the resolver of the group keeps too.
     pub(crate) limits: usize,
     /// The name of the field in the response.
     pub(crate) key: Name,

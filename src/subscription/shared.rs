@@ -20,7 +20,7 @@ use crate::{
     SchemaEnv, ServerError, Value, Variables,
     budget::{Answer, Counters, Requested},
     context::{QueryEnv, QueryEnvInner, Seldom, SharedData},
-    document_cache::{Prepared, PreparedOperation},
+    document_cache::Prepared,
     extensions::Extensions,
     hash::HashSet,
     int_width::OwnRules,
@@ -47,7 +47,11 @@ pub(crate) struct Payload {
 /// events itself.
 fn join<K: EventKind>(member: &Member, view: K::View, ctx: &Context<'_>) {
     let env = ctx.query_env;
-    let (Some(scope), Some(prepared)) = (member.scope(), env.prepared.again()) else {
+    let (Some(scope), Some(operation), Some(prepared)) = (
+        member.scope(),
+        env.prepared.identity(),
+        env.prepared.again(),
+    ) else {
         return;
     };
     let key = ctx.item.node.response_key().node.clone();
@@ -58,10 +62,10 @@ fn join<K: EventKind>(member: &Member, view: K::View, ctx: &Context<'_>) {
     let is_unchecked = false;
     let group = GroupKey {
         scope: scope.clone(),
-        operation: std::ptr::from_ref::<PreparedOperation>(&prepared).addr(),
+        operation,
         limits: Arc::as_ptr(&env.limits).addr(),
         key: key.clone(),
-        variables: text_of(definitions, &env.variables),
+        variables: text_of(definitions, &env.variables, is_unchecked),
         is_unchecked,
     };
     member.join(group, || {
@@ -97,8 +101,13 @@ fn data_of(scope: &dyn ScopeValue, make: Option<&DataFactory>) -> Data {
 }
 
 /// The values of the variables of an operation. Those that it does not declare are nothing to
-/// it, and one that is not given is its default.
-fn text_of(definitions: &[Positioned<VariableDefinition>], variables: &Variables) -> String {
+/// it, and one that is not given is its default. An operation that was not checked may use some
+/// of them, so there they count.
+fn text_of(
+    definitions: &[Positioned<VariableDefinition>],
+    variables: &Variables,
+    is_unchecked: bool,
+) -> String {
     let mut out = String::new();
     for definition in definitions {
         let definition = &definition.node;
@@ -110,6 +119,12 @@ fn text_of(definitions: &[Positioned<VariableDefinition>], variables: &Variables
                 let _ = write!(out, "{}:{value}", value.len());
             }
             None => out.push('-'),
+        }
+    }
+    if is_unchecked {
+        for (name, value) in variables.iter() {
+            let value = value.to_string();
+            let _ = write!(out, "{}:{name}{}:{value}", name.len(), value.len());
         }
     }
     out

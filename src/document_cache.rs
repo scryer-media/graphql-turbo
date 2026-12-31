@@ -380,6 +380,19 @@ impl KnownDocument {
     }
 }
 
+/// Which operation of which document. With the values of its variables this says what runs,
+/// also if a document no longer keeps the [`PreparedOperation`] and has to make another one.
+#[cfg(feature = "shared-subscriptions")]
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct OperationIdentity {
+    /// The address, which is only compared.
+    document: usize,
+    name: Option<Name>,
+    /// Whether some of the answer may come later.
+    #[cfg(feature = "incremental-delivery")]
+    has_later: bool,
+}
+
 /// The operation of one request. The plans are made while it runs, so what is
 /// too large to keep is let go of when the request is done with it.
 pub(crate) struct Prepared {
@@ -401,6 +414,17 @@ impl Prepared {
     pub(crate) fn shared(&self) -> Option<Weak<PreparedOperation>> {
         self.known.as_ref()?;
         Some(Arc::downgrade(&self.operation))
+    }
+
+    /// What it is, if other requests may have the same. It is that as long as this is there.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn identity(&self) -> Option<OperationIdentity> {
+        Some(OperationIdentity {
+            document: Arc::as_ptr(self.known.as_ref()?).addr(),
+            name: self.operation.name.clone(),
+            #[cfg(feature = "incremental-delivery")]
+            has_later: self.operation.later.is_some(),
+        })
     }
 
     /// The same once more, if other requests may have it as well.

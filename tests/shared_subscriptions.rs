@@ -1078,6 +1078,29 @@ fn a_topic_has_so_many_groups() {
     assert_eq!(test.seen.take_calls(), [2]);
 }
 
+/// A document keeps eight ways to run it, and there is one more.
+#[test]
+fn a_group_is_the_same_after_other_conditions() {
+    let test = Test::new();
+    let query = "subscription($a: Boolean!, $b: Boolean!, $c: Boolean!, $d: Boolean!) \
+        { job { number a: __typename @include(if: $a) b: __typename @include(if: $b) \
+          c: __typename @include(if: $c) d: __typename @include(if: $d) } }";
+    let request = |bits: u8| {
+        let is = |bit: u8| bits & bit != 0;
+        let variables = value!({ "a": (is(1)), "b": (is(2)), "c": (is(4)), "d": (is(8)) });
+        Request::new(query).variables(Variables::from_value(variables))
+    };
+    let all = (0..9).chain([0]).map(|bits| test.subscribe(request(bits)));
+    let mut all: Vec<_> = all.collect();
+    test.send(1);
+    let mut answers = all.iter_mut().map(data);
+    let first = answers.next().unwrap();
+    assert_eq!(first, number("job", 1));
+    assert_eq!(answers.next_back().unwrap(), first);
+    assert_eq!(answers.count(), 8);
+    assert_eq!(test.seen.take_calls(), [1; 9]);
+}
+
 #[test]
 fn there_are_so_many_topics() {
     let options = SharedOptions::new(8, Lag::Skip).max_topics(2);
