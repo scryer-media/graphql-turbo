@@ -8,7 +8,7 @@
 use std::{
     collections::VecDeque,
     pin::Pin,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use graphql_turbo_value::Value as Literal;
@@ -31,7 +31,7 @@ type Levels = Vec<Vec<usize>>;
 /// they are for as long as the request, and so do the fields of the type, so that the places
 /// of both tell which these are. There is nothing for a request without a guarded input.
 #[derive(Default)]
-pub(crate) struct KnownInputs(OnceLock<Box<Mutex<FoundInputs>>>);
+pub(crate) struct KnownInputs(Mutex<FoundInputs>);
 
 type FoundInputs = HashMap<(usize, usize), Arc<Levels>>;
 
@@ -43,7 +43,7 @@ impl KnownInputs {
         fields: &GuardedInputs,
         guards: &InputGuards,
     ) -> Arc<Levels> {
-        let known = self.0.get_or_init(Default::default).lock();
+        let known = self.0.lock();
         // The next one is found first and added then, so a panic leaves nothing by halves.
         let mut known = known.unwrap_or_else(PoisonError::into_inner);
         let key = (place_of(value), place_of(fields));

@@ -1217,7 +1217,7 @@ pub(super) async fn prepare_request(
         variables: std::mem::take(&mut request.variables),
         prepared,
         seldom,
-        http_headers: Default::default(),
+        found: Default::default(),
         limits: schema_env.limits_of(mode).clone(),
         answer,
         requested,

@@ -336,7 +336,7 @@ impl<K: EventKind> GroupResolver<K> {
             variables: self.variables.clone(),
             prepared: self.prepared.as_ref()?.again()?,
             seldom,
-            http_headers: Default::default(),
+            found: Default::default(),
             limits: self.limits.clone(),
             answer: Answer::default(),
             requested,

@@ -106,8 +106,8 @@ pub(crate) struct QueryEnvInner {
     pub variables: Variables,
     pub prepared: Prepared,
     pub seldom: Option<Box<Seldom>>,
-    /// Most requests set none, and then there is nothing to lock.
-    pub http_headers: OnceLock<Box<Mutex<http::HeaderMap>>>,
+    /// Most requests have neither, and pay only for the place of this.
+    pub(crate) found: OnceLock<Box<Found>>,
     /// What it is held to, which is one of those that the schema has. They are looked at for
     /// each argument and each value, so they are at hand here.
     pub(crate) limits: Arc<Limits>,
@@ -117,22 +117,17 @@ pub(crate) struct QueryEnvInner {
     pub(crate) peers: Option<Arc<Peers>>,
 }
 
-#[derive(Clone)]
-pub(crate) struct QueryEnv(Arc<QueryEnvWhole>, Option<Arc<Answer>>);
-
-/// What a request came with, and what is found out while it runs and is for all of it.
-pub(crate) struct QueryEnvWhole {
-    inner: QueryEnvInner,
+/// What is found out while a request runs and is for all of it. It is made with the first of
+/// them.
+#[derive(Default)]
+pub(crate) struct Found {
+    /// The headers that the resolvers set.
+    http_headers: Mutex<http::HeaderMap>,
     known_inputs: KnownInputs,
 }
 
-impl Deref for QueryEnvWhole {
-    type Target = QueryEnvInner;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
+#[derive(Clone)]
+pub(crate) struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Answer>>);
 
 impl QueryEnvInner {
     pub(crate) fn known_schema(&self) -> Option<&KnownSchema> {
@@ -182,15 +177,16 @@ impl QueryEnvInner {
     /// The headers, also after a panic in [`http::HeaderMap`], which has one about
     /// a name that is none before it changes anything.
     fn headers(&self) -> MutexGuard<'_, http::HeaderMap> {
-        self.http_headers
-            .get_or_init(Default::default)
+        let found = self.found.get_or_init(Default::default);
+        found
+            .http_headers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The headers that the resolvers set, which are the ones of the response.
     pub(crate) fn take_http_headers(&self) -> http::HeaderMap {
-        match self.http_headers.get() {
+        match self.found.get() {
             Some(_) => std::mem::take(&mut *self.headers()),
             None => Default::default(),
         }
@@ -226,16 +222,12 @@ impl Asked for QueryEnv {
 
 impl QueryEnv {
     pub(crate) fn new(inner: QueryEnvInner) -> QueryEnv {
-        let whole = QueryEnvWhole {
-            inner,
-            known_inputs: KnownInputs::default(),
-        };
-        QueryEnv(Arc::new(whole), None)
+        QueryEnv(Arc::new(inner), None)
     }
 
     /// Which guarded input fields there are in the variables that were looked into.
     pub(crate) fn known_inputs(&self) -> &KnownInputs {
-        &self.0.known_inputs
+        &self.found.get_or_init(Default::default).known_inputs
     }
 
     /// Starts the answer to an event. It is of the same request, but has neither the
@@ -665,7 +657,7 @@ impl<'a, T> ContextBase<'a, T> {
     /// ```
     pub fn http_header_contains(&self, key: impl http::header::AsHeaderName) -> bool {
         let env = &self.query_env;
-        env.http_headers.get().is_some() && env.headers().contains_key(key)
+        env.found.get().is_some() && env.headers().contains_key(key)
     }
 
     /// Sets a HTTP header to response.
