@@ -169,10 +169,8 @@
 //!
 //! - with [`Delivery::Every`] that in which the events are sent;
 //! - with [`Delivery::Latest`] the same, with those left out for which there was a newer one;
-//! - with [`Delivery::latest_by_key`] the same for each key. The keys come in the order in which
-//!   they began to wait. For this, those of all events that came since the subscriber looked last
-//!   are in the order of their newest events. When a key begins to wait, it goes behind at most
-//!   `max_keys` others.
+//! - with [`Delivery::latest_by_key`] the same for each key. The keys wait in a line, in which
+//!   none stays behind for more than `max_keys` answers. It says there what their order is.
 //!
 //! With an interval, an event is sent when it goes out. What is held goes out before a newer event
 //! of any key does if its time has come.

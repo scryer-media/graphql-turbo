@@ -320,7 +320,7 @@ assert_eq!(
 What an answer says is never changed, and none of this changes who shares it. For the order:
 
 - By default, and with `Delivery::Latest`, a subscriber gets the events in the order in which they are sent.
-- With `latest_by_key`, it gets those of each key in their order. A key that waits keeps its place when there is a newer event of it, so a key with many events does not hold up the others.
+- With `latest_by_key`, it gets those of each key in their order. The keys wait in a line, and the subscriber takes the first one for each answer. The keys with events since it took one last go to the end of the line, the one whose newest event is the oldest first. The hub does not know which of them had an event first, as it keeps only the newest event of each key. A key that is in the line keeps its place when there is a newer event of it. So a key with many events does not hold up the others: each is among the next `max_keys` that are taken.
 
 The keys come from your events, so `max_keys` bounds them. If some subscriber has yet to take the events of more keys, the oldest event goes, and `Lag` says what happens to that subscriber. If more keys than that have events within one interval, `send` returns `NotSent::TooManyKeys` with the event, which nobody gets.
 

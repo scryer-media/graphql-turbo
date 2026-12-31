@@ -432,6 +432,41 @@ fn a_key_never_goes_back_and_never_starves() {
     }
 }
 
+/// Two keys have an event for each answer, and one has a single event. That is behind both of
+/// them, and still among the next three answers, as many as there may be keys.
+#[test]
+fn a_key_with_many_events_does_not_hold_up_another() {
+    let test = Test::new(by_key(3));
+    let mut all = test.each_kind();
+    let expected = [200, 301, 202, 303, 204, 103, 306, 207];
+    for (step, expected) in (0..).zip(expected) {
+        test.send_all([200 + step, 300 + step]);
+        if step == 3 {
+            test.send(100 + step);
+        }
+        for subscriber in &mut all {
+            assert_eq!(subscriber.told(), told(expected, &[]), "{step}");
+        }
+    }
+}
+
+/// The key 1 has the first event and also the last one. As all of them came since the subscriber
+/// took one, only the last one counts for its place.
+#[test]
+fn keys_that_come_to_wait_together_are_in_the_order_of_their_newest_events() {
+    let test = Test::new(by_key(3));
+    let mut all = test.each_kind();
+    test.send_all([101, 201, 301, 202, 102]);
+    for subscriber in &mut all {
+        assert_eq!(subscriber.told(), told(301, &[]));
+    }
+    // From here on they have their places.
+    test.send_all([103, 302, 203]);
+    for subscriber in &mut all {
+        assert_eq!(subscriber.numbers(), [203, 103, 302]);
+    }
+}
+
 #[test]
 fn a_subscriber_that_misses_a_key_is_too_far_behind() {
     let test = Test::new(by_key(2).report_skipped());

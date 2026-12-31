@@ -47,10 +47,19 @@ impl<T: Send + Sync + 'static> Delivery<T> {
     /// Only the newest event of each key waits for a subscriber, such as the last price of each
     /// article.
     ///
-    /// A key that waits for a subscriber keeps its place when there is a newer event of it. So
-    /// one with many events neither goes before the others nor holds them up. The keys that
-    /// come to wait while a subscriber sends one answer do so in the order of their newest
-    /// events.
+    /// The events of one key come in the order in which they were sent. The keys wait in a line
+    /// for each subscriber, which takes the first one for each answer:
+    ///
+    /// - When it takes one, all keys that had an event since it did so last, and are not in the
+    ///   line yet, go to the end of it. Among them, the one whose newest event is the oldest is
+    ///   the first, and not the one that had an event first.
+    /// - A key in the line keeps its place when there is a newer event of it, and has that one
+    ///   when it is taken. After that it goes to the end again with its next event.
+    ///
+    /// The topic keeps only the newest event of a key, and nothing for a subscriber until it
+    /// takes one, so it does not know which key had an event first. A key is always one of the
+    /// next `max_keys` that are taken, however many events the others have, unless its event is
+    /// no longer kept.
     ///
     /// A topic keeps the events of up to `max_keys` keys that some subscriber has yet to take;
     /// 0 is 1. If there is one more, the event that was sent the longest ago is no longer kept,
