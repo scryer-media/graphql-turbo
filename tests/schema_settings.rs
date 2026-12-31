@@ -15,8 +15,8 @@ use futures_util::Stream;
 use graphql_turbo::{
     Bytes, ContextDirective, CustomDirective, CustomDirectiveFactory, Directive, EmptyMutation,
     EmptySubscription, Enum, ErrorCode, Executor, ID, InputType, InputValueError, InputValueResult,
-    IntWidth, PathSegment, Request, Response, SDLExportOptions, SchemaError, ServerResult,
-    SimpleObject, TypeName, Value, Variables,
+    IntWidth, LimitMode, PathSegment, Request, Response, SDLExportOptions, SchemaError,
+    ServerResult, SimpleObject, TypeName, Value, Variables,
     dynamic::{self, FieldFuture, FieldValue, InputValue, TypeRef},
     registry::{
         __DirectiveLocation, MetaDirective, MetaDirectiveInvocation, MetaField, MetaInputValue,
@@ -392,10 +392,13 @@ async fn each_limit_is_the_same() {
     // Each list counts for 601, and one of them is that of the request.
     for schema in both!(.limit_input_reads(500)) {
         let variables = Variables::from_value(value!({ "n": (vec![1; 600]) }));
-        let response = schema
-            .execute(Request::new(query).variables(variables))
-            .await;
+        let request = Request::new(query).variables(variables);
+        let safe = Request::new(query)
+            .variables(request.variables.clone())
+            .limit_mode(LimitMode::SafeMax);
+        let response = schema.execute(request).await;
         assert_eq!(limit_of(&response, TooManyInputReads), Some(500));
+        assert_eq!(schema.execute(safe).await.errors, []);
     }
 }
 

@@ -295,8 +295,6 @@ async fn each_limit_is_what_its_setter_says() {
 async fn each_limit_has_a_default() {
     for kind in LimitKind::ALL.iter().copied() {
         let (schemas, limit) = match kind {
-            // To read as many takes too long for a test. The number is in the page of limits.
-            LimitKind::InputReads => continue,
             LimitKind::Complexity | LimitKind::Aliases => (both!(), usize::MAX),
             LimitKind::Depth => (both!(), usize::MAX),
             LimitKind::RecursiveDepth => (both!(), 32),
@@ -312,6 +310,8 @@ async fn each_limit_has_a_default() {
             }
             LimitKind::ValidationErrors => (both!(), 100),
             LimitKind::InputValues => (both!(), 250_000),
+            // The resolvers hold all of them at once.
+            LimitKind::InputReads => (both!(.limit_input_values(usize::MAX)), 10_000_000),
             LimitKind::ExecutionErrors => (both!(), 10_000),
             LimitKind::ResponseBytes => (both!(), 64 * 1024 * 1024),
             kind => panic!("the default of {kind:?} is missing"),
@@ -337,7 +337,6 @@ async fn the_larger_of_each_setter_and_its_safe_maximum() {
         let safe_max = match kind {
             LimitKind::Complexity | LimitKind::Depth | LimitKind::Aliases => None,
             LimitKind::Directives | LimitKind::IntrospectionDepth => None,
-            LimitKind::InputReads => None,
             LimitKind::RecursiveDepth => Some(32),
             LimitKind::NestedSelections => Some(128),
             LimitKind::Selections | LimitKind::ExecutionErrors => Some(500_000),
@@ -346,6 +345,7 @@ async fn the_larger_of_each_setter_and_its_safe_maximum() {
             LimitKind::FieldComparisons => Some(10_000_000),
             LimitKind::ValidationErrors => Some(100_000),
             LimitKind::InputValues => Some(10_000_000),
+            LimitKind::InputReads => Some(400_000_000),
             LimitKind::ResponseBytes => Some(256 * 1024 * 1024),
             kind => panic!("the safe maximum of {kind:?} is missing"),
         };

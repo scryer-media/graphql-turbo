@@ -10,8 +10,8 @@ use std::{error::Error as _, future, io, task::Poll, time::Duration};
 
 use futures_util::{FutureExt, Stream, StreamExt, future::BoxFuture, stream};
 use graphql_turbo::{
-    AnyExecutor, Context, EmptyMutation, EmptySubscription, Executor, LimitMode, Object, Schema,
-    Subscription,
+    AnyExecutor, Context, EmptyMutation, EmptySubscription, ErrorCode, Executor, Guard, LimitMode,
+    Object, Schema, Subscription,
     http::{IncomingRequest, MultipartOptions, RequestHead, RequestOptions, ResponseBody},
     runtime::{FutureObj, Runtime, Spawn, SpawnError, Timer},
 };
@@ -417,6 +417,83 @@ fn status_and_type_follow_accept() {
             Some("NOT_ACCEPTABLE".to_string())
         )
     );
+}
+
+struct Guarded;
+
+#[Object]
+impl Guarded {
+    async fn maybe(&self, code: Option<String>) -> graphql_turbo::Result<Option<i32>> {
+        Err(refused(code))
+    }
+
+    async fn must(&self, code: Option<String>) -> graphql_turbo::Result<i32> {
+        Err(refused(code))
+    }
+
+    #[graphql(guard = "Refuse(code.clone())")]
+    async fn maybe_guarded(&self, code: Option<String>) -> Option<i32> {
+        panic!("the guard refused {code:?}")
+    }
+
+    #[graphql(guard = "Refuse(code.clone())")]
+    async fn must_guarded(&self, code: Option<String>) -> i32 {
+        panic!("the guard refused {code:?}")
+    }
+}
+
+struct Refuse(Option<String>);
+
+impl Guard for Refuse {
+    async fn check(&self, _ctx: &Context<'_>) -> graphql_turbo::Result<()> {
+        Err(refused(self.0.clone()))
+    }
+}
+
+fn refused(code: Option<String>) -> graphql_turbo::Error {
+    let err = graphql_turbo::Error::new("no");
+    match code {
+        Some(code) => err.with_code(ErrorCode::from_wire(&code).unwrap()),
+        None => err,
+    }
+}
+
+/// A guard or a resolver that says why it refuses changes the code in the body, and nothing else.
+#[test]
+fn the_code_of_a_guard_changes_no_status_and_no_header() {
+    let schema = Schema::new(Guarded, EmptyMutation, EmptySubscription).unwrap();
+    let server = Server::new(schema);
+    for accept in [ACCEPT_NEW, JSON, "*/*"] {
+        for (field, data) in [
+            ("maybe", r#"{"maybe":null}"#),
+            ("must", "null"),
+            ("maybeGuarded", r#"{"maybeGuarded":null}"#),
+            ("mustGuarded", "null"),
+        ] {
+            let answer = |code: &str| {
+                let body = format!(r#"{{"query":"{{ {field}(code: {code}) }}"}}"#);
+                let request = Request::post("/")
+                    .header("accept", accept)
+                    .header("content-type", JSON);
+                server.answer(request, &body)
+            };
+            let error = |extensions: &str| {
+                format!(
+                    r#"{{"errors":[{{"message":"no","locations":[{{"line":1,"column":3}}],"path":["{field}"]{extensions}}}],"data":{data}}}"#
+                )
+            };
+            let plain = answer("null");
+            assert_eq!(plain.status(), 200);
+            for code in ["UNAUTHENTICATED", "FORBIDDEN"] {
+                let coded = answer(&format!(r#"\"{code}\""#));
+                assert_eq!(coded.status(), 200, "{accept} {code}");
+                assert_eq!(coded.headers(), plain.headers(), "{accept} {code}");
+                let extensions = format!(r#","extensions":{{"code":"{code}"}}"#);
+                assert_eq!(coded.into_body(), error(&extensions));
+            }
+            assert_eq!(plain.into_body(), error(""));
+        }
+    }
 }
 
 #[test]

@@ -55,6 +55,12 @@ struct Filter {
     by: Counted,
 }
 
+#[derive(InputObject)]
+#[allow(dead_code)]
+struct Empty {
+    by: Option<i32>,
+}
+
 #[derive(SimpleObject)]
 #[graphql(complex)]
 struct Row {
@@ -78,6 +84,10 @@ impl Query {
 
     async fn sum(&self, filters: Vec<Filter>) -> Option<i64> {
         Some(filters.iter().map(|filter| filter.by.0).sum())
+    }
+
+    async fn length(&self, list: Vec<Empty>) -> Option<usize> {
+        Some(list.len())
     }
 
     async fn borrowed(&self, text: &str) -> Option<usize> {
@@ -170,7 +180,7 @@ fn a_large_variable_of_many_aliases() {
     let extensions = response.errors[0].extensions();
     assert_eq!(extensions.get("limit"), Some(&value!(10_000)));
 
-    // The limits that are safe have none for time.
+    // The safe maximum is far more.
     let (response, decoded) = run(Some(10_000), request().limit_mode(LimitMode::SafeMax));
     assert_eq!(response.errors, []);
     assert_eq!(decoded, 100_000);
@@ -209,6 +219,81 @@ fn a_large_variable_of_empty_objects() {
     let (response, decoded) = run(Some(10_000), request());
     assert_refused(&response, 100 - within);
     assert_eq!(decoded, within * 1_000);
+}
+
+/// Each alias reads 260,001 values, so 39 of them have less than the 10,000,000 of the default
+/// and the one list that is on top.
+#[test]
+fn the_default_ends_a_large_variable_of_many_aliases() {
+    const LENGTH: usize = 260_000;
+    let query = format!(
+        "query($l: [Empty!]!) {{ {}}}",
+        aliases(100, "length(list: $l)")
+    );
+    let variables = value!({ "l": (vec![value!({}); LENGTH]) });
+    let (response, _) = run(None, request(&query, variables));
+    assert_refused(&response, 61);
+    let extensions = response.errors[0].extensions();
+    assert_eq!(extensions.get("limit"), Some(&value!(10_000_000)));
+    let answer = |n| if n < 39 { value!(LENGTH) } else { Value::Null };
+    let fields = (0..100).map(|n| (Name::new(format!("a{n}")), answer(n)));
+    assert_eq!(response.data, Value::Object(fields.collect()));
+}
+
+/// With `SafeMax` it is 400,000,000, or what is set if that is more. A text counts by its
+/// length, and is lent to the resolver, so that many are read without going through them.
+#[test]
+fn the_safe_maximum_is_a_limit_too() {
+    const SAFE_MAX: usize = 400_000_000;
+    const BYTES: usize = 16 * 1024 * 1024;
+    const WEIGHT: usize = 1 + BYTES / 64;
+
+    let text = value!({ "t": ("x".repeat(BYTES)) });
+    let query = |count| {
+        format!(
+            "query($t: String!) {{ {}}}",
+            aliases(count, "borrowed(text: $t)")
+        )
+    };
+    let run = |limit, count| {
+        let request = request(&query(count), text.clone()).limit_mode(LimitMode::SafeMax);
+        run(limit, request).0
+    };
+    // The text of the request is on top, and its items are fewer than one more counts for.
+    let within = SAFE_MAX / WEIGHT + 1;
+    assert_eq!(within, 1_526);
+    let read = |count| count * WEIGHT;
+    let most = |count| SAFE_MAX + WEIGHT + items(&query(count));
+    assert!(read(within) <= most(within) && read(within + 1) > most(within + 1));
+
+    for limit in [None, Some(10)] {
+        assert_eq!(run(limit, within).errors, []);
+        let response = run(limit, within + 1);
+        assert_refused(&response, 1);
+        let extensions = response.errors[0].extensions();
+        assert_eq!(extensions.get("limit"), Some(&value!(400_000_000)));
+    }
+    assert_eq!(run(Some(SAFE_MAX + WEIGHT), within + 1).errors, []);
+}
+
+/// What is beyond both limits has the error of the one for what is held.
+#[test]
+fn a_list_beyond_both_limits() {
+    let list = vec!["1"; 1_000].join(",");
+    let query = format!("{{ rows {{ count(numbers: [{list}]) }} }}");
+    // The document has as many values as one of its fields holds, and all hundred read more.
+    let schema = Schema::build(Query, EmptyMutation, Subscription)
+        .limit_input_values(0)
+        .limit_input_reads(0)
+        .finish()
+        .unwrap();
+    let response = schema.execute(&query).now_or_never().unwrap();
+    assert_refused(&response, 99);
+
+    let query = "{ borrowed(text: $t) }".replace("$t", &format!("\"{}\"", "x".repeat(6_400)));
+    let response = schema.execute(&query).now_or_never().unwrap();
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyInputValues));
 }
 
 /// To read all once is never too much, and one more than the limit is.

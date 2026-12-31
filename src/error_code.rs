@@ -227,6 +227,14 @@ wire_names! {
     BatchNotSupported = "BATCH_NOT_SUPPORTED",
     /// The server does not answer questions about its schema.
     IntrospectionDisabled = "INTROSPECTION_DISABLED",
+    /// A guard or a resolver of the application returns this if the server does not know who
+    /// the client is, which can sign in and send the request again. The library itself never
+    /// does. Apollo Server and its clients use the same name.
+    Unauthenticated = "UNAUTHENTICATED",
+    /// A guard or a resolver of the application returns this if the server knows who the
+    /// client is, and this one may not have what it asks for. The library itself never does.
+    /// Apollo Server and its clients use the same name.
+    Forbidden = "FORBIDDEN",
     /// The HTTP method is not one for this request. The header `Allow` has those
     /// that are.
     MethodNotAllowed = "METHOD_NOT_ALLOWED",
@@ -358,6 +366,8 @@ macro_rules! limit_kinds {
                     | Self::BatchTooLarge
                     | Self::BatchNotSupported
                     | Self::IntrospectionDisabled
+                    | Self::Unauthenticated
+                    | Self::Forbidden
                     | Self::MethodNotAllowed
                     | Self::UnsupportedMediaType
                     | Self::UnsupportedContentEncoding
@@ -446,6 +456,9 @@ impl ErrorCode {
             | Self::InvalidJson
             | Self::BodyNotReceived
             | Self::InvalidBodyEncoding
+            // An extension refuses with these, and has the status of one without a code.
+            | Self::Unauthenticated
+            | Self::Forbidden
             | Self::PersistedQueryHashMismatch
             | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
             Self::ValidationFailed
@@ -530,6 +543,30 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    /// The page has these two, and the status that a refusal with them has.
+    #[cfg(feature = "resolvers")]
+    #[test]
+    fn the_table_of_the_codes_of_guards_is_that_of_the_code() {
+        let text = crate::book::page("error_codes.md");
+        let (_, section) = text
+            .split_once("\n## Guards\n")
+            .expect("it has the section");
+        let (section, _) = section.split_once("\n## ").expect("others are after it");
+        let rows: Vec<_> = section
+            .lines()
+            .filter(|line| line.starts_with("| `"))
+            .collect();
+        let codes = [ErrorCode::Unauthenticated, ErrorCode::Forbidden];
+        assert_eq!(rows.len(), codes.len(), "{section}");
+        for (row, code) in rows.iter().zip(codes) {
+            let status = code.refusal_status().as_u16();
+            assert!(
+                row.starts_with(&format!("| `{code}` | {status} | ")),
+                "{row}"
+            );
+        }
+    }
 
     #[test]
     fn codes_are_distinct_and_read_back() {

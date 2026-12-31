@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.1.0]
 
-Two things can ask an application on 2.0.0 for a change. If you relied on the guard of one
+Four things can ask an application on 2.0.0 for a change. If you relied on the guard of one
 `#[graphql(flatten)]` field to cover the flattened fields after it, put that guard on those
-too, as they are answered without it now: see [Execution](#execution). And the names of the
-new federation attributes, such as `cost`, are compile errors where they would do nothing
-and 2.0.0 ignored them: see [Federation directives](#federation-directives).
+too, as they are answered without it now: see [Execution](#execution). The names of the new
+federation attributes, such as `cost`, are compile errors where they would do nothing and
+2.0.0 ignored them: see [Federation directives](#federation-directives). A request whose
+resolvers read more than 10,000,000 input values in all has errors for the fields beyond
+that, unless the schema raises `limit_input_reads`: see [Limits](#limits). And a program that
+reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDDEN` in the
+`code` of an error, and not in its extensions: see [Macros and tests](#macros-and-tests).
 
 ### Fixed
 
@@ -86,11 +90,14 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
 - `SchemaBuilder::limit_input_reads`, also of dynamic schemas, is how many input values the
   resolvers of a request, or of a batch, may read in all. `limit_input_values` has only those
   that they hold at once, so a short query could have a list of a variable read again for each
-  of a lot of fields or objects. **The default is 100,000,000**, 400 times that of
+  of a lot of fields or objects. **The default is 10,000,000**, 40 times that of
   `limit_input_values`, and what the request brings itself comes on top. A field beyond it has
-  an error with the new code `TOO_MANY_INPUT_READS`. An argument that is a single value does not
-  count, unless it is a text of 64 bytes or more. `LimitMode::SafeMax` lifts the limit. It is
-  the new `LimitKind::InputReads`, and `INPUT_READS` in the report of the limits.
+  an error with the new code `TOO_MANY_INPUT_READS`. **2.0.0 answered such a request**, for
+  example one whose 100 aliases take the same list of 260,000 items, or a field that takes
+  1,000 ids and is resolved for more than about 10,000 objects. If your clients need that,
+  raise the limit. An argument that is a single value does not count, unless it is a text of
+  64 bytes or more. With `LimitMode::SafeMax` it is 400,000,000, or what you set if that is
+  more. It is the new `LimitKind::InputReads`, and `INPUT_READS` in the report of the limits.
 
 #### Federation directives
 
@@ -180,6 +187,16 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
 
 #### Macros and tests
 
+- `ErrorCode::Unauthenticated` and `ErrorCode::Forbidden`, sent as `UNAUTHENTICATED` and
+  `FORBIDDEN`, for a guard or a resolver that does not know who the client is, or knows and
+  refuses it. The names are those of Apollo Server. They change no HTTP status, and an
+  application that sets one of these strings as the `code` in the extensions sends the same
+  JSON as before. **A program that reads a `Response` or a `ServerError` from JSON** has them
+  where every other code of the library is, in `code` and not in the extensions:
+  - before: `err.extensions().get("code") == Some(&Value::from("FORBIDDEN"))`
+  - after: `err.code == Some(ErrorCode::Forbidden)`
+
+  `err.sent_code() == Some("FORBIDDEN")` is true with both versions.
 - `Error::into_std()` makes an `Error` a `StdError`, which implements `std::error::Error`, for
   `Box<dyn std::error::Error + Send + Sync>` and crates that take any such error. It keeps the
   code, the extensions and the source, and `?` makes it the same `Error` again.

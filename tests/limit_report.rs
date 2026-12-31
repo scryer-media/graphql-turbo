@@ -156,7 +156,7 @@ async fn the_whole_report() {
             Some(1_000_000),
             Some(100),
             Some(250_000),
-            Some(100_000_000),
+            Some(10_000_000),
             Some(10_000),
             Some(67_108_864),
         ];
@@ -189,7 +189,7 @@ async fn the_whole_report() {
             Some(10_000_000),
             Some(100_000),
             Some(10_000_000),
-            None,
+            Some(400_000_000),
             Some(500_000),
             Some(268_435_456),
         ];

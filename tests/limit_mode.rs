@@ -346,8 +346,14 @@ async fn each_limit_of_the_execution_follows_the_mode() {
         ),
         (
             both!(.limit_input_values(500)),
-            Request::new(sums).variables(numbers),
+            Request::new(sums).variables(numbers.clone()),
             (TooManyInputValues, 500),
+            json!({ "data": { "a": 1_000, "b": 1_000, "c": 1_000 } }),
+        ),
+        (
+            both!(.limit_input_reads(500)),
+            Request::new(sums).variables(numbers),
+            (TooManyInputReads, 500),
             json!({ "data": { "a": 1_000, "b": 1_000, "c": 1_000 } }),
         ),
     ];

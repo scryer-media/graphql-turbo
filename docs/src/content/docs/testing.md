@@ -20,7 +20,7 @@ impl Guard for IsAdmin {
     async fn check(&self, ctx: &Context<'_>) -> Result<()> {
         match ctx.data::<Admin>()?.0 {
             true => Ok(()),
-            false => Err("Forbidden".into()),
+            false => Err(Error::coded(ErrorCode::Forbidden, "Forbidden")),
         }
     }
 }

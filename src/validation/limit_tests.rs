@@ -308,7 +308,7 @@ fn the_default_of_each_limit() {
             LimitKind::FieldComparisons => Some(1_000_000),
             LimitKind::ValidationErrors => Some(100),
             LimitKind::InputValues => Some(250_000),
-            LimitKind::InputReads => Some(100_000_000),
+            LimitKind::InputReads => Some(10_000_000),
             LimitKind::ExecutionErrors => Some(10_000),
             LimitKind::ResponseBytes => Some(64 * 1024 * 1024),
         };
@@ -332,7 +332,7 @@ fn the_safe_max_of_each_limit() {
             LimitKind::FieldComparisons => Some(10_000_000),
             LimitKind::ValidationErrors => Some(100_000),
             LimitKind::InputValues => Some(10_000_000),
-            LimitKind::InputReads => Some(usize::MAX),
+            LimitKind::InputReads => Some(400_000_000),
             LimitKind::ExecutionErrors => Some(500_000),
             LimitKind::ResponseBytes => Some(256 * 1024 * 1024),
         };
@@ -385,7 +385,6 @@ fn the_larger_of_a_limit_and_its_safe_max_holds() {
             let expected = match kind {
                 LimitKind::Complexity | LimitKind::Depth | LimitKind::Aliases => None,
                 LimitKind::Directives | LimitKind::IntrospectionDepth => Some(usize::MAX),
-                LimitKind::InputReads => Some(usize::MAX),
                 _ if number == MOST => Some(MOST as usize),
                 _ => Limits::SAFE_MAX.of(*kind),
             };
