@@ -178,7 +178,9 @@ reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDD
   event in a time, or one for each key. `replay` gives a new subscriber the newest events first.
   `distinct` does not send a subscriber the same answer again. With `report_skipped`, the
   `extensions` of an answer have `skippedEvents`, which says how many events the client was not
-  sent, and why. `stats` counts these too.
+  sent, and why. `stats` counts these too. With `distinct` or `report_skipped`, a field
+  without `#[graphql(shared)]` that returns a stream of the hub has an error with the new code
+  `SUBSCRIPTION_NOT_SHARED`.
 - `SubscriptionField::shared` and `Field::not_shared` of a dynamic schema, for the same.
 - `ExtensionFactory::event_sharing` returns an `EventSharing`: whether subscribers can share
   events in a schema with this extension, and if so, whether its `resolve` is called once for

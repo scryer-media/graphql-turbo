@@ -142,8 +142,12 @@ impl<T> SharedOptions<T> {
     /// have at most [`max_bytes`](Self::max_bytes) bytes together, beside those that wait. After
     /// one for which there is no room, the next is sent in any case.
     ///
-    /// It is for fields with `#[graphql(shared)]`, also if the subscriber resolves the events
-    /// itself. Others have no answers of a hub, and get all events.
+    /// **Each field that returns a stream of the hub needs `#[graphql(shared)]` with this**, or
+    /// `SubscriptionField::shared` of a dynamic schema. It holds there also if the subscriber
+    /// resolves the events itself. A stream that is read elsewhere has no answers that could be
+    /// compared. So that this is not left unseen, it has only an error, with the code
+    /// [`SubscriptionNotShared`](crate::ErrorCode::SubscriptionNotShared), also if the
+    /// application reads it itself. Such a reader needs a hub without this option.
     pub const fn distinct(mut self) -> Self {
         self.distinct = true;
         self
@@ -168,7 +172,11 @@ impl<T> SharedOptions<T> {
     /// from before the client subscribed does not count, nor one whose answer is not sent as
     /// it is the [same](Self::distinct).
     ///
-    /// It is for fields with `#[graphql(shared)]`. Without this, an answer says nothing of it.
+    /// Without this option, an answer says nothing of it, but [`SharedStats`] counts them.
+    ///
+    /// **Each field that returns a stream of the hub needs `#[graphql(shared)]` with this**, as
+    /// for [`distinct`](Self::distinct). A stream that is read elsewhere has only an error, with
+    /// the code [`SubscriptionNotShared`](crate::ErrorCode::SubscriptionNotShared).
     pub const fn report_skipped(mut self) -> Self {
         self.report_skipped = true;
         self

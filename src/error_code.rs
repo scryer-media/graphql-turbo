@@ -202,6 +202,9 @@ wire_names! {
     /// the spawner of the hub refused the task for it or dropped it. The subscription goes on
     /// with the next event.
     SharedEventFailed = "SHARED_EVENT_FAILED",
+    /// The options of a hub have `distinct` or `report_skipped`, and a field without
+    /// `#[graphql(shared)]` returned one of its streams. The server is at fault, not the request.
+    SubscriptionNotShared = "SUBSCRIPTION_NOT_SHARED",
     /// A subscription to shared events after the application closed their hub.
     SubscriptionClosed = "SUBSCRIPTION_CLOSED",
     /// The requests of the operations over one connection hold more bytes than
@@ -361,6 +364,7 @@ macro_rules! limit_kinds {
                     | Self::TooManySubscriptionTopics
                     | Self::SubscriptionLagged
                     | Self::SharedEventFailed
+                    | Self::SubscriptionNotShared
                     | Self::SubscriptionClosed
                     | Self::OperationsTooLarge
                     | Self::BatchTooLarge
@@ -505,6 +509,7 @@ impl ErrorCode {
             Self::InternalServerError
             | Self::DataNotLoaded
             | Self::SharedEventFailed
+            | Self::SubscriptionNotShared
             | Self::UploadStorageFailed => StatusCode::INTERNAL_SERVER_ERROR,
             Self::SchemaOnly => StatusCode::NOT_IMPLEMENTED,
             Self::ServerShuttingDown => StatusCode::SERVICE_UNAVAILABLE,

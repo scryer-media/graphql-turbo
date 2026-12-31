@@ -1042,10 +1042,38 @@ fn nothing_is_kept_for_those_who_left() {
     }
 }
 
-/// A stream that no field shares goes by the same rules, but for what is said of an answer.
+/// A stream that no field shares has no answers, so it does not go on as if the option were not
+/// there.
+#[test]
+fn a_plain_stream_is_refused_if_an_option_is_about_answers() {
+    for options in [every().distinct(), every().report_skipped()] {
+        let test = Test::new(options);
+        let mut plain = test.start("subscription { plain { number } }");
+        let refused = plain.json();
+        assert_eq!(refused["data"], serde_json::Value::Null);
+        let error = &refused["errors"][0];
+        assert_eq!(error["extensions"]["code"], "SUBSCRIPTION_NOT_SHARED");
+        assert!(plain.is_over());
+
+        let mut events = test.prices.subscribe();
+        let first = events.next().now_or_never().unwrap().unwrap();
+        let code = first.err().and_then(|err| err.code);
+        assert_eq!(code, Some(ErrorCode::SubscriptionNotShared));
+        // It has left, so nothing is kept for it.
+        assert_eq!(test.prices.stats().members, 0);
+        assert!(events.next().now_or_never().unwrap().is_none());
+
+        // The other fields of the hub go on.
+        let mut shared = test.subscribe(GROUPED);
+        test.send(1);
+        assert_eq!(shared.told(), told(1, &[]));
+    }
+}
+
+/// A stream that no field shares goes by the same rules.
 #[test]
 fn a_plain_stream_gets_the_same_events() {
-    let test = Test::new(by_key(10).replay().distinct().report_skipped());
+    let test = Test::new(by_key(10).replay());
     test.send_all([101, 201, 102]);
     let events = test.prices.subscribe();
     // One that is still to come first is replaced in its place.
@@ -1068,27 +1096,27 @@ fn a_plain_stream_gets_the_same_events() {
 fn the_key_is_asked_once_before_anything_changes() {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let seen = asked.clone();
-    let key = move |number: &i32| {
-        seen.lock().unwrap().push(*number);
-        assert!(*number >= 0, "this is what the test is about");
-        number / 100
+    let key = move |price: &Price| {
+        seen.lock().unwrap().push(price.number);
+        assert!(price.number >= 0, "this is what the test is about");
+        price.number / 100
     };
     let options = SharedOptions::new(1, Lag::Skip)
         .delivery(Delivery::latest_by_key(4, key))
         .distinct()
         .min_interval(INTERVAL);
-    let hub = SharedEvents::new(Tasks, Clock, options);
+    let test = Test::new(options);
+    let send = |number| test.prices.send(test.event(number, 1));
     // Nobody is there.
-    hub.send(1).unwrap();
+    send(1).unwrap();
     assert!(asked.lock().unwrap().is_empty());
-    let mut events = [hub.subscribe(), hub.subscribe()];
-    hub.send(101).unwrap();
-    assert!(catch_unwind(AssertUnwindSafe(|| hub.send(-1))).is_err());
-    hub.send(201).unwrap();
-    hub.close();
-    for events in &mut events {
-        let numbers = events.map(|event| *event.unwrap()).collect::<Vec<_>>();
-        assert_eq!(numbers.now_or_never().unwrap(), [101, 201]);
+    let mut all = [GROUPED, ALONE].map(|query| test.subscribe(query));
+    send(101).unwrap();
+    assert!(catch_unwind(AssertUnwindSafe(|| send(-1))).is_err());
+    send(201).unwrap();
+    test.prices.close();
+    for subscriber in &mut all {
+        assert_eq!(subscriber.numbers(), [101, 201]);
     }
     assert_eq!(*asked.lock().unwrap(), [101, -1, 201]);
 }

@@ -143,4 +143,5 @@ The error of a guard is that of a field, so the response has status 200 for it. 
 | `INTERNAL_SERVER_ERROR` | 500 | The server is at fault, not the request. |
 | `DATA_NOT_LOADED` | 500 | A `DataLoader` ended without a result. |
 | `SHARED_EVENT_FAILED` | — | A resolver panicked for an event of a [shared subscription](subscription.md#one-event-for-many-subscribers), or its task was dropped. The subscription goes on. |
+| `SUBSCRIPTION_NOT_SHARED` | — | A field without `#[graphql(shared)]` returned a stream of a hub with the options [`distinct` or `report_skipped`](subscription.md#only-the-newest-events), which are only for shared fields. The subscription ends. |
 | `SCHEMA_ONLY` | 501 | The program was built [without the resolvers](sdl_export.md#a-build-without-the-resolvers). |

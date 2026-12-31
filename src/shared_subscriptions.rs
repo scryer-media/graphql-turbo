@@ -236,10 +236,12 @@ pub(crate) use topic::{AnyEvent, DataFactory, GroupKey, Member, Next, Resolve, S
 /// The events that a subscriber gets, which a resolver of a subscription returns.
 ///
 /// With `#[graphql(shared)]` on the field, an event is resolved once for all subscribers that
-/// ask for the same. Without it this is a stream as any other.
+/// ask for the same. Without it this is a stream as any other. But if the hub has
+/// `SharedOptions::distinct` or `SharedOptions::report_skipped`, which are about answers, such a
+/// stream has only an error, with the code `ErrorCode::SubscriptionNotShared`.
 ///
-/// The error is that of a subscriber which gets no more events, see `Lag::End`. It is the last
-/// item. The stream ends when the hub is closed, once the subscriber has all that was sent.
+/// Any other error is that of a subscriber which gets no more events, see `Lag::End`. It is the
+/// last item. The stream ends when the hub is closed, once the subscriber has all that was sent.
 ///
 /// A build without the feature `resolvers` has only this of the module, for the signatures of
 /// the resolvers.
@@ -274,7 +276,7 @@ impl<T: Send + Sync + 'static> futures_core::Stream for SharedStream<T> {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        self.member.poll_next(cx).map(|next| match next? {
+        self.member.poll_plain(cx).map(|next| match next? {
             // It always has this type, see `SharedEvents`.
             Next::Event(taken) => taken.event.downcast().ok().map(Ok),
             Next::Failed(err) => Some(Err(err)),

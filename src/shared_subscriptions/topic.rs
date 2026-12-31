@@ -933,6 +933,19 @@ impl Member {
         }
     }
 
+    /// The next event for a stream that no field shares. As it has no answers, it is refused if
+    /// the hub has an option that is about these.
+    pub(super) fn poll_plain(&mut self, cx: &mut Context<'_>) -> Poll<Option<Next>> {
+        if let MemberState::In(Joined { topic, .. }) = &self.0
+            && (topic.settings.distinct || topic.settings.notice)
+        {
+            // It leaves the topic with this.
+            self.0 = MemberState::Failed(None);
+            return Poll::Ready(Some(Next::Failed(not_shared())));
+        }
+        self.poll_next(cx)
+    }
+
     /// The next event. `None` once nothing is sent any more.
     pub(crate) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Next>> {
         let joined = match &mut self.0 {
@@ -1052,6 +1065,13 @@ fn closed() -> Error {
     Error::coded(
         ErrorCode::SubscriptionClosed,
         "There are no more events for this subscription.",
+    )
+}
+
+fn not_shared() -> Error {
+    Error::coded(
+        ErrorCode::SubscriptionNotShared,
+        "The hub has `distinct` or `report_skipped`, which are only for shared fields.",
     )
 }
 
