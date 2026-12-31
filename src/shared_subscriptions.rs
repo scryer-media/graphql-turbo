@@ -152,6 +152,11 @@
 //! What an answer uses up is measured once, and counts for each member as if it had resolved
 //! the event itself.
 //!
+//! A topic keeps an event until all subscribers have taken it, and at most as many as its
+//! capacity. The answers that it keeps with them have at most [`SharedOptions::max_bytes`]
+//! bytes together, or are those of the last event. A subscriber for whom an event is no longer
+//! kept is behind, see [`Lag`].
+//!
 //! What a client can have resolved at once does not grow with the groups that it makes. The work
 //! for a group has the limits of the schema for one request, and does not count with the other
 //! operations of a WebSocket connection. So a connection starts one such work at a time: until

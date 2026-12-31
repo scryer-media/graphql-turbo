@@ -133,11 +133,11 @@ Nothing in this version asks an application on 2.0.0 for a change.
   directive. The resolvers of each event of the field have the scope and what
   `SharedOptions::data` makes as data. Those of a shared event have no data of a request or a
   connection, so a resolver that reads such data needs `shared = false`. A hub takes a spawner
-  and a timer, as a `DataLoader` does. Nothing waits for the timer yet. A shared event is resolved on a task of its own. If a resolver
-  panics there, each subscriber gets an error for that event, and the next one. The number of events
-  that are kept, of groups and of topics is bounded, and `Lag` says what becomes of a
-  subscriber that is too far behind.
-  `send` says how many subscribers an event is for. `close` ends the streams of a hub, which
+  and a timer, as a `DataLoader` does. Nothing waits for the timer yet. A shared event is resolved
+  on a task of its own. If a resolver panics there, each subscriber gets an error for that
+  event, and the next one. The number of events that are kept, the bytes of their answers, and
+  the number of groups and of topics are bounded, and `Lag` says what becomes of a subscriber
+  that is too far behind. `send` says how many subscribers an event is for. `close` ends the streams of a hub, which
   a hub in a schema needs, and `SharedTopics::close_topic` those of one key. `stats` returns
   how many topics, groups and subscribers there are, and how many of these share nothing.
   `Schema::check_shared_subscription` is for tests, and tells why a query is not shared. The

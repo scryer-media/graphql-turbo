@@ -47,6 +47,7 @@ pub enum Lag {
 pub struct SharedOptions<T> {
     capacity: usize,
     lag: Lag,
+    max_bytes: usize,
     max_groups: usize,
     max_scopes: usize,
     max_topics: usize,
@@ -59,18 +60,31 @@ impl<T> SharedOptions<T> {
     /// as `lag` says with a subscriber that needs older ones. A capacity of 0 is 1. No memory
     /// is reserved.
     ///
-    /// The answers are kept with their events. So for the slowest subscriber there can be as
-    /// many answers as `capacity`, for each group that has someone as slow.
+    /// The answers are kept with their events, for as long as someone of their group has yet to
+    /// take them. See [`max_bytes`](Self::max_bytes) for how many of these.
     pub fn new(capacity: usize, lag: Lag) -> Self {
         Self {
             capacity: capacity.max(1),
             lag,
+            max_bytes: 64 * 1024 * 1024,
             max_groups: 64,
             max_scopes: 10_000,
             max_topics: 10_000,
             factories: HashMap::default(),
             events: PhantomData,
         }
+    }
+
+    /// How long the answers may be together that a topic keeps for subscribers that have yet to
+    /// take them, in bytes of JSON. The default is 64 MiB. No memory is reserved.
+    ///
+    /// If they are longer, the topic lets go of its oldest events, and [`Lag`] says what becomes
+    /// of the subscribers that needed them. The last event is always kept, with an answer for
+    /// each group, so this alone can be longer. The events themselves are not counted, only by
+    /// the capacity.
+    pub const fn max_bytes(mut self, bytes: usize) -> Self {
+        self.max_bytes = bytes;
+        self
     }
 
     /// How many groups a topic may have in one scope. Subscribers beyond them resolve each
@@ -133,6 +147,7 @@ impl<T> SharedOptions<T> {
         let settings = Settings {
             capacity: self.capacity,
             lag: self.lag,
+            max_bytes: self.max_bytes,
             max_groups: self.max_groups,
             max_scopes: self.max_scopes,
             counts: Arc::default(),
@@ -159,6 +174,7 @@ impl<T> Debug for SharedOptions<T> {
         f.debug_struct("SharedOptions")
             .field("capacity", &self.capacity)
             .field("lag", &self.lag)
+            .field("max_bytes", &self.max_bytes)
             .field("max_groups", &self.max_groups)
             .field("max_scopes", &self.max_scopes)
             .field("max_topics", &self.max_topics)

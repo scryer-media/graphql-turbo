@@ -75,6 +75,8 @@ impl Drop for Waits<'_> {
 
 struct Job {
     number: i32,
+    /// How long its text is.
+    text: usize,
     seen: Arc<Seen>,
     gate: Arc<Semaphore>,
 }
@@ -131,6 +133,7 @@ impl Job {
     async fn waiters(&self) -> Vec<Job> {
         let waiter = |_| Job {
             number: self.number,
+            text: self.text,
             seen: self.seen.clone(),
             gate: self.gate.clone(),
         };
@@ -139,7 +142,7 @@ impl Job {
 
     async fn text(&self) -> String {
         self.seen.calls.lock().unwrap().push(self.number);
-        "x".repeat(self.number as usize)
+        "x".repeat(self.text)
     }
 
     async fn failures(&self) -> Vec<Option<Failure>> {
@@ -354,6 +357,7 @@ impl Test {
     fn job(&self, number: i32) -> Job {
         Job {
             number,
+            text: number as usize,
             seen: self.seen.clone(),
             gate: self.gate.clone(),
         }
@@ -1029,6 +1033,51 @@ fn who_is_behind_skips_what_is_no_longer_kept() {
     // The answers were kept with the events.
     assert!(test.seen.take_calls().is_empty());
     assert_eq!(test.hubs.jobs.stats().events_lagged, 3);
+}
+
+/// The answers have a bound of their own, whatever the capacity is.
+#[test]
+fn answers_that_are_too_long_together_are_not_kept() {
+    // Each answer has some 1,020 bytes.
+    let options = SharedOptions::new(100, Lag::Skip).max_bytes(3_500);
+    let test = Test::with(options, |schema| schema);
+    let query = "subscription { job { text number } }";
+    let (mut fast, mut slow) = (test.subscribe(query), test.subscribe(query));
+    let text = |number: i32| {
+        let text = "x".repeat(1_000);
+        from_json(serde_json::json!({ "job": { "text": text, "number": number } }))
+    };
+    let send = |test: &Test, number: i32| {
+        let job = Job {
+            text: 1_000,
+            ..test.job(number)
+        };
+        test.hubs.jobs.send(job).unwrap();
+    };
+    for event in 1..=10 {
+        send(&test, event);
+        assert_eq!(data(&mut fast), text(event));
+    }
+    for event in 8..=10 {
+        assert_eq!(data(&mut slow), text(event));
+    }
+    assert!(poll(&mut slow).is_none());
+    assert_eq!(test.hubs.jobs.stats().events_lagged, 7);
+    // What all have taken does not count, and the last one is kept whatever it has.
+    for event in 11..=20 {
+        send(&test, event);
+        assert_eq!(data(&mut fast), text(event));
+        assert_eq!(data(&mut slow), text(event));
+    }
+    drop((fast, slow));
+    let test = Test::with(SharedOptions::new(100, Lag::End).max_bytes(1), |schema| {
+        schema
+    });
+    let (mut fast, mut slow) = (test.subscribe(query), test.subscribe(query));
+    send(&test, 1);
+    assert_eq!(data(&mut fast), text(1));
+    assert_eq!(data(&mut slow), text(1));
+    assert_eq!(test.hubs.jobs.stats().events_lagged, 0);
 }
 
 #[test]

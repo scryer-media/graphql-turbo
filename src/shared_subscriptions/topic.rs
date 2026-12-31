@@ -72,6 +72,8 @@ pub(crate) type DataFactory = Arc<dyn Fn(&dyn ScopeValue) -> Data + Send + Sync>
 pub(super) struct Settings {
     pub(super) capacity: usize,
     pub(super) lag: Lag,
+    /// Of the answers that are kept with the events.
+    pub(super) max_bytes: usize,
     /// In a scope.
     pub(super) max_groups: usize,
     /// That have groups.
@@ -204,12 +206,16 @@ struct Entry {
     /// By the numbers of the groups. The place of one whose members all took the event stays,
     /// so that nothing is moved for it.
     slots: Vec<Slot>,
+    /// How long the answers in the slots are.
+    bytes: usize,
 }
 
 struct Slot {
     group: u64,
     left: usize,
     resolution: Option<Arc<Resolution>>,
+    /// How long the answer is, once it is there.
+    bytes: usize,
 }
 
 impl Entry {
@@ -223,20 +229,26 @@ impl Entry {
                     group,
                     left: 1,
                     resolution: None,
+                    bytes: 0,
                 },
             ),
         }
     }
 
-    /// Counts one less, and gives what the group came to if that was the last.
-    fn remove(&mut self, group: u64) -> Option<Arc<Resolution>> {
+    /// Counts one less, and gives what the group came to if that was the last. `kept` is how
+    /// long the answers of the topic are.
+    fn remove(&mut self, group: u64, kept: &mut usize) -> Option<Arc<Resolution>> {
         let slots = &mut self.slots;
         let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
-        slots[at].left = slots[at].left.saturating_sub(1);
-        match slots[at].left {
-            0 => slots[at].resolution.take(),
-            _ => None,
+        let slot = &mut slots[at];
+        slot.left = slot.left.saturating_sub(1);
+        if slot.left > 0 {
+            return None;
         }
+        let bytes = take(&mut slot.bytes);
+        self.bytes -= bytes;
+        *kept -= bytes;
+        slot.resolution.take()
     }
 
     /// What it comes to for a group, which starts with the first member that asks. `None` if
@@ -247,6 +259,7 @@ impl Entry {
         resolver: &Arc<dyn Resolve>,
         spawner: &Spawner,
         connection: Option<&Arc<Connection>>,
+        kept: impl FnOnce(usize) + Send + 'static,
     ) -> Option<Arc<Resolution>> {
         let slots = &mut self.slots;
         let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
@@ -261,7 +274,9 @@ impl Entry {
         let work = resolver.clone().start(self.event.clone());
         let work = Box::pin(async move {
             let _resolves = resolves;
-            work.await
+            let payload = work.await?;
+            kept(payload.bytes());
+            Some(payload)
         });
         Some(slot.insert(Resolution::new(work, spawner.clone())).clone())
     }
@@ -288,6 +303,8 @@ struct State {
     /// The number of the first entry.
     first: u64,
     entries: VecDeque<Entry>,
+    /// How long the answers are that are kept with them.
+    bytes: usize,
     /// By the numbers of the members. It is as long as there were members at once, until all
     /// of them are gone.
     places: Vec<Option<Place>>,
@@ -334,11 +351,19 @@ impl State {
         number.saturating_sub(self.first) as usize
     }
 
+    /// Lets go of the oldest event, also if someone has yet to take it.
+    fn drop_first(&mut self, dropped: &mut Vec<Entry>) {
+        if let Some(entry) = self.entries.pop_front() {
+            self.first += 1;
+            self.bytes -= entry.bytes;
+            dropped.push(entry);
+        }
+    }
+
     /// Lets go of the events that all members have taken. These are the first ones.
     fn drain(&mut self, dropped: &mut Vec<Entry>) {
         while self.entries.front().is_some_and(|entry| entry.left == 0) {
-            dropped.extend(self.entries.pop_front());
-            self.first += 1;
+            self.drop_first(dropped);
         }
         if self.entries.is_empty() {
             self.entries = VecDeque::new();
@@ -546,8 +571,7 @@ impl Topic {
         }
         let event = take()?;
         if state.entries.len() >= self.settings.capacity {
-            dropped._entries.extend(state.entries.pop_front());
-            state.first += 1;
+            state.drop_first(&mut dropped._entries);
         }
         // In the order of their numbers.
         let groups = state.groups.iter();
@@ -555,17 +579,47 @@ impl Topic {
             group: *group,
             left: it.members,
             resolution: None,
+            bytes: 0,
         });
         let entry = Entry {
             event,
             left: state.members,
             slots: slots.collect(),
+            bytes: 0,
         };
         state.entries.push_back(entry);
         let wakers = state.take_wakers();
         drop(state);
         wakers.into_iter().for_each(Waker::wake);
         Some(members)
+    }
+
+    /// Counts the answer of a group while members have yet to take it. If there are too many
+    /// bytes, the oldest events go, but not the last one.
+    fn keep(&self, number: u64, group: u64, bytes: usize) {
+        let mut dropped = Dropped::default();
+        let mut state = self.state();
+        let state = &mut *state;
+        if number < state.first {
+            return;
+        }
+        let at = state.at(number);
+        let Some(entry) = state.entries.get_mut(at) else {
+            return;
+        };
+        let slots = &mut entry.slots;
+        let Ok(at) = slots.binary_search_by_key(&group, |slot| slot.group) else {
+            return;
+        };
+        if slots[at].left == 0 {
+            return;
+        }
+        slots[at].bytes = bytes;
+        entry.bytes += bytes;
+        state.bytes += bytes;
+        while state.bytes > self.settings.max_bytes && state.entries.len() > 1 {
+            state.drop_first(&mut dropped._entries);
+        }
     }
 
     /// Ends the streams of all members once they have what was sent so far.
@@ -798,8 +852,16 @@ impl Joined {
         let resolution = group.and_then(|(id, group)| {
             let spawner = &self.topic.settings.spawner;
             let connection = self.connection.as_ref();
-            let resolution = entry.resolution(id, &group.resolver, spawner, connection);
-            dropped._resolutions.extend(entry.remove(id));
+            let (topic, number) = (Arc::downgrade(&self.topic), place.next);
+            let kept = move |bytes| {
+                if let Some(topic) = topic.upgrade() {
+                    topic.keep(number, id, bytes);
+                }
+            };
+            let resolution = entry.resolution(id, &group.resolver, spawner, connection, kept);
+            dropped
+                ._resolutions
+                .extend(entry.remove(id, &mut state.bytes));
             resolution.map(Resolution::wait)
         });
         place.next += 1;
@@ -846,7 +908,9 @@ impl Drop for Joined {
             for entry in state.entries.iter_mut().skip(at) {
                 entry.left -= 1;
                 if let Some(id) = place.group {
-                    dropped._resolutions.extend(entry.remove(id));
+                    dropped
+                        ._resolutions
+                        .extend(entry.remove(id, &mut state.bytes));
                 }
             }
             state.drain(&mut dropped._entries);

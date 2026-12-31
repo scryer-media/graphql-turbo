@@ -43,6 +43,13 @@ pub(crate) struct Payload {
     counters: Counters,
 }
 
+impl Payload {
+    /// How long it is.
+    pub(crate) fn bytes(&self) -> usize {
+        self.counters.bytes()
+    }
+}
+
 /// Makes the subscriber one of a group, by what it asks for. If it is in none, it resolves its
 /// events itself.
 fn join<K: EventKind>(member: &mut Member, view: K::View, ctx: &Context<'_>) {
