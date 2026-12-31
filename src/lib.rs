@@ -29,7 +29,6 @@
 //! ## Documentation
 //!
 //! * [Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/index.md)
-//! * [中文文档](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/zh-cn/index.md)
 //! * [Docs](https://docs.rs/graphql-turbo)
 //! * [GitHub repository](https://github.com/scryer-media/graphql-turbo)
 //! * [Cargo package](https://crates.io/crates/graphql-turbo)

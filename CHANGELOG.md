@@ -179,6 +179,10 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
   sides. On an argument of a field of a dynamic interface it is
   `SchemaError::GuardOnInterface`, as the guard is that of the object that is there.
 
+### Removed
+
+- The Chinese translation of the book. The book is in English.
+
 ## [2.0.0]
 
 This is what changed since 1.0.0. An application on async-graphql 7.x or 8.0.0-rc.5 has the

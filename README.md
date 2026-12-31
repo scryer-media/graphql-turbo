@@ -4,7 +4,7 @@
 
 **A high-performance GraphQL server library for Rust that follows the GraphQL specification**
 
-[Book](docs/src/content/docs/index.md) • [中文文档](docs/src/content/docs/zh-cn/index.md) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/scryer-media/graphql-turbo) • [Cargo package](https://crates.io/crates/graphql-turbo)
+[Book](docs/src/content/docs/index.md) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/scryer-media/graphql-turbo) • [Cargo package](https://crates.io/crates/graphql-turbo)
 
 [![Crates.io version](https://img.shields.io/crates/v/graphql-turbo.svg)](https://crates.io/crates/graphql-turbo)
 [![docs.rs docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://docs.rs/graphql-turbo)
