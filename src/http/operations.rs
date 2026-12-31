@@ -781,6 +781,86 @@ mod tests {
         ));
     }
 
+    /// The part of an operation that resolves several events at once is that of all of them,
+    /// also of those that are done and wait for one before them.
+    #[test]
+    fn events_at_once_have_one_part_together() {
+        use tokio::sync::Semaphore;
+
+        use crate::{EmptyMutation, Request, Schema, budget::Peers};
+
+        /// Of `{"events":{"value":0}}`.
+        const LEN: usize = 22;
+
+        struct Query;
+
+        #[crate::Object(internal)]
+        impl Query {
+            async fn value(&self) -> i32 {
+                1
+            }
+        }
+
+        struct Event(usize, Arc<[Semaphore; 3]>);
+
+        #[crate::Object(internal)]
+        impl Event {
+            async fn value(&self) -> usize {
+                self.1[self.0].acquire().await.unwrap().forget();
+                self.0
+            }
+        }
+
+        struct Events(Arc<[Semaphore; 3]>);
+
+        #[crate::Subscription(internal)]
+        impl Events {
+            async fn events(&self) -> impl futures_util::Stream<Item = Event> {
+                let gates = self.0.clone();
+                stream::iter((0..3).map(move |number| Event(number, gates.clone())))
+            }
+        }
+
+        let gates = Arc::new([(); 3].map(|()| Semaphore::new(0)));
+        let schema = Schema::build(Query, EmptyMutation, Events(gates.clone()))
+            .subscription_events_at_once(3)
+            .finish()
+            .unwrap();
+        for is_dropped in [false, true] {
+            let operations = Operations::new();
+            let room = operations.room(sized(1), 10, usize::MAX);
+            let mut request = Request::new("subscription { events { value } }");
+            request.peers = Some(Arc::new(Peers::Connection(room)));
+            let mut responses = schema.execute_stream(request).boxed();
+            let mut cx = Context::from_waker(Waker::noop());
+            let bytes = || operations.connection.now().1;
+
+            assert!(responses.poll_next_unpin(&mut cx).is_pending());
+            assert_eq!(bytes(), 0);
+            for (number, done) in [(2, 1), (1, 2)] {
+                gates[number].add_permits(1);
+                assert!(responses.poll_next_unpin(&mut cx).is_pending());
+                assert_eq!(bytes(), LEN * done);
+            }
+            if is_dropped {
+                drop(responses);
+                assert_eq!(operations.connection.now(), (0, 0, false));
+                continue;
+            }
+            gates[0].add_permits(1);
+            // The others are there until they are asked for.
+            for left in [2, 1, 0] {
+                let response = responses.poll_next_unpin(&mut cx);
+                assert!(matches!(response, Poll::Ready(Some(response)) if response.is_ok()));
+                assert_eq!(operations.connection.now(), (0, LEN * left, false));
+            }
+            assert!(matches!(
+                responses.poll_next_unpin(&mut cx),
+                Poll::Ready(None)
+            ));
+        }
+    }
+
     /// What an operation has while it waits is given back however it ends, or a connection
     /// that is there for days would come to a stop.
     #[test]
