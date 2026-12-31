@@ -414,7 +414,7 @@ pub use error::MultipartError;
 pub use error::ParseRequestError;
 pub use error::{
     Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult, PathSegment,
-    Result, ResultExt, ServerError, ServerResult,
+    Result, ResultExt, ServerError, ServerResult, StdError,
 };
 pub use error_code::{ErrorCode, LimitKind};
 #[cfg(feature = "resolvers")]

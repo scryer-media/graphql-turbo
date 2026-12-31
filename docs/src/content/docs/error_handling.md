@@ -59,6 +59,27 @@ impl Query {
 # }
 ```
 
+## Errors for other code
+
+`Error` does not implement `std::error::Error`, because everything that implements `Display` becomes one with `?`. `into_std()` gives a `StdError`, which does implement it, for a function that returns `Box<dyn std::error::Error + Send + Sync>` or the error type of another crate. The code, the extensions and the source are kept, and `?` in a resolver makes it the same `Error` again.
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Error, StdError};
+
+fn load() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let err = Error::from_std(std::io::Error::other("no disk"));
+    Err(err.with_extension("code", "NO_DISK").into_std())?
+}
+
+let err = load().unwrap_err();
+assert_eq!(err.source().unwrap().to_string(), "no disk");
+let err = err.downcast_ref::<StdError>().unwrap();
+assert_eq!(err.error().sent_code(), Some("NO_DISK"));
+```
+
+`source()` is there if the source is known to be a standard error, as it is with `Error::from_std` and for a boxed one. For an error that came from `?`, name its type: `err.into_std().with_source_as::<std::io::Error>()`.
+
 ## Errors in subscriptions
 
 The items of a stream can be a `Result` too, as in `impl Stream<Item = Result<MyItem, MyError>>`. An error type of your own has to be `Clone` there. [Subscriptions](subscription.md#errors) says what an error does to the stream.

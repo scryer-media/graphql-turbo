@@ -289,3 +289,105 @@ fn errors_are_errors_of_the_standard_library() {
     assert_eq!(err.message, "The request has no such file");
     assert_eq!(err.code, Some(ErrorCode::UploadMissingFile));
 }
+
+/// An error of the standard library with another one behind it.
+#[derive(Debug)]
+struct Outer(std::io::Error);
+
+impl std::fmt::Display for Outer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("outer")
+    }
+}
+
+impl std::error::Error for Outer {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+type BoxedError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The messages of an error and of all that are behind it.
+fn chain(err: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    std::iter::successors(Some(err), |err| err.source())
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn outer() -> Outer {
+    Outer(std::io::Error::other("inner"))
+}
+
+#[test]
+fn an_error_goes_into_code_that_takes_standard_errors() {
+    fn fails() -> std::result::Result<(), BoxedError> {
+        Err(Error::from_std(outer())
+            .with_code(ErrorCode::BadUserInput)
+            .with_extension("a", 1)
+            .into_std())?
+    }
+
+    let boxed = fails().unwrap_err();
+    assert_eq!(boxed.to_string(), "outer");
+    assert_eq!(chain(&*boxed), ["outer", "outer", "inner"]);
+    assert!(boxed.source().unwrap().is::<Outer>());
+
+    let std = *boxed.downcast::<StdError>().unwrap();
+    assert_eq!(std.error().code, Some(ErrorCode::BadUserInput));
+    assert!(std.error().source::<Outer>().is_some());
+
+    // With `?` it is the error that it was, and so it is with `from_std`.
+    let through = |err: StdError| -> Result<()> { Err(err)? };
+    for err in [
+        through(std.clone()).unwrap_err(),
+        Error::from_std(std.clone()),
+        std.into_error(),
+    ] {
+        assert_eq!(err.message, "outer");
+        assert_eq!(err.sent_code(), Some("BAD_USER_INPUT"));
+        assert_eq!(err.extensions().get("a"), Some(&Value::from(1)));
+        assert_eq!(err.source::<Outer>().unwrap().0.to_string(), "inner");
+        assert_eq!(chain(&err.clone().into_std()), ["outer", "outer", "inner"]);
+        let sent = err.into_server_error(Pos { line: 1, column: 1 });
+        assert!(sent.source::<Outer>().is_some());
+    }
+}
+
+#[test]
+fn the_source_of_a_standard_error_is_one_that_is_known() {
+    // A boxed or shared one is known for what it is.
+    let boxed: BoxedError = Box::new(outer());
+    assert_eq!(
+        chain(&Error::from(boxed).into_std()),
+        ["outer", "outer", "inner"]
+    );
+    let shared: std::sync::Arc<dyn std::error::Error + Send + Sync> = std::sync::Arc::new(outer());
+    assert_eq!(
+        chain(&Error::from(shared).into_std()),
+        ["outer", "outer", "inner"]
+    );
+
+    // All that `?` knows of another one is that it can be written.
+    let plain = Error::from(outer()).into_std();
+    assert_eq!(chain(&plain), ["outer"]);
+    assert!(plain.error().source::<Outer>().is_some());
+    let other = plain.clone().with_source_as::<std::io::Error>();
+    assert_eq!(chain(&other), ["outer"]);
+    assert_eq!(
+        chain(&plain.with_source_as::<Outer>()),
+        ["outer", "outer", "inner"]
+    );
+
+    // No source, or one that is no error.
+    assert_eq!(chain(&Error::new("text").into_std()), ["text"]);
+    assert_eq!(chain(&Error::from("text").into_std()), ["text"]);
+}
+
+/// A code that comes from the type of the source is there however it is made.
+#[test]
+fn an_error_of_the_library_keeps_its_code_as_a_standard_error() {
+    let err = Error::coded(ErrorCode::BadUserInput, "text").into_std();
+    assert_eq!(err.error().code, Some(ErrorCode::BadUserInput));
+    assert_eq!(format!("{err:?}"), format!("{:?}", err.error()));
+}

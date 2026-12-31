@@ -27,6 +27,13 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### Macros and tests
 
+- `Error::into_std()` makes an `Error` a `StdError`, which implements `std::error::Error`, for
+  `Box<dyn std::error::Error + Send + Sync>` and crates that take any such error. It keeps the
+  code, the extensions and the source, and `?` makes it the same `Error` again.
+  `Error::from_std()` makes an `Error` of a standard error, whose source is then that of the
+  `StdError` too. For an error that came from `?`, `StdError::with_source_as` says of which
+  type the source is.
+
 ## [2.0.0]
 
 This is what changed since 1.0.0. An application on async-graphql 7.x or 8.0.0-rc.5 has the
