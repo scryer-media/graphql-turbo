@@ -183,30 +183,12 @@ wire_names! {
     /// The arguments of a request take more values at once than `limit_input_values`
     /// allows. The extensions have the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
-    /// The fields of a request read more values of arguments, one after the other, than
-    /// `limit_input_reads` allows. The extensions have the `limit`.
-    TooManyInputReads = "TOO_MANY_INPUT_READS",
     /// The JSON of a request has more values than `max_json_values` allows. The
     /// extensions have the `limit`.
     TooManyJsonValues = "TOO_MANY_JSON_VALUES",
     /// A client opens more operations over one connection than `max_operations` of
     /// a WebSocket allows. The extensions have the `limit`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
-    /// A subscription to a shared topic, when as many of them have subscribers as
-    /// `max_topics` of its `SharedOptions` allows.
-    TooManySubscriptionTopics = "TOO_MANY_SUBSCRIPTION_TOPICS",
-    /// A subscriber of shared events is so far behind that some that it has not got are no
-    /// longer kept, and `Lag::End` ends its subscription.
-    SubscriptionLagged = "SUBSCRIPTION_LAGGED",
-    /// An event that is resolved for several subscribers has no answer: a resolver panicked, or
-    /// the spawner of the hub refused the task for it or dropped it. The subscription goes on
-    /// with the next event.
-    SharedEventFailed = "SHARED_EVENT_FAILED",
-    /// The options of a hub have `distinct` or `report_skipped`, and a field without
-    /// `#[graphql(shared)]` returned one of its streams. The server is at fault, not the request.
-    SubscriptionNotShared = "SUBSCRIPTION_NOT_SHARED",
-    /// A subscription to shared events after the application closed their hub.
-    SubscriptionClosed = "SUBSCRIPTION_CLOSED",
     /// The requests of the operations over one connection hold more bytes than
     /// `max_operations_size` of a WebSocket allows. The extensions have the `limit`.
     OperationsTooLarge = "OPERATIONS_TOO_LARGE",
@@ -230,14 +212,6 @@ wire_names! {
     BatchNotSupported = "BATCH_NOT_SUPPORTED",
     /// The server does not answer questions about its schema.
     IntrospectionDisabled = "INTROSPECTION_DISABLED",
-    /// A guard or a resolver of the application returns this if the server does not know who
-    /// the client is, which can sign in and send the request again. The library itself never
-    /// does. Apollo Server and its clients use the same name.
-    Unauthenticated = "UNAUTHENTICATED",
-    /// A guard or a resolver of the application returns this if the server knows who the
-    /// client is, and this one may not have what it asks for. The library itself never does.
-    /// Apollo Server and its clients use the same name.
-    Forbidden = "FORBIDDEN",
     /// The HTTP method is not one for this request. The header `Allow` has those
     /// that are.
     MethodNotAllowed = "METHOD_NOT_ALLOWED",
@@ -293,6 +267,32 @@ wire_names! {
     /// The program was built without the feature `resolvers`, so it has the schema
     /// and nothing that resolves a value of it.
     SchemaOnly = "SCHEMA_ONLY",
+    /// The fields of a request read more values of arguments, one after the other, than
+    /// `limit_input_reads` allows. The extensions have the `limit`.
+    TooManyInputReads = "TOO_MANY_INPUT_READS",
+    /// A subscription to a shared topic, when as many of them have subscribers as
+    /// `max_topics` of its `SharedOptions` allows.
+    TooManySubscriptionTopics = "TOO_MANY_SUBSCRIPTION_TOPICS",
+    /// A subscriber of shared events is so far behind that some that it has not got are no
+    /// longer kept, and `Lag::End` ends its subscription.
+    SubscriptionLagged = "SUBSCRIPTION_LAGGED",
+    /// An event that is resolved for several subscribers has no answer: a resolver panicked, or
+    /// the spawner of the hub refused the task for it or dropped it. The subscription goes on
+    /// with the next event.
+    SharedEventFailed = "SHARED_EVENT_FAILED",
+    /// The options of a hub have `distinct` or `report_skipped`, and a field without
+    /// `#[graphql(shared)]` returned one of its streams. The server is at fault, not the request.
+    SubscriptionNotShared = "SUBSCRIPTION_NOT_SHARED",
+    /// A subscription to shared events after the application closed their hub.
+    SubscriptionClosed = "SUBSCRIPTION_CLOSED",
+    /// A guard or a resolver of the application returns this if the server does not know who
+    /// the client is, which can sign in and send the request again. The library itself never
+    /// does. Apollo Server and its clients use the same name.
+    Unauthenticated = "UNAUTHENTICATED",
+    /// A guard or a resolver of the application returns this if the server knows who the
+    /// client is, and this one may not have what it asks for. The library itself never does.
+    /// Apollo Server and its clients use the same name.
+    Forbidden = "FORBIDDEN",
 }
 
 /// What the limits of a schema have to do with the errors about them.

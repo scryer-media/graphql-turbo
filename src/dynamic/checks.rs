@@ -25,6 +25,12 @@ type AskGuard = dyn for<'a> Fn(&'a Context<'a>) -> BoxFuture<'a, Result<()>> + S
 #[derive(Clone, Default)]
 pub(crate) struct Guards(Vec<Arc<AskGuard>>);
 
+// The types of the registry that hold these were unwind safe before an input value could
+// have a guard, and programs may rely on that. A guard is asked through a shared reference,
+// so what it keeps between two calls is its own to keep right.
+impl std::panic::UnwindSafe for Guards {}
+impl std::panic::RefUnwindSafe for Guards {}
+
 impl Guards {
     pub(crate) fn push(&mut self, guard: impl Guard + Send + Sync + 'static) {
         let guard = Arc::new(guard);
