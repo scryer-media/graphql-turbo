@@ -75,7 +75,7 @@ type User @key(fields: "id") @key(fields: "id username") {
 
 ### 定义复合主键
 
-键可以有多个字段，也可以有对象中的字段。对于后者，参数是带有这些字段的 `InputObject`。这里的键是 `key { a b }`：
+键可以有多个字段，也可以有对象中的字段。对于后者，参数是带有这些字段的 `InputObject`。这样的对象的列表或 `Option` 也一样。这里的键是 `key { a b }`：
 
 ```rust
 # extern crate graphql_turbo;

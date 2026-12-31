@@ -1558,10 +1558,8 @@ impl Registry {
             keys.push(' ');
         }
         keys.push_str(name);
-        // A list or a nullable object is not taken apart.
-        let Some(ty) = ty.strip_suffix('!') else {
-            return;
-        };
+        // A key has the fields of an object in a list, and of one that may be `null`.
+        let ty = MetaTypeName::concrete_typename(ty);
         if let Some(MetaType::InputObject {
             input_fields,
             oneof: false,

@@ -75,7 +75,7 @@ type User @key(fields: "id") @key(fields: "id username") {
 
 ### Defining a compound primary key
 
-A key can have several fields, and fields inside of an object. For the latter, the argument is an `InputObject` with these fields. Here the key is `key { a b }`:
+A key can have several fields, and fields inside of an object. For the latter, the argument is an `InputObject` with these fields. It is the same for a list of these, or an `Option` of one. Here the key is `key { a b }`:
 
 ```rust
 # extern crate graphql_turbo;

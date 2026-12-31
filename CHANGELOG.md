@@ -13,6 +13,10 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### Federation
 
+- The `@key` of an entity has the fields of an input object in a list, and of one that may be
+  `null`: `key: Vec<Key>` and `key: Option<Key>` write `@key(fields: "key { a b }")`, where it
+  was `@key(fields: "key")`, which composition refuses.
+
 #### Execution
 
 ### Added
