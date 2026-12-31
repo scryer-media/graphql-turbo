@@ -13,6 +13,7 @@ use crate::http::{RequestHeaders, request_options::text};
 mod book;
 mod close;
 mod connection;
+mod handle;
 mod limits;
 mod message;
 mod options;
@@ -22,6 +23,7 @@ mod transport;
 use limits::ConnectionLimits;
 
 pub use close::WsCloseCode;
+pub use handle::WebSocketHandle;
 pub use limits::{DEFAULT_MAX_OPERATIONS, DEFAULT_MAX_OPERATIONS_SIZE};
 pub use options::{
     AcceptedWebSocket, DEFAULT_MAX_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT, WebSocketOptions,

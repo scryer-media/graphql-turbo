@@ -39,7 +39,44 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### GraphQL specification
 
+- A selection set may be empty, as the September 2026 edition of the specification has it.
+  `{ human {} }` resolves the object, and the answer is `{"human":{}}`; so do lists,
+  interfaces and unions, and `{}` may be what an operation or a fragment has. It was a syntax
+  error. A field of a scalar or an enum must still have no selection set, so `name {}` is an
+  error, and a field of an object must still have one. A subscription without a root field is
+  the error `Subscription "A" must select one root field.`
+- `SelectionSet::is_given` and `SelectionSet::empty` of `graphql-turbo-parser` tell `{}` from
+  the selection set that a field does not have, and make one. Both have no `items`. With the
+  feature `serde` a document with `{}` is written as one with `{ ... {} }`, which means the
+  same to a version that does not know it, and is read again as `{}`.
+- The documentation refers to the September 2026 edition of the specification throughout.
+
 #### Requests over HTTP and WebSockets
+
+- `RequestOptions::partial_success_status(true)` answers with status `294` where a response
+  that is `application/graphql-response+json` has both `data` and `errors`, as the September
+  2026 edition of GraphQL over HTTP recommends. Without it, and as `application/json`, the
+  status is 200 as before.
+- `RequestOptions::persisted_query_status(true)` answers with status 422 for
+  `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED`, which have 200 without it.
+- `RequestOptions::allow_head(true)` takes a request with the method `HEAD` as one with `GET`:
+  the same status and headers, and no body. It is refused with 405 without it.
+- `http::WebSocketHandle` ends WebSocket connections, for a token that expires or a user who
+  logs out. Put one into the data that `on_connection_init` returns, or into that of the HTTP
+  request. `close_after` sets the time that the connection has left, again if needed, and
+  `close` ends it at once. Its operations end then, and it is closed with the code 4403.
+- `GraphiQLSource::assets_url` has the page of GraphiQL load its scripts, styles and workers from
+  another server than `https://esm.sh`, and `GraphiQLSource::nonce` sets the nonce that a
+  `Content-Security-Policy` asks for. The page is the same as before without them.
+
+#### Limits
+
+- `SchemaBuilder::exempt_introspection`, also of dynamic schemas, lets introspection queries past
+  `limit_depth` and `limit_complexity`: what is selected below `__schema` and `__type` at the
+  root counts for neither. **This weakens these two limits**, for a schema whose limits are lower
+  than the depth of 15 and the complexity of 220 that the query of GraphiQL has. All other fields
+  count in full, and `limit_introspection_depth`, `limit_selections` and `limit_response_bytes`
+  hold for introspection as before. Without it nothing changes.
 
 #### Federation directives
 

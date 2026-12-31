@@ -33,7 +33,7 @@ use crate::{
     },
     executor::DynExecutor,
     extensions::{Extensions, LimitsUsed},
-    http::ResponseFormat,
+    http::{ResponseFormat, Statuses},
     int_width::{InputRules, OwnRules, OwnRulesStream},
     parser::{
         Positioned,
@@ -200,7 +200,7 @@ impl SchemaInner {
 
     pub(crate) fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
         request.take_one_response();
-        let format = request.response_format;
+        let format = (request.response_format, request.statuses);
         let condition = std::mem::take(&mut request.condition);
         let complete = move |mut response| {
             complete(&mut response, format, self.error_mapper.as_ref());
@@ -300,7 +300,7 @@ impl SchemaInner {
         request: Request,
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
-        let format = request.response_format;
+        let format = (request.response_format, request.statuses);
         let session_data = SharedData::from(session_data);
         let extensions = self.create_extensions(session_data);
 
@@ -571,11 +571,15 @@ fn no_stream() -> Response {
 /// The last thing that is done with a response before a transport gets it. It is done
 /// in place: a response is large to move, and this is for each event.
 #[inline]
-fn complete(response: &mut Response, format: ResponseFormat, error_mapper: Option<&ErrorMapper>) {
+fn complete(
+    response: &mut Response,
+    format: (ResponseFormat, Statuses),
+    error_mapper: Option<&ErrorMapper>,
+) {
     if let Some(error_mapper) = error_mapper {
         map_errors(response, error_mapper);
     }
-    response.format = format;
+    (response.format, response.statuses) = format;
 }
 
 /// Lets the schema change each error, those of parts as well.

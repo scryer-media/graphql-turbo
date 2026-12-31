@@ -352,6 +352,39 @@ fn each(query: &str, check: impl Fn(Run)) {
 }
 
 #[test]
+fn empty_selection_sets() {
+    each("{ node(id: 1) { id ... @defer {} } }", |mut run| {
+        // What is left for later is nothing, so there is no telling of it.
+        run.sends(r#"{"data":{"node":{"id":1}}}"#);
+        run.ends();
+    });
+    each(
+        "{ node(id: 1) {} ... @defer { node(id: 1) { slow } } }",
+        |mut run| {
+            run.sends(r#"{"data":{"node":{}},"pending":[{"id":"0","path":[]}],"hasNext":true}"#);
+            run.waits();
+            run.gates.open("slow1");
+            run.sends(
+            r#"{"incremental":[{"id":"0","subPath":["node"],"data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+            run.ends();
+        },
+    );
+    each(
+        "{ node(id: 1) { id } ... @defer { nodes(count: 2) {} } }",
+        |mut run| {
+            run.sends(
+                r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":[]}],"hasNext":true}"#,
+            );
+            run.sends(
+            r#"{"incremental":[{"id":"0","data":{"nodes":[{},{}]}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+            run.ends();
+        },
+    );
+}
+
+#[test]
 fn an_object_with_one_part() {
     let query = r#"{ node(id: 1) { id ... @defer(label: "p") { slow } } }"#;
     each(query, |mut run| {

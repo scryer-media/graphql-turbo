@@ -582,7 +582,7 @@ impl<'a> Printer<'a> {
                         are_representations,
                     )?;
                     self.directives(output, &field.directives)?;
-                    if !field.selection_set.node.items.is_empty() {
+                    if field.selection_set.node.is_given() {
                         output.push(' ');
                         let ty = meta
                             .and_then(|meta| types.get(MetaTypeName::concrete_typename(meta.ty())));
@@ -676,6 +676,26 @@ mod tests {
                 .insert(directive.name.clone(), directive);
         }
         registry
+    }
+
+    #[test]
+    fn an_empty_selection_set_is_printed() {
+        let registry = knowing(&[("c", &[])], &[]);
+        for (query, text) in [
+            ("{}", "query { }"),
+            ("{ c {} e }", "query { c { } e }"),
+            (
+                "{ ... {} ...F } fragment F on T {}",
+                "fragment F on T { }\n\nquery { ... { } ...F }",
+            ),
+        ] {
+            let print = |query| {
+                let document = parse_query(query).unwrap();
+                registry.stringify_exec_doc(&Default::default(), &document)
+            };
+            assert_eq!(print(query).unwrap(), text);
+            assert_eq!(print(text).unwrap(), text);
+        }
     }
 
     #[test]

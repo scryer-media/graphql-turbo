@@ -2,7 +2,7 @@
 title: OneofObject
 ---
 
-`OneofObject` 是恰好设置一个字段、并且该字段不为 `null` 的输入对象。它用于可以用几种方式之一给出的参数。在模式中它带有[规范](https://spec.graphql.org/September2025/#sec-OneOf-Input-Objects)中的指令 `@oneOf`。
+`OneofObject` 是恰好设置一个字段、并且该字段不为 `null` 的输入对象。它用于可以用几种方式之一给出的参数。在模式中它带有[规范](https://spec.graphql.org/September2026/#sec-OneOf-Input-Objects)中的指令 `@oneOf`。
 
 ```rust
 # extern crate graphql_turbo;

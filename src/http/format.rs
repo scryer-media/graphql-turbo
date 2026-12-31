@@ -9,7 +9,7 @@ pub(super) const JSON: &str = "application/json; charset=utf-8";
 /// The one of a response with a status from 200 to 299 is what the client prefers.
 /// For any other status it is `application/graphql-response+json` if the client
 /// accepts that at all, as the
-/// [specification](https://graphql.github.io/graphql-over-http/draft/) wants it: with
+/// [specification](https://http-spec.graphql.org/September2026/#sec-Status-Codes) wants it: with
 /// `application/json` such a response could be one of a proxy that knows nothing
 /// of GraphQL.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -41,4 +41,14 @@ impl ResponseFormat {
             Self::JsonOnly | Self::LegacyJson => JSON,
         }
     }
+}
+
+/// What the options say of statuses that are 200 without them. A request brings it to its
+/// response, as it does the [`ResponseFormat`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Statuses {
+    /// See [`RequestOptions::partial_success_status`](super::RequestOptions::partial_success_status).
+    pub(crate) partial_success: bool,
+    /// See [`RequestOptions::persisted_query_status`](super::RequestOptions::persisted_query_status).
+    pub(crate) persisted_query: bool,
 }

@@ -10,7 +10,7 @@ use super::*;
 
 /// An executable GraphQL file or request string.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#ExecutableDocument).
+/// [Reference](https://spec.graphql.org/September2026/#ExecutableDocument).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ExecutableDocument {
@@ -95,7 +95,7 @@ enum OperationsIterInner<'a> {
 /// A GraphQL operation, such as `mutation($content:String!) { makePost(content:
 /// $content) { id } }`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#OperationDefinition).
+/// [Reference](https://spec.graphql.org/September2026/#OperationDefinition).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct OperationDefinition {
@@ -114,7 +114,7 @@ pub struct OperationDefinition {
 /// A variable definition inside a list of variable definitions, for example
 /// `$name:String!`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#VariableDefinition).
+/// [Reference](https://spec.graphql.org/September2026/#VariableDefinition).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct VariableDefinition {
@@ -147,11 +147,12 @@ impl VariableDefinition {
 
 /// A set of fields to be selected, for example `{ name age }`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#SelectionSet).
+/// [Reference](https://spec.graphql.org/September2026/#SelectionSet).
 #[derive(Debug, Default, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SelectionSet {
-    /// The fields to be selected.
+    /// The fields to be selected. There may be none, see [`SelectionSet::is_given`].
+    #[cfg_attr(feature = "serde", serde(with = "selections"))]
     pub items: Shared<Positioned<Selection>>,
     /// How the executor runs it.
     #[doc(hidden)]
@@ -168,12 +169,80 @@ impl SelectionSet {
             plans: Plans::default(),
         }
     }
+
+    /// The set `{}`, which is there and selects nothing. An object that is asked for with it
+    /// is an empty one.
+    ///
+    /// The default is what a field has that is without a selection set, and so is
+    /// [`SelectionSet::new`] without items.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            items: Shared::given_empty(),
+            plans: Plans::default(),
+        }
+    }
+
+    /// Whether the document has this selection set, which may be `{}`. This is `false` for
+    /// that of a field without one, such as `name`.
+    #[inline]
+    #[must_use]
+    pub fn is_given(&self) -> bool {
+        self.items.is_given()
+    }
+}
+
+/// The items of a selection set as data. No format has a place to say that an empty list is
+/// there, so `{}` is written as `{ ... {} }`, which means the same, with a fragment whose own
+/// selection set is not there, which no text can have.
+#[cfg(feature = "serde")]
+mod selections {
+    use serde::{Deserializer, Serializer};
+
+    use super::*;
+
+    type Items = Shared<Positioned<Selection>>;
+
+    pub(super) fn serialize<S: Serializer>(items: &Items, to: S) -> Result<S::Ok, S::Error> {
+        if !items.is_empty() || !items.is_given() {
+            return items.serialize(to);
+        }
+        let nothing = InlineFragment {
+            type_condition: None,
+            directives: Shared::default(),
+            selection_set: Positioned::default(),
+        };
+        let nothing = Selection::InlineFragment(Positioned::new(nothing, Default::default()));
+        let nothing = Positioned::new(nothing, Default::default());
+        Items::from(vec![nothing]).serialize(to)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Items, D::Error> {
+        let items = Items::deserialize(from)?;
+        Ok(match is_nothing(&items) {
+            true => Shared::given_empty(),
+            false => items,
+        })
+    }
+
+    fn is_nothing(items: &[Positioned<Selection>]) -> bool {
+        let [only] = items else {
+            return false;
+        };
+        let Selection::InlineFragment(fragment) = &only.node else {
+            return false;
+        };
+        let fragment = &fragment.node;
+        fragment.type_condition.is_none()
+            && fragment.directives.is_empty()
+            && !fragment.selection_set.node.is_given()
+    }
 }
 
 /// A part of an object to be selected; a single field, a fragment spread or an
 /// inline fragment.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#Selection).
+/// [Reference](https://spec.graphql.org/September2026/#Selection).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Selection {
@@ -210,7 +279,7 @@ impl Selection {
 /// A field being selected on an object, such as `name` or `weightKilos:
 /// weight(unit: KILOGRAMS)`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#Field).
+/// [Reference](https://spec.graphql.org/September2026/#Field).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Field {
@@ -223,7 +292,8 @@ pub struct Field {
     /// The directives in the field selector.
     pub directives: Shared<Positioned<Directive>>,
     /// The subfields being selected in this field, if it is an object. Empty if
-    /// no fields are being selected.
+    /// no fields are being selected: [`SelectionSet::is_given`] tells `{}` from a field
+    /// without a selection set.
     pub selection_set: Positioned<SelectionSet>,
 }
 
@@ -247,7 +317,7 @@ impl Field {
 
 /// A fragment selector, such as `... userFields`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#FragmentSpread).
+/// [Reference](https://spec.graphql.org/September2026/#FragmentSpread).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct FragmentSpread {
@@ -259,7 +329,7 @@ pub struct FragmentSpread {
 
 /// An inline fragment selector, such as `... on User { name }`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#InlineFragment).
+/// [Reference](https://spec.graphql.org/September2026/#InlineFragment).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct InlineFragment {
@@ -274,7 +344,7 @@ pub struct InlineFragment {
 /// The definition of a fragment, such as `fragment userFields on User { name
 /// age }`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#FragmentDefinition).
+/// [Reference](https://spec.graphql.org/September2026/#FragmentDefinition).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct FragmentDefinition {
@@ -290,7 +360,7 @@ pub struct FragmentDefinition {
 
 /// A type a fragment can apply to (`on` followed by the type).
 ///
-/// [Reference](https://spec.graphql.org/October2021/#TypeCondition).
+/// [Reference](https://spec.graphql.org/September2026/#TypeCondition).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct TypeCondition {

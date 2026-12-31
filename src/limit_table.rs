@@ -768,6 +768,11 @@ macro_rules! limit_table {
                 /// How often it may go through each thing in a larger one beyond `walk_least`.
                 walk_per_entry: usize = 8;
             }
+            {
+                /// Whether what is below `__schema` and `__type` counts for neither the depth nor
+                /// the complexity. The setter is `exempt_introspection`.
+                exempt_introspection: bool = false;
+            }
         }
     };
 }

@@ -16,7 +16,7 @@ use graphql_turbo_value::{
 #[cfg(feature = "multipart")]
 use super::multipart;
 use super::{
-    RequestOptions,
+    RequestOptions, Statuses,
     query_string::{self, ParameterError, decode},
     request_options::{BodyType, needed},
 };
@@ -82,6 +82,7 @@ pub fn parse_query_string(
     };
 
     let mut request = Request::new(query).queries_only();
+    request.statuses = opts.statuses;
     request.operation_name = parameters
         .operation_name
         .map(|text| decode(text, &mut buffer).into_owned());
@@ -294,8 +295,15 @@ pub(crate) fn parse_batch(
         max: opts.allow_batch.then_some(opts.max_batch_size),
         refusal: &mut refusal,
     };
-    data.read(visitor)
-        .map_err(|err| refusal.unwrap_or_else(|| invalid(err)))
+    let mut batch = data
+        .read(visitor)
+        .map_err(|err| refusal.unwrap_or_else(|| invalid(err)))?;
+    if opts.statuses != Statuses::default() {
+        for request in batch.iter_mut() {
+            request.statuses = opts.statuses;
+        }
+    }
+    Ok(batch)
 }
 
 #[cfg(test)]

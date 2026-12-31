@@ -7,7 +7,7 @@ use std::fmt::{self, Display, Formatter};
 use http::StatusCode;
 
 #[cfg(feature = "resolvers")]
-use crate::http::ResponseFormat;
+use crate::http::{ResponseFormat, Statuses};
 use crate::{Value, limit_table::limit_table};
 
 /// A closed list of names that clients get, each with the variant that stands for it.
@@ -374,9 +374,17 @@ limit_table!(limit_kinds);
 /// It is 400 for a document that cannot be parsed, and 422 for one that can but is
 /// not to be executed with this schema and these variables.
 #[cfg(feature = "resolvers")]
-pub(crate) const fn status_for(code: Option<ErrorCode>, negotiated: ResponseFormat) -> StatusCode {
+pub(crate) const fn status_for(
+    code: Option<ErrorCode>,
+    negotiated: ResponseFormat,
+    statuses: Statuses,
+) -> StatusCode {
     match (negotiated, code) {
         (ResponseFormat::LegacyJson, _) => StatusCode::OK,
+        // The request has no query, and one without what it needs has this status.
+        (_, Some(code)) if statuses.persisted_query && code.is_protocol_reply() => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
         (_, code) => status_of(code),
     }
 }
@@ -396,7 +404,9 @@ impl ErrorCode {
     /// which it does by itself, and so is no failure.
     ///
     /// These have the status 200, whatever content type was negotiated. Another
-    /// one makes proxies and some clients drop the body that says what to do.
+    /// one makes proxies and some clients drop the body that says what to do. The
+    /// specification of GraphQL over HTTP wants another one, which
+    /// [`persisted_query_status`](crate::http::RequestOptions::persisted_query_status) sets.
     pub(crate) const fn is_protocol_reply(self) -> bool {
         matches!(
             self,

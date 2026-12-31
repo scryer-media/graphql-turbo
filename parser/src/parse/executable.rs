@@ -219,8 +219,11 @@ impl Cursor<'_> {
         if self.peek() != Some(b'{') {
             return Err(self.unexpected(Expected::Punctuator('{')));
         }
-        let items = self.many(
-            b'{',
+        self.expect(b'{')?;
+        if self.eat(b'}') {
+            return Ok(Positioned::new(SelectionSet::empty(), pos));
+        }
+        let items = self.items_until(
             b'}',
             |lists| &mut lists.selections,
             |cursor| cursor.selection(remaining_depth),

@@ -12,6 +12,8 @@ title: HTTP 请求
 | Multipart `POST` | 表单各部分 | `multipart/form-data`、`multipart` 特性和预检请求头 |
 | `GET` | URL 参数 | 只允许查询。需要预检请求头或 JSON 内容类型。 |
 
+`HEAD` 返回 405，除非用 `RequestOptions::default().allow_head(true)` 把它当作 `GET`：查询会被执行，回答的状态和头与 `GET` 相同，但没有正文。在 axum 中，`get` 路由也包含它。在 actix-web 中，路由需要 `web::head()`，或者用 `to` 把处理函数放在资源上。
+
 发送 `GET` 请求时，请对所用参数进行百分号编码。`query` 和 `operationName` 使用字符串，`variables` 和 `extensions` 先编码为 JSON。通过 `GET` 提交变更会返回 405。请求内容类型不受支持时返回 415。
 
 在浏览器策略允许的情况下，跨源 HTML 表单可以携带用户的 Cookie 提交请求，但无法设置自定义请求头。浏览器跨源发送自定义请求头需要 CORS 许可，因此要求这类请求头有助于防止[跨站请求伪造](https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF)。应只允许受信任的来源发送携带凭据的请求。
@@ -52,13 +54,13 @@ let options = RequestOptions::default()
 
 集成拒绝请求时，响应体仍是 GraphQL 错误响应。即使状态码不是 200，也请读取 `errors[].extensions.code`。[错误码](error_codes.md)列出了各项库错误的状态码。
 
-`PERSISTED_QUERY_NOT_FOUND` 和 `PERSISTED_QUERY_NOT_SUPPORTED` 的状态也是 200：它们不是失败，而是告诉客户端发送查询。
+`PERSISTED_QUERY_NOT_FOUND` 和 `PERSISTED_QUERY_NOT_SUPPORTED` 的状态也是 200：它们不是失败，而是告诉客户端发送查询。[GraphQL over HTTP 规范](https://http-spec.graphql.org/September2026/#sec-Status-Codes)要求每个没有 `data` 的响应都使用 400 到 599 的状态。`persisted_query_status(true)` 以 422 回答，适用于会读取这类响应正文的客户端。
 
 请求头 `Accept` 决定内容类型。写明 `application/graphql-response+json` 的客户端，如果没有更优先选择 `application/json`，就会得到前者；对于状态为 200 的响应，其他客户端都得到 `application/json`。错误会以 `application/graphql-response+json` 发送给每个接受它的客户端，包括使用 `*/*` 或没有这个头的客户端，只对其余的客户端使用 `application/json`。
 
 两种类型都不接受的客户端，在执行任何内容之前就以状态 406 被拒绝。`accept_check(false)` 用于以其他类型（例如 `text/event-stream`）回答的处理函数。
 
-对同时有 `data` 和 `errors` 的响应使用状态 200 是有意的：GraphQL over HTTP 的草案也为这种响应提到了 294，但这个状态没有注册，而且草案自己的示例中也有使用 200 的。
+同时有 `data` 和 `errors` 的响应使用状态 200。GraphQL over HTTP 的 2026 年 9 月版为它推荐 `294 Partial Success`，但这个状态没有注册，而且同一版的一个示例使用 200。`partial_success_status(true)` 在响应为 `application/graphql-response+json` 时以 294 回答，这样日志或代理不读取正文也能看到有内容失败。请先确认服务端与客户端之间的一切都把 294 当作成功。批量请求和分部分的响应仍使用 200。
 
 有些客户端把 200 以外的任何状态都当作网络故障，不显示正文中的错误。对于它们，`RequestOptions::default().legacy_status(true)` 使每个能够读取的 GraphQL 请求在响应为 `application/json` 时都以状态 200 回答。
 

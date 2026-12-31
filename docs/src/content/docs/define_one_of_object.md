@@ -2,7 +2,7 @@
 title: OneofObject
 ---
 
-A `OneofObject` is an input object of which exactly one field is set, and not to `null`. It is for an argument that can be given in one of several ways. In the schema it has the directive `@oneOf` of the [specification](https://spec.graphql.org/September2025/#sec-OneOf-Input-Objects).
+A `OneofObject` is an input object of which exactly one field is set, and not to `null`. It is for an argument that can be given in one of several ways. In the schema it has the directive `@oneOf` of the [specification](https://spec.graphql.org/September2026/#sec-OneOf-Input-Objects).
 
 ```rust
 # extern crate graphql_turbo;

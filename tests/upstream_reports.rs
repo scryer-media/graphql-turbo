@@ -355,11 +355,20 @@ impl Nested {
     }
 }
 
-/// `limit_depth(10)`, which refuses a query of this schema that is deeper.
+/// The introspection query of a tool has a depth of 15. A schema can let it past
+/// `limit_depth(10)`, which refuses any other query that is deeper.
 #[tokio::test]
 async fn issue_1696_limit_depth_and_introspection() {
-    let schema = Schema::build(Nested, EmptyMutation, EmptySubscription)
+    let build = || Schema::build(Nested, EmptyMutation, EmptySubscription);
+    let schema = build().limit_depth(15).finish().unwrap();
+    assert_eq!(schema.execute(INTROSPECTION).await.errors, []);
+    let schema = build().limit_depth(14).finish().unwrap();
+    let refused = schema.execute(INTROSPECTION).await;
+    assert_eq!(refused.errors[0].message, "Query is nested too deep.");
+
+    let schema = build()
         .limit_depth(10)
+        .exempt_introspection()
         .finish()
         .unwrap();
     let deep = (0..10).fold("id".to_string(), |inner, _| format!("nested {{ {inner} }}"));
@@ -368,11 +377,20 @@ async fn issue_1696_limit_depth_and_introspection() {
     assert_eq!(schema.execute(INTROSPECTION).await.errors, []);
 }
 
-/// `limit_complexity(50)`, which refuses a query of this schema that costs more.
+/// The introspection query of a tool has a complexity of 220. A schema can let it past
+/// `limit_complexity(50)`, which refuses any other query that costs more.
 #[tokio::test]
 async fn issue_1696_limit_complexity_and_introspection() {
-    let schema = Schema::build(Nested, EmptyMutation, EmptySubscription)
+    let build = || Schema::build(Nested, EmptyMutation, EmptySubscription);
+    let schema = build().limit_complexity(220).finish().unwrap();
+    assert_eq!(schema.execute(INTROSPECTION).await.errors, []);
+    let schema = build().limit_complexity(219).finish().unwrap();
+    let refused = schema.execute(INTROSPECTION).await;
+    assert_eq!(refused.errors[0].message, "Query is too complex.");
+
+    let schema = build()
         .limit_complexity(50)
+        .exempt_introspection()
         .finish()
         .unwrap();
     let wide: String = (0..51).map(|n| format!("a{n}: id ")).collect();

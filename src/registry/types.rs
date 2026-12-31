@@ -84,7 +84,7 @@ impl MetaTypeAbout {
 pub enum MetaType {
     /// Scalar
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Scalars>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Scalars>
     Scalar {
         about: MetaTypeAbout,
         /// Says why a value is not one of the scalar. Without it, any is.
@@ -92,7 +92,7 @@ pub enum MetaType {
     },
     /// Object
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Objects>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Objects>
     Object {
         about: MetaTypeAbout,
         /// The fields of the object type
@@ -104,7 +104,7 @@ pub enum MetaType {
     },
     /// Interface
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Interfaces>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Interfaces>
     Interface {
         about: MetaTypeAbout,
         /// The fields of the interface
@@ -114,7 +114,7 @@ pub enum MetaType {
     },
     /// Union
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Unions>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Unions>
     Union {
         about: MetaTypeAbout,
         /// The object types that could be the union
@@ -122,7 +122,7 @@ pub enum MetaType {
     },
     /// Enum
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Enums>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Enums>
     Enum {
         about: MetaTypeAbout,
         /// The values of the enum
@@ -130,7 +130,7 @@ pub enum MetaType {
     },
     /// Input object
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Input-Objects>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Input-Objects>
     InputObject {
         about: MetaTypeAbout,
         /// The fields of the input object

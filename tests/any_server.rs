@@ -30,9 +30,9 @@ use graphql_turbo::{
         AcceptedWebSocket, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL,
         DEFAULT_WRITE_TIMEOUT, HttpResponse, IncomingRequest, MAX_PIECE_SIZE, MessageTransport,
         MultipartResponseOptions, OriginPolicy, RefusedBody, RequestBody, RequestHead,
-        RequestOptions, ResponseBody, Shutdown, Version, WebSocketConnection, WebSocketOptions,
-        WebSocketProtocols, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart,
-        WsTransport,
+        RequestOptions, ResponseBody, Shutdown, Version, WebSocketConnection, WebSocketHandle,
+        WebSocketOptions, WebSocketProtocols, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame,
+        WsMessage, WsPart, WsTransport,
     },
     runtime::{FutureObj, Runtime, Spawn, SpawnError, TokioTimer},
 };
@@ -911,6 +911,147 @@ async fn a_client_has_to_initialise_the_connection() {
     tokio::time::sleep(DEFAULT_CONNECTION_INIT_TIMEOUT * 100).await;
     client.send(INIT);
     assert_eq!(client.text().await, ACK);
+}
+
+const EXPIRED: &str = "The connection has expired";
+const ENDED: &str = "The server has closed the connection";
+
+/// The options of a server whose connections end by this.
+fn ends_by(handle: &WebSocketHandle) -> WebSocketOptions {
+    let handle = handle.clone();
+    WebSocketOptions::default().on_connection_init(move |_| {
+        let mut data = Data::default();
+        data.insert(handle.clone());
+        async move { Ok(data) }
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_ends_when_its_time_is_over() {
+    const TIME: Duration = Duration::from_secs(25);
+    let running = Arc::new(AtomicUsize::new(0));
+    let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
+    for protocol in PROTOCOLS {
+        let handle = WebSocketHandle::default();
+        handle.close_after(TIME);
+        let options = ends_by(&handle).keepalive_interval(None);
+        let start = Instant::now();
+        let mut client = Client::connect(connection_with(schema.clone(), protocol, &options));
+        client.send(INIT);
+        assert_eq!(client.text().await, ACK);
+        client.send(&subscribe(protocol, 1, "subscription { silent }"));
+        // An event that comes before is there, and the one after it is not.
+        client.send(&subscribe(protocol, 2, "subscription { slow }"));
+        let event = client.text().await;
+        assert!(event.contains(r#"{"slow":0}"#), "{event}");
+        assert_eq!(start.elapsed(), Duration::from_secs(20));
+        assert_eq!(running.load(Ordering::SeqCst), 2);
+        client.is_closed(WsCloseCode::Forbidden, EXPIRED).await;
+        assert_eq!(start.elapsed(), TIME);
+        assert_eq!(running.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_of_a_connection_can_be_set_again() {
+    const HOUR: Duration = Duration::from_secs(3_600);
+    let [newer, older] = PROTOCOLS;
+    let handle = WebSocketHandle::default();
+    handle.close_after(HOUR);
+    let options = ends_by(&handle).keepalive_interval(None);
+    let options = &options;
+    let connect = |protocol| async move {
+        let mut client = Client::connect(connection_with(schema(), protocol, options));
+        client.send(INIT);
+        assert_eq!(client.text().await, ACK);
+        client
+    };
+    let start = Instant::now();
+    let first = connect(newer).await;
+    tokio::time::sleep(HOUR / 2).await;
+    // It is longer for the one that is open.
+    handle.close_after(HOUR);
+    tokio::task::yield_now().await;
+    tokio::time::sleep(HOUR / 4).await;
+    // The time of this one starts now.
+    let second = connect(older).await;
+    first.is_closed(WsCloseCode::Forbidden, EXPIRED).await;
+    assert_eq!(start.elapsed(), HOUR * 3 / 2);
+    // It has no end, and then one that is shorter.
+    handle.close_after(None);
+    tokio::task::yield_now().await;
+    tokio::time::sleep(HOUR * 24).await;
+    second.send(r#"{"type":"ping"}"#);
+    let start = Instant::now();
+    handle.close_after(Duration::from_secs(1));
+    let mut second = second;
+    assert_eq!(second.text().await, r#"{"type":"pong"}"#);
+    second.is_closed(WsCloseCode::Forbidden, EXPIRED).await;
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_can_be_ended_from_outside() {
+    let running = Arc::new(AtomicUsize::new(0));
+    let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
+    for protocol in PROTOCOLS {
+        let handle = WebSocketHandle::default();
+        let options = ends_by(&handle)
+            .keepalive_interval(None)
+            .write_timeout(None);
+        let connect = || Client::connect(connection_with(schema.clone(), protocol, &options));
+        let (mut idle, mut runs, mut blocked) = (connect(), connect(), connect());
+        for client in [&mut idle, &mut runs, &mut blocked] {
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+        }
+        runs.send(&subscribe(protocol, 1, "subscription { silent }"));
+        // This one takes nothing, and nothing else would end it.
+        blocked.send(&subscribe(protocol, 1, "subscription { silent }"));
+        while running.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        blocked.gate.shut();
+        blocked.send(&subscribe(protocol, 2, "{ value }"));
+        tokio::time::sleep(Duration::from_secs(3_600)).await;
+        assert_eq!(running.load(Ordering::SeqCst), 2);
+
+        let start = Instant::now();
+        handle.close();
+        idle.is_closed(WsCloseCode::Forbidden, ENDED).await;
+        runs.is_closed(WsCloseCode::Forbidden, ENDED).await;
+        blocked.server.await.unwrap();
+        assert_eq!(running.load(Ordering::SeqCst), 0);
+        // It cannot be taken back, and one that comes later ends as well.
+        handle.close_after(None);
+        let mut late = connect();
+        late.send(INIT);
+        late.send(&subscribe(protocol, 1, "subscription { silent }"));
+        assert_eq!(late.text().await, ACK);
+        late.is_closed(WsCloseCode::Forbidden, ENDED).await;
+        assert_eq!(running.load(Ordering::SeqCst), 0);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+}
+
+/// The data of `on_connection_init` counts before that of the HTTP request.
+#[tokio::test(start_paused = true)]
+async fn the_http_request_can_have_the_time_of_a_connection() {
+    let protocol = WebSocketProtocols::GraphqlTransportWs;
+    let (of_request, of_init) = (WebSocketHandle::default(), WebSocketHandle::default());
+    for (options, handle) in [
+        (WebSocketOptions::default(), &of_request),
+        (ends_by(&of_init), &of_init),
+    ] {
+        let mut data = Data::default();
+        data.insert(of_request.clone());
+        let connection = connection_with(schema(), protocol, &options).connection_data(data);
+        let mut client = Client::connect(connection);
+        client.send(INIT);
+        assert_eq!(client.text().await, ACK);
+        handle.close();
+        client.is_closed(WsCloseCode::Forbidden, ENDED).await;
+    }
 }
 
 /// The options have the callbacks for all connections, and each connection its own data.
