@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.1.0]
 
-Nothing in this version asks an application on 2.0.0 for a change.
+Two things can ask an application on 2.0.0 for a change. If you relied on the guard of one
+`#[graphql(flatten)]` field to cover the flattened fields after it, put that guard on those
+too, as they are answered without it now: see [Execution](#execution). And the names of the
+new federation attributes, such as `cost`, are compile errors where they would do nothing
+and 2.0.0 ignored them: see [Federation directives](#federation-directives).
 
 ### Fixed
 
@@ -94,6 +98,12 @@ Nothing in this version asks an application on 2.0.0 for a change.
 - `MergedObject` has those of an object, a `NewType` with a name those of a scalar, and the
   arguments of a field of an interface `cost` and `from_context`. One on something that is
   not in the schema itself, such as a flattened field, is a compile error.
+- **These names are refused where 2.0.0 ignored them**, as it did with any name there:
+  `authenticated`, `policy`, `override_label`, `cost`, `list_size`, `cache_tag`, `context` and
+  `from_context` on a member of a `MergedObject` or a `MergedSubscription`, on a variant of an
+  `Interface`, on the type in a variant of an `Interface`, a `Union` or a `OneofObject`, and
+  on the field in a `NewType`. They never did anything there, so remove them. Only `cost`
+  stays possible on a variant of an `Interface`, which can be a `OneofObject` too.
 - The builders of a dynamic schema have setters with the same names, and
   `dynamic::ListSize` for `list_size`.
 - The SDL for federation links the first version that has all directives that the schema
