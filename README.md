@@ -69,8 +69,8 @@ graphql-turbo needs Rust 1.97.0 or later. The two examples below use these depen
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.0.0", features = ["graphiql"] }
-graphql-turbo-axum = "2.0.0"
+graphql-turbo = { version = "2.1.0", features = ["graphiql"] }
+graphql-turbo-axum = "2.1.0"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
@@ -269,8 +269,8 @@ A build with `resolvers` needs at least one of `serde_json` and `sonic-rs`. When
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.0.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
-graphql-turbo-axum = { version = "2.0.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "2.1.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
+graphql-turbo-axum = { version = "2.1.0", default-features = false, features = ["sonic-rs", "ws"] }
 axum = "0.8"
 ```
 

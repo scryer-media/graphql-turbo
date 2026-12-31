@@ -10,7 +10,7 @@ name = "graphql-turbo-actix-web"
 readme = "../../README.md"
 exclude = ["/tests/", "/benches/", "/examples/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "2.0.0"
+version = "2.1.0"
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["resolvers", "tokio"] }
