@@ -47,6 +47,9 @@ Nothing in this version asks an application on 2.0.0 for a change.
   uses, and imports these. It is 2.5, and the same text as before, for a schema that uses
   none of the new ones. `SDLExportOptions::federation_version` asks for a higher one, with
   the new enum `FederationVersion`.
+- `#[graphql(entity, batch)]`: one call of an entity resolver for all representations of a
+  request that it can take. Each argument is a `Vec` of keys, and it returns a `Vec` with a
+  value for each. An entity that is not found, or that has an error, is `null` on its own.
 
 #### Subscriptions and dynamic schemas
 

@@ -880,3 +880,32 @@ fn arguments_of_federation_directives() {
         "An argument of an entity resolver has no use for `from_context`: it is not in the schema.";
     assert_eq!(errors(MacroKind::Object, "", entity), [expected]);
 }
+
+/// With `batch`, it takes a list of each key and returns one of the entities.
+#[test]
+fn an_entity_resolver_for_many() {
+    let batch = |attribute: &str, signature: &str| {
+        let item =
+            format!("impl A {{ #[graphql({attribute})] async fn a{signature} {{ todo!() }} }}");
+        errors(MacroKind::Object, "", &item)
+    };
+    let good =
+        "(&self, ids: Vec<i32>, #[graphql(key)] b: std::vec::Vec<ID>) -> Result<Vec<Option<B>>>";
+    assert_eq!(batch("entity, batch, guard = C", good), [""; 0]);
+    assert_eq!(
+        batch("entity, batch", "(&self, id: i32) -> Vec<B>"),
+        [
+            "An argument of a batch entity resolver must be a `Vec`, which has one value for \
+             each representation."
+        ]
+    );
+    assert_eq!(
+        batch("entity, batch", "(&self, ids: Vec<i32>) -> Option<B>"),
+        ["A batch resolver must return a `Vec` with one value for each representation."]
+    );
+    // It is for entities only.
+    assert_eq!(
+        batch("batch", "(&self, ids: Vec<i32>) -> Vec<B>"),
+        ["Unknown option: `batch`"]
+    );
+}

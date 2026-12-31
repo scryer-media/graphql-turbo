@@ -669,3 +669,23 @@ fn only_what_has_a_federation_directive_mentions_them() {
     let expansion = text(MacroKind::SimpleObject, one);
     assert_eq!(expansion.matches("FederationDirective").count(), 1);
 }
+
+/// What takes many representations at once is there only if a resolver does.
+#[test]
+fn only_a_batch_entity_resolver_takes_many() {
+    let one = "impl Query {
+        #[graphql(entity)]
+        async fn find(&self, id: ID) -> Item { Item }
+    }";
+    let many = "impl Query {
+        #[graphql(entity, batch)]
+        async fn find(&self, id: Vec<ID>) -> Vec<Item> { Vec::new() }
+    }";
+    let expansion = text(MacroKind::Object, one);
+    assert!(expansion.contains("fn find_entity"));
+    assert!(!expansion.contains("batch"), "{expansion}");
+    let expansion = text(MacroKind::Object, many);
+    assert!(expansion.contains("fn entity_batch"));
+    assert!(expansion.contains("fn batch_entities"));
+    assert!(!expansion.contains("fn find_entity"), "{expansion}");
+}

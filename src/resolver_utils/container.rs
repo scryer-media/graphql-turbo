@@ -22,6 +22,7 @@ use crate::{
     parser::types::Field,
     resolver_utils::{
         HeldColumns, HeldObject,
+        entities::EntityBatch,
         list::{FirstItems, Told, resolve_items},
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
@@ -109,6 +110,25 @@ pub trait ContainerType: Send + Sync {
     ) -> Option<(Call<'a>, bool)> {
         None
     }
+
+    /// The number of the resolver that takes a representation with these keys and others at
+    /// once. `None` if there is none, or if [`find_entity`](Self::find_entity) takes it.
+    #[doc(hidden)]
+    fn entity_batch(&self, _typename: &str, _params: &IndexMap<Name, Value>) -> Option<u16> {
+        None
+    }
+
+    /// Finds the entities of all representations that such a resolver takes. The other is as
+    /// in [`find_entity`](Self::find_entity).
+    #[doc(hidden)]
+    fn batch_entities<'a>(
+        &'a self,
+        _ctx: &'a Context<'a>,
+        _number: u16,
+        _batch: &mut EntityBatch<'a>,
+    ) -> Option<(Call<'a>, bool)> {
+        None
+    }
 }
 
 impl<T: ContainerType + ?Sized> ContainerType for &T {
@@ -156,6 +176,19 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
         params: &'a IndexMap<Name, Value>,
     ) -> Option<(Call<'a>, bool)> {
         T::find_entity(self, ctx, typename, params)
+    }
+
+    fn entity_batch(&self, typename: &str, params: &IndexMap<Name, Value>) -> Option<u16> {
+        T::entity_batch(self, typename, params)
+    }
+
+    fn batch_entities<'a>(
+        &'a self,
+        ctx: &'a Context<'a>,
+        number: u16,
+        batch: &mut EntityBatch<'a>,
+    ) -> Option<(Call<'a>, bool)> {
+        T::batch_entities(self, ctx, number, batch)
     }
 }
 
@@ -380,7 +413,7 @@ impl<'a> ObjectRef<'a> {
     /// What the macros say of the fields. Of an object without them there is nothing to
     /// say here, see [`locate_in`].
     #[inline]
-    fn table(self) -> &'static ObjectTable {
+    pub(super) fn table(self) -> &'static ObjectTable {
         match self {
             Self::Rust(object) => object.table(),
             #[cfg(feature = "dynamic-schema")]
@@ -502,7 +535,24 @@ impl<'a> ObjectRef<'a> {
         }
     }
 
-    fn find_entity(
+    pub(super) fn entity_batch(
+        self,
+        typename: &str,
+        params: &IndexMap<Name, Value>,
+    ) -> Option<u16> {
+        self.as_dyn()?.entity_batch(typename, params)
+    }
+
+    pub(super) fn batch_entities(
+        self,
+        ctx: &'a Context<'a>,
+        number: u16,
+        batch: &mut EntityBatch<'a>,
+    ) -> Option<(Call<'a>, bool)> {
+        self.as_dyn()?.batch_entities(ctx, number, batch)
+    }
+
+    pub(super) fn find_entity(
         self,
         ctx: &'a Context<'a>,
         typename: &str,

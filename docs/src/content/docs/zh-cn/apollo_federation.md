@@ -29,7 +29,7 @@ assert!(sdl.contains("https://specs.apollo.dev/federation/v2.5"));
 
 [实体](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/entities/intro)是由多个子图提供字段的类型。它有 `@key`，即标识它的字段。查询对象上带有 `#[graphql(entity)]` 的 Resolver 按键查找实体。它不是模式中的字段，而是为类型加上 `@key`。
 
-路由器一次请求许多实体，Resolver 对每一个都会运行。请在其中使用 [DataLoader](dataloader.md)。
+路由器一次请求许多实体，Resolver 对每一个都会运行。请在其中使用 [DataLoader](dataloader.md)，或者[在一次调用中查找它们](#一次查找多个实体)。
 
 ### 例子
 
@@ -72,6 +72,38 @@ type User @key(fields: "id") @key(fields: "id username") {
   id: ID!
 }
 ```
+
+### 一次查找多个实体
+
+使用 `batch` 时，Resolver 的一次调用会收到它能接受的所有表示（representation）：
+
+```rust
+# extern crate graphql_turbo;
+# use std::collections::HashMap;
+# use graphql_turbo::*;
+# #[derive(SimpleObject, Clone)]
+# struct User { id: ID }
+# async fn load_users(ids: &[ID]) -> Result<HashMap<ID, User>> { Ok(HashMap::new()) }
+struct Query;
+
+#[Object]
+impl Query {
+    #[graphql(entity, batch)]
+    async fn find_users(&self, #[graphql(name = "id")] ids: Vec<ID>) -> Result<Vec<Option<User>>> {
+        let users = load_users(&ids).await?;
+        Ok(ids.iter().map(|id| users.get(id).cloned()).collect())
+    }
+}
+```
+
+模式与使用 `async fn find_user(&self, id: ID)` 时相同。
+
+- 每个参数都是一个 `Vec`，按顺序为每个表示包含一个值。参数的名称就是键的名称，验证器检查每个值。
+- 它返回一个 `Vec` 或其 `Result`，每个表示恰好对应一个值。`None` 表示没有找到该实体。
+- `Vec<Result<T>>` 可以为单个实体返回错误。如果 Resolver 本身失败，则它的每个实体都有该错误。
+- 如果某个表示的键无法读取，则该实体为 `null` 并带有错误，Resolver 会收到其余的表示。
+- 每次调用只询问一次守卫。如果守卫的表达式提到某个参数，那就是这个 `Vec`。
+- 它可以与查找单个实体的 Resolver 并存。与往常一样，调用的是表示所具有的键最多的那个 Resolver。
 
 ### 定义复合主键
 

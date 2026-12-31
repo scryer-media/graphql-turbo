@@ -29,7 +29,7 @@ The router reads the schema from the field `_service`, and entities from `_entit
 
 An [entity](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/entities/intro) is a type to which several subgraphs contribute fields. It has a `@key`, the fields that identify it. A resolver with `#[graphql(entity)]` on the query object finds an entity by its key. It is not a field of the schema, but gives the type its `@key`.
 
-The router asks for many entities at once, and the resolver runs for each of them. Use a [DataLoader](dataloader.md) in it.
+The router asks for many entities at once, and the resolver runs for each of them. Use a [DataLoader](dataloader.md) in it, or [find them in one call](#find-many-entities-at-once).
 
 ### Example
 
@@ -72,6 +72,38 @@ type User @key(fields: "id") @key(fields: "id username") {
   id: ID!
 }
 ```
+
+### Find many entities at once
+
+With `batch`, one call of the resolver receives all representations that it can take:
+
+```rust
+# extern crate graphql_turbo;
+# use std::collections::HashMap;
+# use graphql_turbo::*;
+# #[derive(SimpleObject, Clone)]
+# struct User { id: ID }
+# async fn load_users(ids: &[ID]) -> Result<HashMap<ID, User>> { Ok(HashMap::new()) }
+struct Query;
+
+#[Object]
+impl Query {
+    #[graphql(entity, batch)]
+    async fn find_users(&self, #[graphql(name = "id")] ids: Vec<ID>) -> Result<Vec<Option<User>>> {
+        let users = load_users(&ids).await?;
+        Ok(ids.iter().map(|id| users.get(id).cloned()).collect())
+    }
+}
+```
+
+The schema is the same as with `async fn find_user(&self, id: ID)`.
+
+- Each argument is a `Vec` with one value for each representation, in their order. The name of the argument is that of the key, and a validator checks each value.
+- It returns a `Vec`, or a `Result` of one, with exactly one value for each representation. `None` is an entity that was not found.
+- A `Vec<Result<T>>` gives single entities an error. If the resolver itself fails, each of its entities has the error.
+- A representation with a key that cannot be read is `null` with an error, and the resolver gets the others.
+- A guard is asked once for the call. If its expression mentions an argument, that is the `Vec`.
+- It can be next to resolvers for one entity. The one with the most keys that a representation has is called, as always.
 
 ### Defining a compound primary key
 
