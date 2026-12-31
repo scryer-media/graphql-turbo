@@ -79,7 +79,7 @@ reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDD
   another server than `https://esm.sh`, and `GraphiQLSource::nonce` sets the nonce that a
   `Content-Security-Policy` asks for. The page is the same as before without them.
 - `Response::write_json` and `BatchResponse::write_json` make room for a short response once,
-  which takes about 1,900 instructions less for each.
+  which takes about 2,200 instructions less for each.
 
 #### Limits
 

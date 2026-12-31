@@ -610,7 +610,8 @@ const GATHER: usize = 16 * 1024;
 /// making one text of it first: long pieces go there as they are, and only
 /// short ones are gathered.
 pub struct JsonPieces<'a> {
-    gathered: Vec<u8>,
+    /// Only its text is used. Its memory is one of the buffers of the thread.
+    gathered: JsonWriter,
     out: &'a mut dyn std::io::Write,
     result: std::io::Result<()>,
 }
@@ -619,7 +620,7 @@ impl<'a> JsonPieces<'a> {
     /// Writes to `out`.
     pub fn new(out: &'a mut dyn std::io::Write) -> Self {
         Self {
-            gathered: Vec::new(),
+            gathered: JsonWriter::with_capacity(0),
             out,
             result: Ok(()),
         }
@@ -629,8 +630,9 @@ impl<'a> JsonPieces<'a> {
     /// written to in pieces.
     #[doc(hidden)]
     pub fn reserve(&mut self, bytes: usize) {
-        if bytes <= GATHER / 2 && self.gathered.len() + bytes <= GATHER {
-            self.gathered.reserve(bytes);
+        let gathered = self.gathered.text_mut();
+        if bytes <= GATHER / 2 && gathered.len() + bytes <= GATHER {
+            gathered.reserve(bytes);
         }
     }
 
@@ -657,6 +659,7 @@ impl<'a> JsonPieces<'a> {
     /// The first error of what is written to.
     pub fn finish(mut self) -> std::io::Result<()> {
         self.flush();
+        self.gathered.keep_memory();
         self.result
     }
 
@@ -667,31 +670,32 @@ impl<'a> JsonPieces<'a> {
     }
 
     fn flush(&mut self) {
-        let mut gathered = std::mem::take(&mut self.gathered);
-        self.write(&gathered);
+        let gathered = self.gathered.text_mut();
+        if self.result.is_ok() {
+            self.result = self.out.write_all(gathered);
+        }
         gathered.clear();
-        self.gathered = gathered;
     }
 }
 
 impl Output for JsonPieces<'_> {
     fn long(&mut self, text: &[u8]) {
-        if self.gathered.len() + text.len() > GATHER {
+        if self.gathered.text_mut().len() + text.len() > GATHER {
             self.flush();
         }
         if text.len() > GATHER / 2 {
             self.flush();
             self.write(text);
         } else {
-            self.gathered.extend_from_slice(text);
+            self.gathered.text_mut().extend_from_slice(text);
         }
     }
 
     fn short(&mut self) -> &mut Vec<u8> {
-        if self.gathered.len() > GATHER / 2 {
+        if self.gathered.text_mut().len() > GATHER / 2 {
             self.flush();
         }
-        &mut self.gathered
+        self.gathered.text_mut()
     }
 }
 
@@ -1854,6 +1858,37 @@ mod tests {
                 large.into_iter().for_each(JsonWriter::keep_memory);
                 assert_eq!(kept(), SPARE_ALL / SPARE_TEXT);
                 assert_eq!(bytes(), SPARE_ALL);
+            });
+        });
+    }
+
+    #[test]
+    fn pieces_are_gathered_in_memory_that_is_there() {
+        let kept = || SPARE.with(|spare| spare.borrow().parts.len());
+        let bytes = || SPARE.with(|spare| spare.borrow().bytes);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let short = ConstValue::from("a");
+                let long = ConstValue::from("b".repeat(GATHER));
+                for value in [&short, &long, &short] {
+                    let mut out = Vec::new();
+                    let mut pieces = JsonPieces::new(&mut out);
+                    pieces.reserve(8);
+                    pieces.raw(b"[");
+                    pieces.value(value);
+                    pieces.raw(b"]");
+                    // It has the only one there is.
+                    assert_eq!(kept(), 0);
+                    pieces.finish().unwrap();
+                    assert_eq!(kept(), 1);
+                    let ConstValue::String(text) = value else {
+                        unreachable!()
+                    };
+                    assert_eq!(String::from_utf8(out).unwrap(), format!("[\"{text}\"]"));
+                    assert!(bytes() <= SPARE_TEXT + SPARE_HOLES);
+                }
+                // Nothing of it is in what is written next.
+                assert!(JsonWriter::with_capacity(0).is_empty());
             });
         });
     }
