@@ -711,14 +711,13 @@ enum Refused {
     Value(ErrorCode),
     /// The request read too many of them, and the last one is no more to blame than the
     /// others.
-    TooManyValues,
+    TooManyValues(ErrorCode),
 }
 
 impl Refused {
     const fn code(self) -> ErrorCode {
         match self {
-            Self::Value(code) => code,
-            Self::TooManyValues => ErrorCode::TooManyInputValues,
+            Self::Value(code) | Self::TooManyValues(code) => code,
         }
     }
 }
@@ -751,9 +750,9 @@ impl InputErrorParts {
     }
 
     /// The error of a request that reads more values than the `limit`.
-    pub(crate) fn too_many_values(message: String, limit: usize) -> Box<Self> {
+    pub(crate) fn too_many_values(code: ErrorCode, message: String, limit: usize) -> Box<Self> {
         let mut parts = Self::new(message, None);
-        parts.refused = Refused::TooManyValues;
+        parts.refused = Refused::TooManyValues(code);
         parts.set_extension("limit", limit.into());
         parts
     }
@@ -774,7 +773,7 @@ impl InputErrorParts {
     fn is_about_value(&self) -> bool {
         match self.refused {
             Refused::Value(_) => true,
-            Refused::TooManyValues => false,
+            Refused::TooManyValues(_) => false,
         }
     }
 

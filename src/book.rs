@@ -180,6 +180,12 @@ macro_rules! rows {
             $(#[$part_setter_doc:meta])*
             fn $part_setter:ident($part_arg:ident);
         })*
+        unreported $({
+            $(#[$total_doc:meta])*
+            $total:ident = $total_default:expr, safe $total_safe:expr => $total_code:ident;
+            $(#[$total_setter_doc:meta])*
+            fn $total_setter:ident($total_arg:ident);
+        })*
         fixed $($fixed:tt)*
     ) => {
         fn rows() -> Vec<Row> {
@@ -211,6 +217,11 @@ macro_rules! rows {
                         vec![ErrorCode::BadUserInput],
                     ),
                 )*
+                $(row(
+                    stringify!($total_setter),
+                    both.map(|of| Some(of.$total)),
+                    vec![ErrorCode::$total_code],
+                ),)*
             ]
         }
     };

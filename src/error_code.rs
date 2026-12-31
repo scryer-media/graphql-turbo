@@ -183,6 +183,9 @@ wire_names! {
     /// The arguments of a request take more values at once than `limit_input_values`
     /// allows. The extensions have the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
+    /// The fields of a request read more values of arguments, one after the other, than
+    /// `limit_input_reads` allows. The extensions have the `limit`.
+    TooManyInputReads = "TOO_MANY_INPUT_READS",
     /// The JSON of a request has more values than `max_json_values` allows. The
     /// extensions have the `limit`.
     TooManyJsonValues = "TOO_MANY_JSON_VALUES",
@@ -289,8 +292,9 @@ macro_rules! limit_kinds {
             /// What a schema limits, and a request can use up or go beyond.
             ///
             /// Each has a setter of the [`SchemaBuilder`](crate::SchemaBuilder). The limits of a
-            /// single value, such as `limit_decoded_bytes`, are not among them, and neither are those
-            /// of a transport. [`ErrorCode::limit_kind`] says which of them an error is about.
+            /// single value, such as `limit_decoded_bytes`, are not among them, and neither are
+            /// `limit_input_reads` and those of a transport. [`ErrorCode::limit_kind`] says which
+            /// of them an error is about.
             ///
             /// ```
             /// use graphql_turbo::{ErrorCode, LimitKind};
@@ -337,6 +341,7 @@ macro_rules! limit_kinds {
                     | Self::InvalidJson
                     | Self::BodyNotReceived
                     | Self::TooManyJsonValues
+                    | Self::TooManyInputReads
                     | Self::InternalServerError
                     | Self::ServerShuttingDown
                     | Self::TooManyOperations
@@ -464,6 +469,7 @@ impl ErrorCode {
             | Self::ResponseTooLarge
             | Self::TooManyLookaheadSelections
             | Self::TooManyInputValues
+            | Self::TooManyInputReads
             | Self::TooManyOperations
             | Self::TooManySubscriptionTopics
             | Self::SubscriptionLagged

@@ -389,6 +389,14 @@ async fn each_limit_is_the_same() {
             .await;
         assert_eq!(limit_of(&response, TooManyInputValues), Some(500));
     }
+    // Each list counts for 601, and one of them is that of the request.
+    for schema in both!(.limit_input_reads(500)) {
+        let variables = Variables::from_value(value!({ "n": (vec![1; 600]) }));
+        let response = schema
+            .execute(Request::new(query).variables(variables))
+            .await;
+        assert_eq!(limit_of(&response, TooManyInputReads), Some(500));
+    }
 }
 
 /// What is within the limits is not refused.

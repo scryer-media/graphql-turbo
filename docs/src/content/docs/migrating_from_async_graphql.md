@@ -2592,6 +2592,7 @@ These have a default now. A request within what async-graphql allowed may be ref
 | Selections of an operation, with its fragments written out | None | 50,000 | `limit_selections` |
 | Items of a document: selections, arguments, items of lists and others | None | 50,000 | `limit_document_items`. Or send long lists in the variables, which do not count |
 | Input values that resolvers hold at the same time | None | 250,000 | `limit_input_values` |
+| Input values that resolvers read in all | None | 100,000,000 | `limit_input_reads` |
 | Length of a response | None | 64 MiB | `limit_response_bytes` |
 | Errors of fields in a response | None | 10,000 | `limit_execution_errors` |
 | Directives in one place | None | 32 | `limit_directives` |
