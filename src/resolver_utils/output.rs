@@ -12,13 +12,13 @@ use std::{future::Future, pin::Pin, task::Poll};
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::NamedObject;
 use crate::{
-    Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
-    ServerError, ServerResult, Value,
+    Context, Error, ErrorCode, Guard, InputObjectType, InputType, JsonWriter, Name, Number,
+    OutputType, ScalarType, ServerError, ServerResult, Value,
     base::ResolverError,
-    budget::HeldValues,
+    budget::{Charged, HeldValues},
     context::Argument,
     resolver_utils::{
-        ContainerType, HeldObject, ObjectRef,
+        ContainerType, HeldObject, ObjectRef, Source, Supplied,
         container::RustObject,
         layout::{Shows, Slice},
         list::Items,
@@ -908,6 +908,30 @@ pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, 
     match T::read_value(&mut value) {
         Ok(value) => Ok(Some(value)),
         Err(err) => Err(argument.refused(err)),
+    }
+}
+
+/// The arguments of a field as the fields of one input object, which is an argument with
+/// `flatten`. After [`begin_args`](super::layout::begin_args).
+#[doc(hidden)]
+pub fn flat_arg<T: InputObjectType>(ctx: &Context<'_>) -> Result<T, Box<ServerError>> {
+    let (values, arguments) = (ctx.values(), ctx.flat_arguments());
+    let mut rules = Argument::default();
+    rules.enter(ctx.input_rules());
+    // Each argument counts when it is found.
+    let from = Source::Arguments(&arguments);
+    let mut value = Supplied::new(from, &values, Charged::ELSEWHERE);
+    let read = match value.spend_argument(size_of::<T>()) {
+        None => T::read_value(&mut value),
+        Some(err) => Err(err),
+    };
+    drop(value);
+    match read {
+        Ok(value) => match arguments.into_error() {
+            None => Ok(value),
+            Some(err) => Err(err),
+        },
+        Err(err) => Err(arguments.refused(err, ctx.item.pos)),
     }
 }
 

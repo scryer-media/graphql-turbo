@@ -777,6 +777,18 @@ pub fn gen_complexity(
         if !mentions(complexity.to_token_stream(), ident) {
             continue;
         }
+        if arg.flatten {
+            let others = args.iter().filter(|(_, _, arg)| !arg.flatten);
+            let others: Vec<_> = others
+                .map(|(ident, _, arg)| crate::resolver::arg_name(ident, arg, rename_args))
+                .collect();
+            let odd = odd_name(ident);
+            read_args.push(code! {[odd, ident, ty; others]
+                #odd
+                let #ident: #ty = __ctx.flat_value(__variables_definition, __field, &[ #(#others),* ])?;
+            });
+            continue;
+        }
         let default = generate_default(&arg.default, &arg.default_with, ty)?;
         let ty = schema_type(ty);
         let default = match default {

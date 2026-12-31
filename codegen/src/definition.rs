@@ -184,6 +184,10 @@ fn argument(
         let message = "Only an argument of an `entity` resolver can be a `key`.";
         return Err(Error::new_spanned(&ident, message).into());
     }
+    if marks.flatten {
+        let message = "An argument of a directive cannot be flattened.";
+        return Err(Error::new_spanned(&ident, message).into());
+    }
     let name = arg_name(&ident, &marks, settings.rename_args);
     names.add(&name, &ident)?;
     for used in &marks.directives {

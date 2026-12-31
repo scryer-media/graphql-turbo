@@ -102,6 +102,14 @@ pub enum SchemaError {
         /// Its type.
         ty: String,
     },
+    /// The fields of a oneof input object are made arguments of a field. A request would have
+    /// to give one of them alone, which nothing in the schema says.
+    FlattenedOneof {
+        /// The field.
+        at: String,
+        /// The input object.
+        ty: String,
+    },
     /// The member of a union is not an object.
     NotObject {
         /// The union.
@@ -369,6 +377,10 @@ impl Display for SchemaError {
             Self::DuplicateRoot { name } => {
                 write!(f, "\"{name}\" is the root of two kinds of operations")
             }
+            Self::FlattenedOneof { at, ty } => write!(
+                f,
+                "\"{at}\" has the fields of \"{ty}\" as arguments, which is a oneof input object"
+            ),
             Self::Empty { at } => write!(f, "Type \"{at}\" has nothing in it"),
             Self::NotOutputType { at, ty } => {
                 write!(

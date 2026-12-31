@@ -755,6 +755,12 @@ impl InputErrorParts {
         }
     }
 
+    /// Takes the first step out of the path.
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn pop_step(&mut self) -> Option<PathSegment> {
+        self.path.pop()
+    }
+
     fn is_about_value(&self) -> bool {
         match self.refused {
             Refused::Value(_) => true,

@@ -429,6 +429,7 @@ fn arguments_of_an_entity_resolver() {
         ("deprecation", "deprecation"),
         ("tag = \"b\"", "tag"),
         ("directive = a::apply()", "directive"),
+        ("flatten", "flatten"),
     ] {
         let expected = format!(
             "An argument of an entity resolver has no use for `{name}`: it is not in the schema."
@@ -850,5 +851,65 @@ fn a_suffix_for_the_name_of_an_input() {
             "impl<T> A<T> { fn a(&self) -> i32 { 1 } }"
         ),
         ["`input_name` is for the derive macros, not for `#[Object]`."]
+    );
+}
+
+/// The fields of its type are in the schema instead of a flattened argument.
+#[test]
+fn a_flattened_argument_has_nothing_to_say_about_itself() {
+    let no_use = |name: &str| {
+        format!(
+            "An argument with `flatten` has no use for `{name}`: the fields of its type are in the \
+             schema instead of it."
+        )
+    };
+    let marks = [
+        ("desc = \"b\"", "desc"),
+        ("default", "default"),
+        ("default_with = \"a()\"", "default_with"),
+        ("visible = false", "visible"),
+        ("inaccessible", "inaccessible"),
+        ("deprecation", "deprecation"),
+        ("tag = \"b\"", "tag"),
+        ("directive = a::apply()", "directive"),
+    ];
+    for kind in [
+        MacroKind::Object,
+        MacroKind::ComplexObject,
+        MacroKind::Subscription,
+    ] {
+        let of = |mark: &str, ty: &str| {
+            let item = format!(
+                "impl A {{ async fn a(&self, #[graphql(flatten, {mark})] b: {ty}) -> i32 {{ 0 }} }}"
+            );
+            errors(kind, "", &item)
+        };
+        assert_eq!(of("secret, process_with = \"f\"", "B"), [""; 0]);
+        for (mark, name) in marks.into_iter().chain([("name = \"c\"", "name")]) {
+            assert_eq!(of(mark, "B"), [no_use(name)], "{kind:?}: {mark}");
+        }
+        for text in ["&str", "Option<Cow<'_, str>>"] {
+            assert_eq!(
+                of("", text),
+                ["Only an input object has fields that can be flattened."],
+                "{kind:?}: {text}"
+            );
+        }
+    }
+    let interface = |mark: &str| {
+        let item = format!(
+            "#[graphql(field(name = \"a\", ty = \"i32\", arg(name = \"b\", ty = \"B\", flatten, {mark})))]
+             enum A {{ C(C) }}"
+        );
+        errors(MacroKind::Interface, "", &item)
+    };
+    assert_eq!(interface("secret"), [""; 0]);
+    for (mark, name) in marks {
+        assert_eq!(interface(mark), [no_use(name)], "{mark}");
+    }
+    let item = "fn a(#[graphql(flatten)] b: B) {}";
+    assert_eq!(
+        errors(MacroKind::Directive, "location = \"Field\"", item),
+        ["An argument of a directive cannot be flattened."]
     );
 }

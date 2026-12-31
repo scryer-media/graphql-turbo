@@ -80,6 +80,8 @@ fn add_with(
 pub enum InputMap {
     /// The arguments of the field in `field`.
     Field,
+    /// The same, where others are the fields of an input object, so one may be there twice.
+    FlatField,
     /// The arguments of a directive, in `args`.
     Directive,
     /// The fields of an input object, in `fields`.
@@ -132,15 +134,16 @@ impl InputValue<'_> {
         let default = self
             .computed_text(crate_name, &ty)
             .map(|text| code!([text] ::std::option::Option::Some(#text)));
-        let map = match map {
-            InputMap::Field => quote!(field.args_mut()),
-            InputMap::Directive => quote!(&mut args),
-            InputMap::Object => quote!(&mut fields),
+        let (add, map) = match map {
+            InputMap::Field => (quote!(add_input), quote!(field.args_mut())),
+            InputMap::FlatField => (quote!(add_arg), quote!(field)),
+            InputMap::Directive => (quote!(add_input), quote!(&mut args)),
+            InputMap::Object => (quote!(add_input), quote!(&mut fields)),
         };
         add_with(
             "arg",
-            code! {[crate_name, ty, map, name]
-                #crate_name::__private::add_input::<#ty>(#map, registry, #name)
+            code! {[crate_name, add, ty, map, name]
+                #crate_name::__private::#add::<#ty>(#map, registry, #name)
             },
             &[],
             vec![
@@ -156,6 +159,11 @@ impl InputValue<'_> {
             ],
         )
     }
+}
+
+/// The statement that makes the fields of an input object arguments of the field in `field`.
+pub fn register_flat_args(ty: &dyn ToTokens, secret: bool) -> TokenStream {
+    code!([ty, secret] registry.flatten_args::<#ty>(field, #secret);)
 }
 
 fn deprecated(crate_name: &syn::Path, deprecation: &Deprecation) -> Option<TokenStream> {

@@ -38,6 +38,12 @@ Nothing in this version asks an application on 2.0.0 for a change.
   with `SimpleObject`, `Union` or `Interface` on the same type, and in a `concrete`. On a
   generic type it is for every `concrete` that says nothing else. Both at once are a compile
   error.
+- `#[graphql(flatten)]` on an argument of a resolver makes the fields of its input object
+  arguments of the field, each with its own name, default, validators, description,
+  deprecation, visibility and directives: for `#[Object]`, `#[ComplexObject]`,
+  `#[Subscription]`, `batch` and `derived` fields, and in `arg(..)` of an `Interface`. A
+  guard and a `complexity` can use the object. Two arguments of one name are
+  `SchemaError::Duplicate`, and a oneof input object is the new `SchemaError::FlattenedOneof`.
 
 ## [2.0.0]
 

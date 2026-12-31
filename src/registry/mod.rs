@@ -43,8 +43,9 @@ use crate::parser::__private::plan::LaterDirective;
 #[cfg(feature = "resolvers")]
 use crate::parser::__private::plan::QueryField;
 use crate::{
-    Any, Context, CustomDirectiveFactory, ID, InputType, InputValueError, InputValueResult,
-    OutputType, Pos, Positioned, ScalarType, ServerResult, SubscriptionType, Value,
+    Any, Context, CustomDirectiveFactory, ID, InputObjectType, InputType, InputValueError,
+    InputValueResult, OutputType, Pos, Positioned, ScalarType, ServerResult, SubscriptionType,
+    Value,
     by_name::sort_map,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     int_width::InputRules,
@@ -59,7 +60,7 @@ pub(crate) mod macros {
     pub use super::{
         CacheControl, Deprecation, EntityParam, EnumBuilder, EnumValueDef, InputObjectBuilder,
         InterfaceBuilder, MetaDirective, MetaDirectiveInvocation, MetaField, MetaType, MetaTypeId,
-        ObjectBuilder, Registry, Text, UnionBuilder, add_directive_argument, add_input,
+        ObjectBuilder, Registry, Text, UnionBuilder, add_arg, add_directive_argument, add_input,
         enum_values, refuse_directive_argument, scalar_check,
         static_desc::{
             Both, Columns, DefaultValue, EnumDesc, EnumValues, FieldExtra, FieldList, FieldMore,
@@ -376,6 +377,22 @@ pub fn add_input<'a, T: InputType>(
     value.name_is_checked = true;
     value.set_is_secret(T::TYPE_REF.is_secret());
     value
+}
+
+/// The same for an argument of a field that has others which are the fields of an input
+/// object.
+#[doc(hidden)]
+pub fn add_arg<'a, T: InputType>(
+    field: &'a mut MetaField,
+    registry: &mut Registry,
+    name: &'static str,
+) -> &'a mut MetaInputValue {
+    if field.args().contains_key(name) {
+        registry.argument_clash(field.name(), name);
+        // It is not an error of the type as well.
+        field.args_mut().shift_remove(name);
+    }
+    add_input::<T>(field.args_mut(), registry, name)
 }
 
 type MetaVisibleFn = fn(&Context<'_>) -> bool;
@@ -1054,6 +1071,62 @@ impl Registry {
                 fields.insert(name, field);
             }
         }
+    }
+
+    /// Makes the fields of the input object `T` arguments of `field`. If the argument that
+    /// they are in is secret, each of them is.
+    #[doc(hidden)]
+    pub fn flatten_args<T: InputObjectType>(&mut self, field: &mut MetaField, is_secret: bool) {
+        let ty = self.create_fake_input_type::<T>();
+        self.flatten_into_args(ty, field, is_secret);
+    }
+
+    fn flatten_into_args(&mut self, ty: Option<MetaType>, field: &mut MetaField, is_secret: bool) {
+        let Some(ty) = ty else {
+            return;
+        };
+        let type_name = ty.name().to_owned();
+        let MetaType::InputObject {
+            input_fields,
+            oneof,
+            ..
+        } = ty
+        else {
+            return;
+        };
+        if oneof {
+            let at = SchemaCoordinate::Member {
+                ty: self.type_being_made(),
+                member: field.name(),
+            }
+            .to_string();
+            self.error
+                .get_or_insert(SchemaError::FlattenedOneof { at, ty: type_name });
+        }
+        for (name, mut value) in input_fields {
+            value.set_is_secret(value.is_secret() || is_secret);
+            if field.args().contains_key(&name) {
+                self.argument_clash(field.name(), &name);
+            }
+            field.args_mut().insert(name, value);
+        }
+    }
+
+    /// The name of the type that is being made.
+    fn type_being_made(&self) -> &str {
+        let making = self.recent.making.and_then(|at| self.types.get_index(at));
+        making.map_or("", |(name, _)| name)
+    }
+
+    /// Notes that a field of the type which is being made has two arguments of this name.
+    fn argument_clash(&mut self, field: &str, argument: &str) {
+        let at = SchemaCoordinate::Argument {
+            ty: self.type_being_made(),
+            field,
+            argument,
+        }
+        .to_string();
+        self.error.get_or_insert(SchemaError::Duplicate { at });
     }
 
     /// The fields of a merged object, whose members register themselves.

@@ -10,7 +10,9 @@ use crate::{
     args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
-    entry::{About, Field, FieldCode, InputMap, InputValue, calls, text_list, yes},
+    entry::{
+        About, Field, FieldCode, InputMap, InputValue, calls, register_flat_args, text_list, yes,
+    },
     output_type::OutputType,
     static_desc,
     utils::{
@@ -151,6 +153,11 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             decl_params.push(quote! { #ident: #ty });
             use_params.push(quote! { #ident });
 
+            arg.check_flatten(interface)?;
+            if arg.flatten {
+                schema_args.push(register_flat_args(&schema_type(ty), arg.secret));
+                continue;
+            }
             let name = interface_args
                 .rename_args
                 .rename(&arg.name, RenameTarget::Argument);
@@ -169,7 +176,10 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             };
             schema_args.push(value.register(
                 &crate_name,
-                InputMap::Field,
+                match args.iter().any(|arg| arg.flatten) {
+                    true => InputMap::FlatField,
+                    false => InputMap::Field,
+                },
                 &schema_type(ty),
                 arg.desc.as_ref().map(|desc| desc as &dyn ToTokens),
                 &gen_directive_calls(

@@ -8,8 +8,8 @@
 use std::{any::Any, borrow::Cow, future::Future, marker::PhantomData};
 
 use crate::{
-    Context, Error, Guard, InputType, JsonWriter, Name, OutputType, ServerError, ServerResult,
-    Value, base::ResolverError, hash::IndexMap, types::ShortScalar,
+    Context, Error, Guard, InputObjectType, InputType, JsonWriter, Name, OutputType, ServerError,
+    ServerResult, Value, base::ResolverError, hash::IndexMap, types::ShortScalar,
 };
 
 #[path = "../resolver_utils/enum.rs"]
@@ -44,7 +44,7 @@ pub(crate) mod macros {
         Returned, Subscribed, View, arg, arg_or, batch_objects, entity_param,
         r#enum::{EnumTable, EnumType, enum_name, enum_ref, enum_value},
         field_return::returns,
-        first_text, first_text_opt, first_text_opt_or, first_text_or, has_keys,
+        first_text, first_text_opt, first_text_opt_or, first_text_or, flat_arg, has_keys,
         input::{InputFieldValue, input_field, input_object, input_object_value, table_value},
         later,
         layout::{HeldColumns, ReadColumns, Reads, Shows, from_read, rejected},
@@ -367,6 +367,11 @@ pub fn arg<T: InputType>(ctx: &Context<'_>, _name: &str) -> Result<T, Box<Server
 
 #[doc(hidden)]
 pub fn arg_or<T: InputType>(ctx: &Context<'_>, _name: &str) -> Result<Option<T>, Box<ServerError>> {
+    ctx.never()
+}
+
+#[doc(hidden)]
+pub fn flat_arg<T: InputObjectType>(ctx: &Context<'_>) -> Result<T, Box<ServerError>> {
     ctx.never()
 }
 

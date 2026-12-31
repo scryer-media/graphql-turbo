@@ -664,3 +664,36 @@ fn a_suffix_makes_no_code() {
         );
     }
 }
+
+/// What the arguments are is read from the description of the type, so the resolver has a
+/// call and an entry in its table for all of them.
+#[test]
+fn a_flattened_argument_is_one_call() {
+    for kind in [
+        MacroKind::Object,
+        MacroKind::ComplexObject,
+        MacroKind::Subscription,
+    ] {
+        let of = |mark: &str| {
+            let item =
+                format!("impl A {{ async fn a(&self, {mark} b: B, c: i32) -> i32 {{ 0 }} }}");
+            text(kind, &item)
+        };
+        // This one is read alone too.
+        let (alone, flat) = (of("#[graphql(secret)]"), of("#[graphql(flatten)]"));
+        assert_eq!(flat.matches("flat_arg").count(), 1, "{kind:?}: {flat}");
+        assert!(!alone.contains("flat_arg"), "{kind:?}: {alone}");
+        assert!(!flat.contains("flatten_args"), "{kind:?}: {flat}");
+        assert_eq!(
+            flat.matches("async").count(),
+            alone.matches("async").count(),
+            "{kind:?}"
+        );
+        assert!(
+            flat.len() <= alone.len(),
+            "{kind:?}: {} {}",
+            flat.len(),
+            alone.len()
+        );
+    }
+}

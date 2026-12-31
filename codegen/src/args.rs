@@ -11,6 +11,7 @@ use crate::{
     attrs::{Data, Error, Fields, FromMeta, Ignored, NestedMeta, Result, attributes, read_choice},
     case,
     item::{self, Docs, Item, Ty},
+    utils::Text,
     validators::Validators,
 };
 
@@ -351,6 +352,7 @@ attributes! {
         inaccessible: bool,
         secret: bool,
         deprecation: Deprecation,
+        flatten: bool,
     }
     many {
         tags("tag"): String,
@@ -377,8 +379,44 @@ impl Argument {
             ("deprecation", self.deprecation.is_set()),
             ("tag", !self.tags.is_empty()),
             ("directive", !self.directives.is_empty()),
+            ("flatten", self.flatten),
         ])
     }
+
+    /// Refuses what is about an argument, for one that is not in the schema itself: the
+    /// fields of its type are.
+    pub fn check_flatten(&self, ident: &Ident, ty: &Type) -> syn::Result<()> {
+        if !self.flatten {
+            return Ok(());
+        }
+        if Text::of(ty).is_some() {
+            let message = "Only an input object has fields that can be flattened.";
+            return Err(syn::Error::new_spanned(ty, message));
+        }
+        let unused = first_set(&[
+            ("name", self.name.is_some()),
+            ("desc", self.desc.is_some()),
+            ("default", self.default.is_some()),
+            ("default_with", self.default_with.is_some()),
+            ("visible", self.visible.is_some()),
+            ("inaccessible", self.inaccessible),
+            ("deprecation", self.deprecation.is_set()),
+            ("tag", !self.tags.is_empty()),
+            ("directive", !self.directives.is_empty()),
+        ]);
+        match unused {
+            Some(name) => Err(no_use_flattened(ident, name)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn no_use_flattened(at: &Ident, name: &str) -> syn::Error {
+    let message = format!(
+        "An argument with `flatten` has no use for `{name}`: the fields of its type are in the \
+         schema instead of it."
+    );
+    syn::Error::new_spanned(at, message)
 }
 
 attributes! {
@@ -715,10 +753,31 @@ attributes! {
         inaccessible: bool,
         secret: bool,
         deprecation: Deprecation,
+        flatten: bool,
     }
     many {
         tags("tag"): String,
         directives("directive"): Expr,
+    }
+}
+
+impl InterfaceFieldArgument {
+    /// See [`Argument::check_flatten`]. The name says which argument it is.
+    pub fn check_flatten(&self, interface: &Ident) -> syn::Result<()> {
+        let unused = first_set(&[
+            ("desc", self.desc.is_some()),
+            ("default", self.default.is_some()),
+            ("default_with", self.default_with.is_some()),
+            ("visible", self.visible.is_some()),
+            ("inaccessible", self.inaccessible),
+            ("deprecation", self.deprecation.is_set()),
+            ("tag", !self.tags.is_empty()),
+            ("directive", !self.directives.is_empty()),
+        ]);
+        match unused.filter(|_| self.flatten) {
+            Some(name) => Err(no_use_flattened(interface, name)),
+            None => Ok(()),
+        }
     }
 }
 

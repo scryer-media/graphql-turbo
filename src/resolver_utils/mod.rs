@@ -86,7 +86,7 @@ pub(crate) mod macros {
             try_now_2, try_now_3, try_now_4,
         },
         object::{batch_objects, entity_param, has_keys},
-        output::{Call, List, Output, Returned, View, arg_or, now, object, try_now},
+        output::{Call, List, Output, Returned, View, arg_or, flat_arg, now, object, try_now},
         pinned::{later, try_later},
         scalar::{ScalarType, no_json},
         sent::{
