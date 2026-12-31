@@ -10,7 +10,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     fmt,
-    ops::Range,
+    ops::{Deref, Range},
 };
 
 use serde_core::{
@@ -47,16 +47,73 @@ pub struct Rendered(Box<Parts>);
 struct Parts {
     text: Vec<u8>,
     /// Values that belong in the text, by where they go. In order.
-    holes: Vec<Hole>,
+    holes: Holes,
     /// How much longer the JSON is than the text: it has the values above as well, but not
     /// the commas of [`JsonWriter::apart`].
     beside: isize,
     /// How much of all this was noted already, see [`JsonWriter::uncharged`].
     charged: usize,
+}
+
+// Every answer takes some of these, whether the text of any value is shared or not.
+const _: () = assert!(size_of::<Parts>() <= 2 * size_of::<Vec<u8>>() + 2 * size_of::<usize>());
+
+/// The values beside a text.
+#[derive(Clone)]
+enum Holes {
+    Own(Vec<Hole>),
     /// The text of all copies of this value, see [`ConstValue::share`]. Then there is
-    /// nothing else in here but how long it is, as that is all `beside`.
+    /// nothing else but how long it is, as that is all `beside`.
     #[cfg(feature = "shared-text")]
-    shared: Option<Arc<Vec<u8>>>,
+    Shared(Arc<Vec<u8>>),
+}
+
+impl Default for Holes {
+    fn default() -> Self {
+        Self::Own(Vec::new())
+    }
+}
+
+impl Holes {
+    #[cfg(not(feature = "shared-text"))]
+    #[inline]
+    fn list(&mut self) -> &mut Vec<Hole> {
+        let Self::Own(list) = self;
+        list
+    }
+
+    /// The list. One that had a text instead has none after this.
+    #[cfg(feature = "shared-text")]
+    #[inline]
+    fn list(&mut self) -> &mut Vec<Hole> {
+        loop {
+            match *self {
+                Self::Own(ref mut list) => return list,
+                Self::Shared(_) => *self = Self::default(),
+            }
+        }
+    }
+
+    fn memory(&self) -> usize {
+        match self {
+            Self::Own(list) => list.capacity() * size_of::<Hole>(),
+            #[cfg(feature = "shared-text")]
+            Self::Shared(_) => 0,
+        }
+    }
+}
+
+impl Deref for Holes {
+    type Target = [Hole];
+
+    #[inline]
+    fn deref(&self) -> &[Hole] {
+        match self {
+            Self::Own(list) => list,
+            #[cfg(feature = "shared-text")]
+            Self::Shared(_) => &[],
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -75,15 +132,16 @@ impl Parts {
     /// The text that it has together with others.
     #[inline]
     fn shared(&self) -> Option<&[u8]> {
-        #[cfg(feature = "shared-text")]
-        return self.shared.as_ref().map(|text| text.as_slice());
-        #[cfg(not(feature = "shared-text"))]
-        None
+        match &self.holes {
+            Holes::Own(_) => None,
+            #[cfg(feature = "shared-text")]
+            Holes::Shared(text) => Some(text),
+        }
     }
 
     /// How much memory there is for text and holes.
     fn memory(&self) -> usize {
-        self.text.capacity() + self.holes.capacity() * size_of::<Hole>()
+        self.text.capacity() + self.holes.memory()
     }
 
     fn len(&self) -> usize {
@@ -270,7 +328,7 @@ impl Rendered {
             let (holes, end) = (rendered.0.holes.len(), rendered.0.text.len());
             rendered.write_range(at + 1..holes, from..end, &mut after);
             afters.push(after);
-            if let Some(ConstValue::Rendered(inner)) = rendered.0.holes[at].value.take() {
+            if let Some(ConstValue::Rendered(inner)) = rendered.0.holes.list()[at].value.take() {
                 rendered = inner;
             }
         }
@@ -715,7 +773,7 @@ impl JsonWriter {
     /// Makes room for `holes` more values that are not there yet.
     #[doc(hidden)]
     pub fn reserve_holes(&mut self, holes: usize) {
-        self.0.0.holes.reserve_exact(holes);
+        self.0.0.holes.list().reserve_exact(holes);
     }
 
     /// A writer with room for `capacity` bytes.
@@ -897,7 +955,7 @@ impl JsonWriter {
         parts.text.truncate(mark.text);
         if mark.holes < parts.holes.len() {
             parts.beside -= length_of(&parts.holes[mark.holes..]).cast_signed();
-            parts.holes.truncate(mark.holes);
+            parts.holes.list().truncate(mark.holes);
         }
     }
 
@@ -914,11 +972,11 @@ impl JsonWriter {
             let beside = length_of(holes).cast_signed();
             parts.beside -= beside;
             new.0.0.beside = beside;
-            let holes = parts.holes.drain(mark.holes..).map(|hole| Hole {
+            let holes = parts.holes.list().drain(mark.holes..).map(|hole| Hole {
                 at: hole.at - mark.text,
                 value: hole.value,
             });
-            new.0.0.holes.extend(holes);
+            new.0.0.holes.list().extend(holes);
         }
         parts.text.truncate(mark.text);
         new.0.0.charged = parts.take_charged(new.0.0.len());
@@ -928,11 +986,13 @@ impl JsonWriter {
     /// Leaves a place for a value that is not there yet, and says which.
     #[doc(hidden)]
     pub fn hole(&mut self) -> usize {
-        self.0.0.holes.push(Hole {
-            at: self.0.0.text.len(),
+        let parts = &mut *self.0.0;
+        let holes = parts.holes.list();
+        holes.push(Hole {
+            at: parts.text.len(),
             value: None,
         });
-        self.0.0.holes.len() - 1
+        holes.len() - 1
     }
 
     /// Puts a value in the place left for it.
@@ -941,7 +1001,7 @@ impl JsonWriter {
         let parts = &mut *self.0.0;
         parts.beside += value.json_len().cast_signed();
         parts.charged += value.charged();
-        parts.holes[hole].value = Some(value);
+        parts.holes.list()[hole].value = Some(value);
     }
 
     /// How much there is that [`JsonWriter::charge`] was not called for.
@@ -1053,7 +1113,7 @@ impl JsonWriter {
             let beside = length_of(holes);
             out.beside += beside.cast_signed();
             len += beside;
-            out.holes.extend(holes.iter().map(|hole| Hole {
+            out.holes.list().extend(holes.iter().map(|hole| Hole {
                 at: hole.at - from.text + text,
                 value: hole.value.clone(),
             }));
@@ -1101,10 +1161,12 @@ impl JsonWriter {
         let at = out.text.len();
         out.text.extend_from_slice(&parts.text);
         if !parts.holes.is_empty() {
-            out.holes.extend(parts.holes.drain(..).map(|hole| Hole {
-                at: at + hole.at,
-                value: hole.value,
-            }));
+            out.holes
+                .list()
+                .extend(parts.holes.list().drain(..).map(|hole| Hole {
+                    at: at + hole.at,
+                    value: hole.value,
+                }));
             out.beside += parts.beside;
         }
         out.charged += parts.charged;
@@ -1122,8 +1184,10 @@ impl JsonWriter {
 /// Keeps a buffer that nothing needs any more for [`JsonWriter::with_capacity`].
 /// Those of the values beside its text are kept as well.
 fn keep_spare(mut parts: Box<Parts>) {
-    if !parts.holes.is_empty() {
-        keep_holes(&mut parts.holes);
+    // One that has a text together with others lets go of it here.
+    let holes = parts.holes.list();
+    if !holes.is_empty() {
+        keep_holes(holes);
     }
     let memory = parts.memory();
     if parts.text.capacity() > SPARE_TEXT || memory - parts.text.capacity() > SPARE_HOLES {
@@ -1132,10 +1196,6 @@ fn keep_spare(mut parts: Box<Parts>) {
     parts.text.clear();
     parts.beside = 0;
     parts.charged = 0;
-    #[cfg(feature = "shared-text")]
-    {
-        parts.shared = None;
-    }
     SPARE.with(|spare| {
         let mut spare = spare.borrow_mut();
         if spare.parts.len() < SPARE_MAX && spare.bytes + memory <= SPARE_ALL {
@@ -1272,7 +1332,7 @@ impl ConstValue {
     #[must_use]
     pub fn share(self) -> Self {
         match self {
-            Self::Rendered(rendered) if rendered.0.shared.is_none() => {
+            Self::Rendered(rendered) if rendered.0.shared().is_none() => {
                 let mut text = match rendered.0.holes.is_empty() {
                     true => rendered.take_text(),
                     false => rendered.into_text(Cow::Borrowed(&[]), &[]),
@@ -1281,7 +1341,7 @@ impl ConstValue {
                 text.shrink_to_fit();
                 Self::Rendered(Rendered(Box::new(Parts {
                     beside: text.len().cast_signed(),
-                    shared: Some(Arc::new(text)),
+                    holes: Holes::Shared(Arc::new(text)),
                     ..Parts::default()
                 })))
             }
