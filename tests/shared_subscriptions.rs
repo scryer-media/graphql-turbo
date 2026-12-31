@@ -89,6 +89,10 @@ struct Viewer(&'static str);
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Tenant(&'static str);
 
+/// Who has signed in.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct User(u32);
+
 /// What is made for each resolution.
 struct Made(String);
 
@@ -287,8 +291,12 @@ impl Subscription {
     }
 
     #[graphql(shared)]
-    async fn topic(&self, id: i32) -> SharedStream<Job> {
-        self.0.topics.subscribe(&id)
+    async fn topic(&self, ctx: &Context<'_>, id: i32) -> SharedStream<Job> {
+        let stream = self.0.topics.subscribe(&id);
+        match ctx.data_opt::<User>() {
+            Some(user) => stream.for_client(user.clone()),
+            None => stream,
+        }
     }
 
     #[graphql(shared, guard = is_admin)]
@@ -1370,10 +1378,15 @@ struct Client {
 
 impl Client {
     fn new(test: &Test) -> Self {
+        Self::with(test, Data::default())
+    }
+
+    fn with(test: &Test, data: Data) -> Self {
         let (sender, receiver) = futures_channel::mpsc::unbounded();
         let messages = receiver.chain(stream::pending());
         let protocol = WebSocketProtocols::GraphqlTransportWs;
         let socket = Socket::new(test.schema.clone(), messages, protocol);
+        let socket = socket.connection_data(data);
         let mut client = Self { socket, sender };
         client.say(serde_json::json!({ "type": "connection_init" }));
         assert_eq!(sent(&mut client.socket).len(), 1);
@@ -1445,6 +1458,53 @@ fn a_connection_that_left_makes_others() {
     assert_eq!(first.subscribe(104, &group(104)), 0);
     assert_eq!(second.subscribe(105, &group(105)), 0);
     assert_eq!((test.hubs.jobs.stats().groups, alone()), (4, 2));
+}
+
+/// The application says who a client is that the hub does not know.
+#[test]
+fn a_client_without_a_connection_makes_few_of_the_topics() {
+    let options = SharedOptions::new(8, Lag::Skip).max_topics(100);
+    let test = Test::with(options, |schema| schema);
+    let subscribe = |user, id| {
+        let query = format!("subscription {{ topic(id: {id}) {{ number }} }}");
+        let request = Request::new(query).data(User(user));
+        test.schema.execute_stream(request).boxed()
+    };
+    let refused = |responses: &mut BoxStream<'static, Response>| {
+        let response = poll(responses)?;
+        let code = &response.errors[0].code;
+        assert_eq!(*code, Some(ErrorCode::TooManySubscriptionTopics));
+        assert!(matches!(responses.next().now_or_never(), Some(None)));
+        Some(())
+    };
+    let mut first = Vec::from_iter((0..16).map(|id| subscribe(1, id)));
+    assert!(first.iter_mut().all(|one| refused(one).is_none()));
+    assert!(refused(&mut subscribe(1, 16)).is_some());
+    assert_eq!(test.hubs.topics.stats().topics, 16);
+    // Another one has room, and the first one can go where that is.
+    let mut other = subscribe(2, 16);
+    assert!(refused(&mut other).is_none());
+    assert!(refused(&mut subscribe(1, 16)).is_none());
+    // What it has left does not count.
+    first.pop();
+    assert!(refused(&mut subscribe(1, 17)).is_none());
+    // Over WebSockets it is the same client on each connection.
+    let mut data = Data::default();
+    data.insert(User(1));
+    let mut client = Client::with(&test, data);
+    let topic = |id| format!("subscription {{ topic(id: {id}) {{ number }} }}");
+    assert_eq!(client.subscribe(1, &topic(18)), 0);
+    assert_eq!(client.subscribe(2, &topic(19)), 1);
+    client.complete(1);
+    // The last one says who a stream is for.
+    let stream = |id| test.hubs.topics.subscribe(&id).for_client(User(1));
+    let mut full = stream(19);
+    assert!(refused(&mut subscribe(1, 20)).is_some());
+    full = full.for_client(User(3));
+    assert!(refused(&mut subscribe(1, 20)).is_none());
+    assert!(full.next().now_or_never().is_none());
+    let _last = stream(20);
+    assert!(stream(21).next().now_or_never().unwrap().unwrap().is_err());
 }
 
 /// Nor does it use up the topics.

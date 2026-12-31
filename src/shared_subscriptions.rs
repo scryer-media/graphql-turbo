@@ -125,8 +125,8 @@
 //!   one that can take an input with a guard, or a field with a directive other than `@skip`
 //!   and `@include`;
 //! - its topic has as many groups in its scope as [`SharedOptions::max_groups`] allows, or as
-//!   many scopes as [`SharedOptions::max_scopes`] does, or its WebSocket connection is in as
-//!   many as it may make;
+//!   many scopes as [`SharedOptions::max_scopes`] does, or its WebSocket connection, or the
+//!   client of [`SharedStream::for_client`], is in as many as it may make;
 //! - its document is not one that others may have too, or it came with files;
 //! - the schema has an extension that does not say that events may be shared.
 //!
@@ -268,6 +268,37 @@ impl<T> SharedStream<T> {
             member,
             events: PhantomData,
         }
+    }
+
+    /// Says which client the subscription is for, such as the user who is signed in. It counts
+    /// for that client in [`SharedOptions::max_topics`] and [`SharedOptions::max_groups`], and
+    /// not for its WebSocket connection.
+    ///
+    /// The hub knows no other client than a WebSocket connection. **Subscriptions over plain
+    /// HTTP, as with server-sent events or a multipart response, are each on their own to it.**
+    /// So without this, one client can take all of the topics there. The key must be one that a
+    /// client cannot choose: what the application found out when it signed in, or its address
+    /// if that is known for sure, and not a header that it sends.
+    ///
+    /// A client that has its share cannot make another topic. Then this stream has only an
+    /// error, and a field with `#[graphql(shared)]` fails with it, with the code
+    /// [`TooManySubscriptionTopics`](crate::ErrorCode::TooManySubscriptionTopics). This does not
+    /// bound how many subscriptions a client has to topics where others are, or to one topic.
+    ///
+    /// The answers are the same, and are shared with other clients as before: for that there is
+    /// `subscribe_scoped`. Keys of different types are different clients. They are compared and
+    /// hashed while the hub is locked, so their `Eq` and `Hash` must not use the hub.
+    ///
+    /// ```ignore
+    /// let user: &UserId = ctx.data()?;
+    /// Ok(self.topics.subscribe(&id).for_client(user.clone()))
+    /// ```
+    pub fn for_client<C>(mut self, client: C) -> Self
+    where
+        C: Eq + std::hash::Hash + Send + Sync + 'static,
+    {
+        self.member.set_client(ConflationKey::new(client));
+        self
     }
 }
 

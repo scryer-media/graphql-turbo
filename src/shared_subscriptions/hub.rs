@@ -131,7 +131,8 @@ impl<T> SharedOptions<T> {
     /// then has a topic for each key that an event was sent to. These count for
     /// [`max_topics`](Self::max_topics) too. If there are as many, the one without subscribers
     /// that was not used for the longest time is forgotten with its events, and if all have
-    /// subscribers, an event for another key is not kept.
+    /// subscribers, an event for another key is not kept. So clients that subscribe to many keys
+    /// can have events forgotten, see there.
     pub const fn replay(mut self) -> Self {
         self.replay = true;
         self
@@ -263,6 +264,11 @@ impl<T> SharedOptions<T> {
     /// many topics, rounded up, or in 16 if that is more, makes no other one: there its
     /// subscriptions to a field with `#[graphql(shared)]` fail with the same code. It can still go
     /// to any where somebody else is. What it has left does not count.
+    ///
+    /// **A client that subscribes over plain HTTP is not known to the hub**, so nothing keeps it
+    /// from taking all of the topics, nor from having those without subscribers make room. Say
+    /// who it is with [`SharedStream::for_client`], and bound the requests of a client in front
+    /// of the server, or do not let anyone subscribe to a key that does not exist.
     ///
     /// The events of all these topics can be there at once: up to the capacity in each, or up to
     /// `max_keys` with [`Delivery::latest_by_key`]. Only the answers have a bound for all of the

@@ -231,6 +231,15 @@ A topic keeps the answers with their events, up to `SharedOptions::max_bytes`, w
 
 A `SharedTopics` has a topic for a key only while someone is subscribed to it, and at most `max_topics` of them, which is 10,000 by default. More are refused with `TOO_MANY_SUBSCRIPTION_TOPICS`. So is a new one for a WebSocket connection that is in a 32nd of so many topics, or in 16 if that is more. It can still subscribe to a topic where somebody else is, and one that it has left does not count.
 
+A hub knows no other client than a WebSocket connection. Over plain HTTP, as with server-sent events or a multipart response, one client could take all of the topics, or have the events that `replay` keeps forgotten. Say who it is, and the same limits hold for it, over all of its connections:
+
+```rust,ignore
+let user: &UserId = ctx.data()?;
+Ok(self.topics.subscribe(&id).for_client(user.clone()))
+```
+
+Take what your application found out when the client signed in, not a header that anyone can choose. This bounds the topics and groups of a client, and not its subscriptions: do that in front of the server. And refuse a key that does not exist before you subscribe to it.
+
 `send` returns how many subscribers the event is for, or `NotSent::Closed` with the event after `close`. **Close a hub that a schema has, as in the example, when the application stops or has no more events.** Then the streams of the subscribers end once they have what was sent, and a new subscription fails with `SUBSCRIPTION_CLOSED`. To drop your own handle is not enough: a running subscription keeps its schema, and so the hub in it. `SharedTopics::close_topic` ends the subscriptions to one key, which can be used again.
 
 - A resolver with side effects runs once for all who share the event.

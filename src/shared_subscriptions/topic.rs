@@ -959,14 +959,27 @@ impl Member {
         }
     }
 
-    /// Says which WebSocket connection it is of. Fails if that is in too many of the topics to
-    /// make another one.
+    /// Says which WebSocket connection it is of, and counts for that unless it is known for whom
+    /// it does. Fails if that is in too many of the topics to make another one.
     pub(crate) fn set_connection(&mut self, connection: &Arc<Connection>) -> Result<(), Error> {
         let MemberState::In(joined) = &mut self.0 else {
             return Ok(());
         };
         joined.connection = Some(connection.clone());
-        joined.count_for(Client::connection(connection.clone()))
+        match joined.client {
+            Some(_) => Ok(()),
+            None => joined.count_for(Client::Connection(connection.clone())),
+        }
+    }
+
+    /// Counts for this client from here on. Only gets an error if that is in too many of the
+    /// topics to make another one.
+    pub(super) fn set_client(&mut self, client: ConflationKey) {
+        if let MemberState::In(joined) = &mut self.0
+            && let Err(err) = joined.count_for(Client::Named(client))
+        {
+            self.0 = MemberState::Failed(Some(err));
+        }
     }
 
     /// Makes it one of the group with this key, whose first member makes the resolver.
@@ -1022,9 +1035,18 @@ impl Member {
 }
 
 impl Joined {
+    /// It is in no group yet.
     fn count_for(&mut self, client: Client) -> Result<(), Error> {
+        let mut after = After::default();
+        let before = self.client.take();
         let clients = self.topic.among.as_ref().map(|among| &among.clients);
-        self.topic.state().come(&client, clients)?;
+        {
+            let mut state = self.topic.state();
+            if let Some(before) = before {
+                state.go(before, &mut after);
+            }
+            state.come(&client, clients)?;
+        }
         self.client = Some(client);
         Ok(())
     }

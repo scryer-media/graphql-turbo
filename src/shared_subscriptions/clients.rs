@@ -17,22 +17,28 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use super::pace::ConflationKey as Key;
 use crate::{budget::connection::Connection, hash::HashMap};
 
-/// Who a subscriber is of: a WebSocket connection. Its address is not that of another one for
-/// as long as this is there.
+/// Who a subscriber is of.
 #[derive(Clone)]
-pub(super) struct Client(Arc<Connection>);
-
-impl Client {
-    pub(super) const fn connection(connection: Arc<Connection>) -> Self {
-        Self(connection)
-    }
+pub(super) enum Client {
+    /// A WebSocket connection. Its address is not that of another one for as long as this is
+    /// there.
+    Connection(Arc<Connection>),
+    /// Who the application says it is, see [`SharedStream::for_client`].
+    ///
+    /// [`SharedStream::for_client`]: super::SharedStream::for_client
+    Named(Key),
 }
 
 impl PartialEq for Client {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        match (self, other) {
+            (Self::Connection(one), Self::Connection(other)) => Arc::ptr_eq(one, other),
+            (Self::Named(one), Self::Named(other)) => one == other,
+            (Self::Connection(_), Self::Named(_)) | (Self::Named(_), Self::Connection(_)) => false,
+        }
     }
 }
 
@@ -40,7 +46,10 @@ impl Eq for Client {}
 
 impl Hash for Client {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(&self.0).addr().hash(state);
+        match self {
+            Self::Connection(connection) => Arc::as_ptr(connection).addr().hash(state),
+            Self::Named(key) => key.hash(state),
+        }
     }
 }
 
