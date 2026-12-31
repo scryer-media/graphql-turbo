@@ -185,11 +185,16 @@ impl<T> SharedOptions<T> {
     /// How long the answers may be together that a topic keeps for subscribers that have yet to
     /// take them, in bytes of JSON. The default is 64 MiB. No memory is reserved.
     ///
-    /// If they are longer, the topic lets go of its oldest events, and [`Lag`] says what becomes
-    /// of the subscribers that needed them. The last event is always kept, with an answer for
-    /// each group, so this alone can be longer. The events themselves are not counted, only by
-    /// the capacity. With [`Delivery::latest_by_key`] it is the oldest events with answers that
-    /// go.
+    /// If they are longer, the topic lets go of answers, and never of an event: how many events
+    /// there are is up to the capacity, or to the `max_keys` of [`Delivery::latest_by_key`]. A
+    /// subscriber that comes to an event whose answer is gone has it resolved once more, together
+    /// with those of its group that come to it at the same time. So a resolver may run more than
+    /// once for a group, but not more often than once for each of its members.
+    ///
+    /// The groups of a topic share the room. It is the group with the most in it that loses its
+    /// oldest answer. With `n` groups, one that has no more than an `n`th of the room loses
+    /// none, whatever the others ask for. An answer that is longer than all of the room is given
+    /// to those who wait for it, and not kept.
     pub const fn max_bytes(mut self, bytes: usize) -> Self {
         self.max_bytes = bytes;
         self

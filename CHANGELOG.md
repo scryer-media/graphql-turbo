@@ -163,9 +163,11 @@ reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDD
   `SharedOptions::data` makes as data. Those of a shared event have no data of a request or a
   connection, so a resolver that reads such data needs `shared = false`. A hub takes a spawner
   and a timer, as a `DataLoader` does. A shared event is resolved on a task of its own. If a
-  resolver panics there, each subscriber gets an error for that event, and the next one. The number of events that are kept, the bytes of their answers, and
-  the number of groups and of topics are bounded, and `Lag` says what becomes of a subscriber
-  that is too far behind. `send` returns `Sent`, which says how many subscribers
+  resolver panics there, each subscriber gets an error for that event, and the next one. The
+  number of events that are kept, the bytes of their answers, and the number of groups and of
+  topics are bounded, and `Lag` says what becomes of a subscriber that is too far behind. If the
+  answers are too long together, the group with the most lets go of its oldest one, and a slow
+  subscriber has that event resolved once more. `send` returns `Sent`, which says how many subscribers
   an event is for, or `NotSent` with the event. `close` ends the streams of a hub, which a hub
   in a schema needs, and `SharedTopics::close_topic` those of one key. `stats` returns
   how many topics, groups and subscribers there are, and how many of these share nothing.

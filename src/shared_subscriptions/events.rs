@@ -15,17 +15,22 @@
 //! How far a subscriber is says its [`Reader`]. An event is there until all have taken it,
 //! unless the topic keeps it for those who come later.
 //!
+//! The answers of the groups are with the events, and their bytes are bounded by [`Answers`].
+//! If they are too long, an answer goes, and its event stays: the members of the group that have
+//! yet to take it have it resolved once more. So no group and no scope has fewer events because
+//! of what another one asks for.
+//!
 //! [`Delivery::Every`]: super::Delivery::Every
 //! [`Delivery::Latest`]: super::Delivery::Latest
 //! [`Delivery::LatestByKey`]: super::Delivery::LatestByKey
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    mem::take,
+    collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
 
 use super::{
+    answers::{AnswerOf, Answers},
     delivery::{Line, Mode},
     pace::ConflationKey,
     topic::Resolution,
@@ -40,16 +45,13 @@ pub(super) struct Entry {
     /// By the numbers of the groups. The place of one whose members all took the event stays,
     /// so that nothing is moved for it.
     slots: Vec<Slot>,
-    /// How long the answers in the slots are.
-    bytes: usize,
 }
 
 struct Slot {
     group: u64,
     left: usize,
+    /// `None` if no member asked for it yet, or if there was no room to keep it.
     resolution: Option<Arc<Resolution>>,
-    /// How long the answer is, once it is there.
-    bytes: usize,
     /// The answer is not one for those who come later.
     has_failed: bool,
 }
@@ -60,8 +62,23 @@ impl Slot {
             group,
             left,
             resolution: None,
-            bytes: 0,
             has_failed: false,
+        }
+    }
+}
+
+impl Slot {
+    const fn answer(&self, event: u64) -> AnswerOf {
+        AnswerOf {
+            group: self.group,
+            event,
+        }
+    }
+
+    fn release(&mut self, number: u64, answers: &mut Answers, dropped: &mut Dropped) {
+        if let Some(resolution) = self.resolution.take() {
+            answers.remove(self.answer(number));
+            dropped.resolutions.push(resolution);
         }
     }
 }
@@ -86,7 +103,6 @@ impl Entry {
             event,
             left: members,
             slots: groups.map(|(group, left)| Slot::new(group, left)).collect(),
-            bytes: 0,
         }
     }
 
@@ -110,13 +126,19 @@ impl Entry {
     }
 
     /// Lets go of the answers that nobody has yet to take.
-    fn release(&mut self, bytes: &mut usize, dropped: &mut Dropped) {
+    fn release(&mut self, number: u64, answers: &mut Answers, dropped: &mut Dropped) {
         for slot in &mut self.slots {
             if slot.left == 0 {
-                let of_slot = take(&mut slot.bytes);
-                self.bytes -= of_slot;
-                *bytes -= of_slot;
-                dropped.resolutions.extend(slot.resolution.take());
+                slot.release(number, answers, dropped);
+            }
+        }
+    }
+
+    /// The event is let go of, with its answers.
+    fn gone(&self, number: u64, answers: &mut Answers) {
+        for slot in &self.slots {
+            if slot.resolution.is_some() {
+                answers.remove(slot.answer(number));
             }
         }
     }
@@ -159,9 +181,8 @@ struct Waiting {
 pub(super) struct Events {
     /// The number of the next event.
     end: u64,
-    /// How long the answers are that are kept with the events.
-    bytes: usize,
-    max_bytes: usize,
+    /// Those that are kept with the events.
+    answers: Answers,
     /// The newest event, or that of each key, stays for those who come later.
     replay: bool,
     kept: Kept,
@@ -189,8 +210,6 @@ struct Latest {
     /// The numbers of the keys, by those of their events. So the first one had no event for
     /// the longest time.
     order: BTreeMap<u64, u64>,
-    /// The numbers of the events that have, or had, an answer.
-    with_bytes: BTreeSet<u64>,
     /// The number of the last key.
     last_key: u64,
     /// How many events there were that some member had yet to take when they were let go of.
@@ -215,8 +234,7 @@ impl Events {
         };
         Self {
             end: 0,
-            bytes: 0,
-            max_bytes,
+            answers: Answers::new(max_bytes),
             replay,
             kept: match mode {
                 Mode::Every => in_order(capacity, false),
@@ -226,7 +244,6 @@ impl Events {
                     keys: HashMap::default(),
                     newest: HashMap::default(),
                     order: BTreeMap::new(),
-                    with_bytes: BTreeSet::new(),
                     last_key: 0,
                     losses: 0,
                     lost_before: 0,
@@ -279,18 +296,19 @@ impl Events {
     /// Takes an event that is sent, with its key if the events have any.
     pub(super) fn add(&mut self, key: &ConflationKey, entry: Entry, dropped: &mut Dropped) {
         let number = self.end;
+        let answers = &mut self.answers;
         match &mut self.kept {
             Kept::InOrder {
                 entries, capacity, ..
             } => {
                 if entries.len() >= *capacity {
-                    drop_first(entries, &mut self.bytes, dropped);
+                    drop_first(entries, number, answers, dropped);
                 }
                 // What is kept for those who come later is only the newest one.
                 if self.replay
                     && let Some(newest) = entries.back_mut()
                 {
-                    newest.release(&mut self.bytes, dropped);
+                    newest.release(number.saturating_sub(1), answers, dropped);
                 }
                 entries.push_back(entry);
             }
@@ -301,7 +319,7 @@ impl Events {
                     Some(id) => *id,
                     None => {
                         if latest.newest.len() >= latest.max_keys {
-                            latest.drop_first(&mut self.bytes, dropped);
+                            latest.drop_first(answers, dropped);
                         }
                         latest.last_key += 1;
                         latest.keys.insert(key.clone(), latest.last_key);
@@ -316,8 +334,7 @@ impl Events {
                 latest.order.insert(number, id);
                 if let Some(older) = latest.newest.insert(id, newest) {
                     latest.order.remove(&older.number);
-                    latest.with_bytes.remove(&older.number);
-                    self.bytes -= older.entry.bytes;
+                    older.entry.gone(older.number, answers);
                     dropped.keys.push(older.key);
                     dropped.entries.push(older.entry);
                 }
@@ -385,7 +402,7 @@ impl Events {
     /// Counts one member less that has yet to take an event. What the group came to goes with
     /// its last member, unless it is kept for those who come later.
     pub(super) fn take(&mut self, number: u64, group: Option<u64>, dropped: &mut Dropped) {
-        let (replay, mut bytes) = (self.replay, self.bytes);
+        let replay = self.replay;
         let is_newest = match &self.kept {
             Kept::InOrder { .. } => number + 1 == self.end,
             Kept::ByKey(_) => true,
@@ -393,14 +410,18 @@ impl Events {
         let Some(entry) = self.get(number) else {
             return;
         };
-        entry.take(group, replay && is_newest, &mut bytes, dropped);
+        let answer = entry.take(group, replay && is_newest);
         let is_done = entry.left == 0 && !replay;
-        self.bytes = bytes;
+        if let Some((answer, group)) = answer {
+            let event = number;
+            self.answers.remove(AnswerOf { group, event });
+            dropped.resolutions.push(answer);
+        }
         match &mut self.kept {
             Kept::InOrder { .. } => self.drain(dropped),
             Kept::ByKey(latest) => {
                 if is_done {
-                    latest.remove(number, &mut self.bytes, dropped);
+                    latest.remove(number, &mut self.answers, dropped);
                 }
             }
         }
@@ -455,30 +476,35 @@ impl Events {
         if !self.replay {
             return;
         }
-        let bytes = &mut self.bytes;
-        let forget = |entry: &mut Entry| {
+        let answers = &mut self.answers;
+        let mut forget = |number: u64, entry: &mut Entry| {
             let slots = &mut entry.slots;
             if let Ok(at) = slots.binary_search_by_key(&group, |slot| slot.group) {
-                let slot = slots.remove(at);
+                let mut slot = slots.remove(at);
                 if slots.is_empty() {
                     *slots = Vec::new();
                 }
-                entry.bytes -= slot.bytes;
-                *bytes -= slot.bytes;
-                dropped.resolutions.extend(slot.resolution);
+                slot.release(number, answers, dropped);
             }
         };
         match &mut self.kept {
-            Kept::InOrder { entries, .. } => entries.iter_mut().for_each(forget),
+            Kept::InOrder { entries, .. } => {
+                let first = self.end - entries.len() as u64;
+                for (number, entry) in (first..).zip(entries) {
+                    forget(number, entry);
+                }
+            }
             Kept::ByKey(latest) => {
-                let newest = latest.newest.values_mut();
-                newest.map(|newest| &mut newest.entry).for_each(forget);
+                for newest in latest.newest.values_mut() {
+                    forget(newest.number, &mut newest.entry);
+                }
             }
         }
     }
 
     /// Takes note of what an event came to for a group. If the answers are too long together,
-    /// the oldest events go that have any, but not the last of these.
+    /// some of them go, see [`Answers`], and maybe this one. Who waits for it already has it in
+    /// any case.
     pub(super) fn resolved(
         &mut self,
         number: u64,
@@ -500,21 +526,17 @@ impl Events {
         if slot.resolution.is_none() {
             return;
         }
-        slot.bytes = outcome.bytes;
-        entry.bytes += outcome.bytes;
-        self.bytes += outcome.bytes;
-        match &mut self.kept {
-            Kept::InOrder { entries, .. } => {
-                while self.bytes > self.max_bytes && entries.len() > 1 {
-                    drop_first(entries, &mut self.bytes, dropped);
-                }
-            }
-            Kept::ByKey(latest) => {
-                latest.with_bytes.insert(number);
-                while self.bytes > self.max_bytes && latest.with_bytes.len() > 1 {
-                    latest.drop_bytes(&mut self.bytes, dropped);
-                }
-            }
+        let answer = slot.answer(number);
+        let mut too_long = match self.answers.add(answer, outcome.bytes) {
+            true => self.answers.too_long(),
+            false => Some(answer),
+        };
+        while let Some(AnswerOf { group, event }) = too_long {
+            let slot = self.get(event).and_then(|entry| entry.slot(group));
+            dropped
+                .resolutions
+                .extend(slot.and_then(|slot| slot.resolution.take()));
+            too_long = self.answers.too_long();
         }
     }
 
@@ -522,23 +544,24 @@ impl Events {
     pub(super) fn end_replay(&mut self, dropped: &mut Dropped) {
         self.replay = false;
         self.drain(dropped);
-        let bytes = &mut self.bytes;
+        let answers = &mut self.answers;
         match &mut self.kept {
             Kept::InOrder { entries, .. } => {
-                for entry in entries {
-                    entry.release(bytes, dropped);
+                let first = self.end - entries.len() as u64;
+                for (number, entry) in (first..).zip(entries) {
+                    entry.release(number, answers, dropped);
                 }
             }
             Kept::ByKey(latest) => {
                 let mut taken = Vec::new();
                 for newest in latest.newest.values_mut() {
-                    newest.entry.release(bytes, dropped);
+                    newest.entry.release(newest.number, answers, dropped);
                     if newest.entry.left == 0 {
                         taken.push(newest.number);
                     }
                 }
                 for number in taken {
-                    latest.remove(number, bytes, dropped);
+                    latest.remove(number, answers, dropped);
                 }
             }
         }
@@ -552,7 +575,7 @@ impl Events {
         };
         let least = usize::from(self.replay);
         while entries.len() > least && entries.front().is_some_and(|entry| entry.left == 0) {
-            drop_first(entries, &mut self.bytes, dropped);
+            drop_first(entries, self.end, &mut self.answers, dropped);
         }
         if entries.is_empty() {
             *entries = VecDeque::new();
@@ -561,26 +584,29 @@ impl Events {
 }
 
 impl Entry {
-    fn take(&mut self, group: Option<u64>, keeps: bool, bytes: &mut usize, dropped: &mut Dropped) {
+    /// Gives the answer of the group that nobody is to have any more, if there is one.
+    fn take(&mut self, group: Option<u64>, keeps: bool) -> Option<(Arc<Resolution>, u64)> {
         self.left = self.left.saturating_sub(1);
-        let Some(slot) = group.and_then(|group| self.slot(group)) else {
-            return;
-        };
+        let slot = self.slot(group?)?;
         slot.left = slot.left.saturating_sub(1);
         if slot.left > 0 || (keeps && !slot.has_failed) {
-            return;
+            return None;
         }
-        let of_slot = take(&mut slot.bytes);
-        dropped.resolutions.extend(slot.resolution.take());
-        self.bytes -= of_slot;
-        *bytes -= of_slot;
+        Some((slot.resolution.take()?, slot.group))
     }
 }
 
-/// Lets go of the oldest event, also if someone has yet to take it.
-fn drop_first(entries: &mut VecDeque<Entry>, bytes: &mut usize, dropped: &mut Dropped) {
+/// Lets go of the oldest event, also if someone has yet to take it. `end` is the number after
+/// that of the newest one.
+fn drop_first(
+    entries: &mut VecDeque<Entry>,
+    end: u64,
+    answers: &mut Answers,
+    dropped: &mut Dropped,
+) {
+    let first = end - entries.len() as u64;
     if let Some(entry) = entries.pop_front() {
-        *bytes -= entry.bytes;
+        entry.gone(first, answers);
         dropped.entries.push(entry);
     }
 }
@@ -623,29 +649,13 @@ impl Latest {
     }
 
     /// Lets go of the event that was sent the longest ago.
-    fn drop_first(&mut self, bytes: &mut usize, dropped: &mut Dropped) {
+    fn drop_first(&mut self, answers: &mut Answers, dropped: &mut Dropped) {
         if let Some((number, _)) = self.order.first_key_value() {
-            self.remove(*number, bytes, dropped);
+            self.remove(*number, answers, dropped);
         }
     }
 
-    /// Makes the answers shorter, by those of one event. The event goes with them if someone
-    /// has yet to take one of them.
-    fn drop_bytes(&mut self, bytes: &mut usize, dropped: &mut Dropped) {
-        let Some(number) = self.with_bytes.pop_first() else {
-            return;
-        };
-        let newest = self.order.get(&number);
-        let newest = newest.and_then(|key| self.newest.get_mut(key));
-        if let Some(Newest { entry, .. }) = newest {
-            entry.release(bytes, dropped);
-            if entry.bytes > 0 {
-                self.remove(number, bytes, dropped);
-            }
-        }
-    }
-
-    fn remove(&mut self, number: u64, bytes: &mut usize, dropped: &mut Dropped) {
+    fn remove(&mut self, number: u64, answers: &mut Answers, dropped: &mut Dropped) {
         let Some(id) = self.order.get(&number).copied() else {
             return;
         };
@@ -656,13 +666,12 @@ impl Latest {
             dropped.keys.push(key);
         }
         self.order.remove(&number);
-        self.with_bytes.remove(&number);
         if let Some(newest) = self.newest.remove(&id) {
             if newest.entry.left > 0 {
                 self.losses += 1;
                 self.lost_before = self.lost_before.max(number + 1);
             }
-            *bytes -= newest.entry.bytes;
+            newest.entry.gone(number, answers);
             dropped.keys.push(newest.key);
             dropped.entries.push(newest.entry);
         }

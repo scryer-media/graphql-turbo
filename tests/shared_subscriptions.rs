@@ -1039,7 +1039,7 @@ fn who_is_behind_skips_what_is_no_longer_kept() {
     assert_eq!(test.hubs.jobs.stats().events_lagged, 3);
 }
 
-/// The answers have a bound of their own, whatever the capacity is.
+/// The answers have a bound of their own, whatever the capacity is. It is not one of the events.
 #[test]
 fn answers_that_are_too_long_together_are_not_kept() {
     // Each answer has some 1,020 bytes.
@@ -1062,18 +1062,23 @@ fn answers_that_are_too_long_together_are_not_kept() {
         send(&test, event);
         assert_eq!(data(&mut fast), text(event));
     }
-    for event in 8..=10 {
+    test.seen.take_calls();
+    for event in 1..=10 {
         assert_eq!(data(&mut slow), text(event));
     }
     assert!(poll(&mut slow).is_none());
-    assert_eq!(test.hubs.jobs.stats().events_lagged, 7);
-    // What all have taken does not count, and the last one is kept whatever it has.
+    // The last three were kept. The others are resolved once more, by two fields each.
+    let again: Vec<_> = (1..=7).flat_map(|event| [event; 2]).collect();
+    assert_eq!(test.seen.take_calls(), again);
+    // What all have taken does not count.
     for event in 11..=20 {
         send(&test, event);
         assert_eq!(data(&mut fast), text(event));
         assert_eq!(data(&mut slow), text(event));
+        assert_eq!(test.seen.take_calls(), [event; 2]);
     }
     drop((fast, slow));
+    // Nor is one kept that is too long alone.
     let test = Test::with(SharedOptions::new(100, Lag::End).max_bytes(1), |schema| {
         schema
     });
@@ -1081,7 +1086,68 @@ fn answers_that_are_too_long_together_are_not_kept() {
     send(&test, 1);
     assert_eq!(data(&mut fast), text(1));
     assert_eq!(data(&mut slow), text(1));
+    assert_eq!(test.seen.take_calls(), [1; 4]);
     assert_eq!(test.hubs.jobs.stats().events_lagged, 0);
+}
+
+/// What the subscribers of one scope or one group ask for costs those of another neither events
+/// nor answers.
+#[test]
+fn long_answers_take_nothing_from_others() {
+    let long = "subscription { scoped { number a: text b: text c: text } }";
+    let short = "subscription { scoped { number } }";
+    for tenants in [["a", "b"], ["a", "a"]] {
+        let options = SharedOptions::new(8, Lag::End).max_bytes(1_000);
+        let test = Test::with(options, |schema| schema);
+        let subscribe =
+            |query: &str, at: usize| test.subscribe(Request::new(query).data(Tenant(tenants[at])));
+        // Of each there is one that is slow.
+        let mut long = [0; 2].map(|at| subscribe(long, at));
+        let mut short = [1; 2].map(|at| subscribe(short, at));
+        for event in 1..=8 {
+            let job = Job {
+                text: 300,
+                ..test.job(event)
+            };
+            test.hubs.jobs.send(job).unwrap();
+            assert!(poll(&mut long[0]).is_some());
+            assert_eq!(data(&mut short[0]), number("scoped", event));
+        }
+        test.seen.take_calls();
+        for event in 1..=8 {
+            assert_eq!(data(&mut short[1]), number("scoped", event));
+        }
+        // All of them were kept.
+        assert_eq!(test.seen.take_calls(), [0; 0]);
+        for event in 1..=8 {
+            let of = read(&poll(&mut long[1]).unwrap()).to_string();
+            assert!(of.contains(&format!("number: {event}")), "{of}");
+        }
+        assert_eq!(test.hubs.jobs.stats().events_lagged, 0);
+    }
+}
+
+/// One answer that has more than the bound takes no other one with it, of any event.
+#[test]
+fn an_answer_that_is_too_long_alone_takes_nothing() {
+    let options = SharedOptions::new(8, Lag::End).max_bytes(1_000);
+    let test = Test::with(options, |schema| schema);
+    let query = "subscription { job { number text } }";
+    let (mut fast, mut slow) = (test.subscribe(query), test.subscribe(query));
+    for (event, text) in [(1, 10), (2, 2_000), (3, 10)] {
+        let job = Job {
+            text,
+            ..test.job(event)
+        };
+        test.hubs.jobs.send(job).unwrap();
+        assert!(poll(&mut fast).is_some());
+    }
+    test.seen.take_calls();
+    for _ in 1..=3 {
+        assert_eq!(poll(&mut slow).unwrap().errors, []);
+    }
+    assert_eq!(test.seen.take_calls(), [2, 2]);
+    assert!(poll(&mut slow).is_none());
 }
 
 #[test]

@@ -51,7 +51,8 @@
 //! spawner of the hub. The members are woken once, when the answer is there. When the last one
 //! that waits for it is gone, the task is woken and ends. Each member gets the events in the
 //! order of the hub, one after the other, so a group has no more tasks at once than members,
-//! and mostly one.
+//! and mostly one. An event is resolved again only for a slow member whose answer there was no
+//! room to keep, see the limits below.
 //!
 //! The spawner is what a `DataLoader` takes too: with the feature `tokio` it is a
 //! `TokioSpawner`, and for another runtime an implementation of
@@ -188,9 +189,11 @@
 //! the event itself.
 //!
 //! A topic keeps an event until all subscribers have taken it, and at most as many as its
-//! capacity. The answers that it keeps with them have at most [`SharedOptions::max_bytes`]
-//! bytes together, or are those of the last event. A subscriber for whom an event is no longer
-//! kept is behind, see [`Lag`].
+//! capacity. A subscriber for whom an event is no longer kept is behind, see [`Lag`]. The
+//! answers that the topic keeps with the events have at most [`SharedOptions::max_bytes`] bytes
+//! together. If they are longer, answers go and the events stay: what a slow subscriber still
+//! needs is resolved once more. So the long answers of one group, or of one scope, cost another
+//! one nothing.
 //!
 //! What a client can have resolved at once does not grow with the groups that it makes. The work
 //! for a group has the limits of the schema for one request, and does not count with the other
@@ -202,6 +205,8 @@
 
 use std::marker::PhantomData;
 
+#[cfg(feature = "resolvers")]
+mod answers;
 #[cfg(feature = "resolvers")]
 mod delivery;
 #[cfg(feature = "resolvers")]

@@ -982,9 +982,10 @@ fn the_events_of_a_topic_are_kept_without_subscribers() {
     assert_eq!(test.alive(), 0);
 }
 
-/// The answers of a group have a bound also where one event of each key is kept.
+/// The answers of a group have a bound also where one event of each key is kept, and no event
+/// goes for it.
 #[test]
-fn the_oldest_events_go_if_the_answers_are_too_long() {
+fn the_oldest_answers_go_if_they_are_too_long() {
     let text = "subscription { price { number text } }";
     let test = Test::new(by_key(10).max_bytes(200).report_skipped());
     let mut fast = test.subscribe(text);
@@ -995,12 +996,14 @@ fn the_oldest_events_go_if_the_answers_are_too_long() {
     }
     // Each of them has more than 60 bytes, and less than 100.
     assert_eq!(fast.numbers(), [101, 201, 301]);
-    assert_eq!(slow.told(), told(201, &[("LAGGED", 1)]));
-    assert_eq!(slow.told(), told(301, &[]));
-    assert_eq!(test.take_calls(), [101, 201, 301]);
+    for number in [101, 201, 301] {
+        assert_eq!(slow.told(), told(number, &[]));
+    }
+    // The first one is resolved once more.
+    assert_eq!(test.take_calls(), [101, 201, 301, 101]);
     assert_eq!(test.alive(), 0);
 
-    // An answer that nobody waits for any more goes first, and its event stays.
+    // The same if it is for those who come later.
     let test = Test::new(by_key(10).replay().max_bytes(200).report_skipped());
     let mut first = test.subscribe(text);
     let send = |number| test.prices.send(test.event(number, 1)).unwrap();
@@ -1011,8 +1014,7 @@ fn the_oldest_events_go_if_the_answers_are_too_long() {
     test.take_calls();
     let mut second = test.start(text);
     assert_eq!(second.numbers(), [101, 201, 301]);
-    let calls = test.take_calls();
-    assert!(calls.contains(&101) && calls.len() < 3, "{calls:?}");
+    assert_eq!(test.take_calls(), [101]);
     assert_eq!(test.prices.stats().events_lagged, 0);
 }
 
