@@ -434,6 +434,20 @@ pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream, to_list: boo
     }
 }
 
+/// The same for an object that a struct holds with no guard before it, if there are others
+/// with one. `flattened_fields` counts those: they are asked for as a resolver is.
+pub fn register_part(crate_name: &syn::Path, ty: &TokenStream) -> TokenStream {
+    code! {[crate_name, ty]
+        #crate_name::__private::assertions::object::<#ty>();
+        if let ::std::option::Option::Some(#crate_name::__private::MetaType::Object { fields: more, .. }) =
+            registry.create_fake_output_type::<#ty>()
+        {
+            let more = ::std::iter::Iterator::collect(::std::iter::IntoIterator::into_iter(more));
+            registry.join_fields(&mut fields, more);
+        }
+    }
+}
+
 /// Adds the methods for the derived fields of the others.
 pub fn add_derived(crate_name: &syn::Path, items: &mut Vec<ImplItem>) -> GeneratorResult<()> {
     let mut all = Vec::new();

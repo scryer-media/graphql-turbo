@@ -102,6 +102,10 @@ struct Detail {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Detail>() == 64);
 
+/// The source of [`Error::unwanted_null`].
+#[cfg(feature = "dynamic-schema")]
+struct UnwantedNull;
+
 /// Where an error is. Nearly every one is at one place, which takes no memory of its own.
 #[derive(Clone)]
 enum Locations {
@@ -484,6 +488,12 @@ impl ServerError {
     pub fn with_extension(mut self, name: impl AsRef<str>, value: impl Into<Value>) -> Self {
         self.extensions_mut().set(name, value);
         self
+    }
+
+    /// Whether it only says that a value is `null` which may not be.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn is_unwanted_null(&self) -> bool {
+        self.source::<UnwantedNull>().is_some()
     }
 
     /// Takes the value of an argument that is secret out of the error about it.
@@ -1115,6 +1125,16 @@ impl Error {
             code: Some(code),
             ..Self::new(message)
         }
+    }
+
+    /// The error for a `null` where none may be, from a resolver that did not fail. It is
+    /// not sent if the resolver reported an error of its own there, see
+    /// [`ServerError::is_unwanted_null`].
+    #[cfg(feature = "dynamic-schema")]
+    #[cold]
+    pub(crate) fn unwanted_null() -> Self {
+        let message = "internal: non-null types require a return value";
+        Self::coded(ErrorCode::InternalServerError, message).with_source(UnwantedNull)
     }
 
     /// The error of a source, compiled once for all of them.

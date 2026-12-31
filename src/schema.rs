@@ -215,6 +215,9 @@ pub struct SchemaEnvInner {
     /// Those that were made at run time.
     #[cfg(feature = "dynamic-schema")]
     pub(crate) types: Types,
+    /// How many events of a subscription are resolved at the same time.
+    #[cfg(feature = "resolvers")]
+    pub(crate) events_at_once: usize,
     /// Only to be had for a mode, so that nothing goes by those of another request.
     limits: PerMode<Arc<Limits>>,
 }

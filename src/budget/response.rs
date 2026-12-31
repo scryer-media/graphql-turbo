@@ -8,6 +8,8 @@ use std::sync::{Mutex, OnceLock, atomic::Ordering};
 use graphql_turbo_value::Rendered;
 
 use super::{Counters, Meter};
+#[cfg(feature = "dynamic-schema")]
+use crate::hash::HashSet;
 #[cfg(feature = "incremental-delivery")]
 use crate::parser::__private::plan::Later;
 use crate::{
@@ -305,6 +307,8 @@ impl Answer {
                 response.errors.append(&mut errors);
             }
         }
+        #[cfg(feature = "dynamic-schema")]
+        drop_told_nulls(&mut response.errors);
         counters.add_bytes(uncounted);
         if let Err(err) = counters.check(limits) {
             // The error may be there already, from where the work ended.
@@ -325,6 +329,22 @@ impl Answer {
             error_order::sort_errors(&mut response.errors, operation);
         }
     }
+}
+
+/// Takes out the errors that only say that a value is `null`, where a resolver told why it
+/// is: there is one error for a place in the response. The error is looked for here and not
+/// where the value is, so that it is one pass, and none for a response without errors.
+#[cfg(feature = "dynamic-schema")]
+fn drop_told_nulls(errors: &mut Vec<ServerError>) {
+    if errors.len() < 2 || !errors.iter().any(ServerError::is_unwanted_null) {
+        return;
+    }
+    let told = errors.iter().filter(|error| !error.is_unwanted_null());
+    let told: HashSet<&[PathSegment]> = told.map(ServerError::path).collect();
+    let is_kept = |error: &ServerError| !error.is_unwanted_null() || !told.contains(error.path());
+    let kept: Vec<bool> = errors.iter().map(is_kept).collect();
+    let mut kept = kept.into_iter();
+    errors.retain(|_| kept.next().unwrap_or(true));
 }
 
 /// How long an error is as JSON, about.

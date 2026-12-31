@@ -120,7 +120,7 @@ assert_eq!(response.data, value!({ "name": "Ada" }));
 - `#[ComplexObject]` 的字段依次执行结构体的守卫、`#[ComplexObject(guard = "...")]` 的守卫和自己的守卫。`skip_object_guard` 会跳过前两者。
 - 通过接口或联合请求的字段，使用实际对象的守卫。
 - 在 `MergedObject` 或 `MergedSubscription` 中，某个类型的守卫只适用于该类型的字段。
-- 带有 `#[graphql(flatten)]` 的字段与其他字段一样受守卫保护，它返回的对象的字段还有自己类型的守卫。
+- 带有 `#[graphql(flatten)]` 的字段与其他字段一样受守卫保护，它返回的对象的字段还有自己类型的守卫。其他字段既不会询问它的守卫，也不会调用它的解析器。
 - 带有 `#[graphql(entity)]` 的 Resolver 也会执行类型的守卫，除非它有 `skip_object_guard`。
 - 类型的守卫表达式可以使用 `self`，但不能使用字段的参数，因为参数在执行守卫之后才读取。编译器会指出应把这样的守卫放在哪个字段上。这项检查依据名称，因此与某个字段的参数完全同名的 `const` 或 `static` 也会被拒绝。请把它写成路径，例如 `self::LIMIT`。
 

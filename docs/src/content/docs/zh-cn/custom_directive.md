@@ -59,6 +59,44 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
+[动态模式](dynamic_schema.md)的构建器有同样的方法。如果指令在程序运行时才能确定，请使用 `executable_directive`，传入它的定义和一个根据参数创建 `CustomDirective` 的函数：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::{BoxFuture, Context, CustomDirective, ResolveFut, ServerResult, Value, dynamic::*};
+struct Suffix(String);
+
+impl CustomDirective for Suffix {
+    fn resolve_field<'a>(&'a self, _ctx: &'a Context<'_>, resolve: ResolveFut<'a>) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            Ok(match resolve.await? {
+                Some(Value::String(text)) => Some(Value::from(text + &self.0)),
+                value => value,
+            })
+        })
+    }
+}
+
+# fn main() -> Result<(), SchemaError> {
+let version = Field::new("version", TypeRef::named(TypeRef::STRING), |_| {
+    FieldFuture::from_value(Some(Value::from("1.0")))
+});
+let concat = DirectiveDefinition::new("concat")
+    .argument(InputValue::new("value", TypeRef::named_nn(TypeRef::STRING)))
+    .location(DirectiveLocation::FIELD);
+let schema = Schema::build("Query", None, None)
+    .register(Object::new("Query").field(version))
+    .executable_directive(concat, |arguments| {
+        Ok(Suffix(arguments.try_get("value")?.string()?.to_owned()))
+    })
+    .finish()?;
+# let _ = schema;
+# Ok(())
+# }
+```
+
+该函数得到的参数已经填入默认值，并通过了验证器；它返回的错误就是该字段的错误。定义中除 `FIELD` 外还可以有其他位置。指令可以写在那些位置并会被检查，但只在字段上运行。
+
 ## 类型系统指令
 
 要创建自定义的类型系统指令，可以在函数上使用宏 `#[TypeDirective]`：

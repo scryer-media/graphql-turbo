@@ -13,6 +13,7 @@ use futures_util::{
 };
 use indexmap::map::Entry;
 
+use super::ahead::respond_ahead;
 use super::start::{EventKind, Message, Messages, NotStarted, RootSubscription, Start};
 use crate::{
     Context, ContextSelectionSet, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
@@ -129,6 +130,11 @@ fn run_field<'a, K: EventKind>(
                 }
             }
         };
+        let at_once = schema_env.events_at_once;
+        if at_once > 1 {
+            let told = told_of(&ctx, root_name(schema_env));
+            return pin(respond_ahead::<K>(&ctx, env, told, messages, at_once)).await;
+        }
         let mut answering = env.room().is_some().then(|| env.answering());
         let mut env = env.clone();
         let told = told_of(&ctx, root_name(schema_env));
@@ -256,16 +262,16 @@ fn told_of<'a>(ctx: &Context<'a>, parent_type: &str) -> Told<'a> {
 }
 
 /// A field of the root whose messages have a response each.
-struct MessageField<'a> {
-    ctx: &'a Context<'a>,
+pub(super) struct MessageField<'a> {
+    pub(super) ctx: &'a Context<'a>,
     /// With the errors of the message that is executed.
-    env: &'a QueryEnv,
-    told: Told<'a>,
+    pub(super) env: &'a QueryEnv,
+    pub(super) told: Told<'a>,
 }
 
 impl MessageField<'_> {
     /// The response to a message, which is executed like a query of its own.
-    async fn respond<K: EventKind>(self, message: K::Event<'_>) {
+    pub(super) async fn respond<K: EventKind>(self, message: K::Event<'_>) {
         let (extensions, field) = (&self.env.extensions, self.ctx.item);
         let response = if !extensions.is_empty() {
             let (field, message) = (&self, &message);

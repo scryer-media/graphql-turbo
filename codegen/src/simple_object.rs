@@ -16,7 +16,7 @@ use crate::{
     assertion::{Also, Derived},
     code::code,
     entry::{Field, FieldCode, Object},
-    resolver::register_flattened,
+    resolver::{register_flattened, register_part},
     static_desc::{self, FieldTable},
     table::{FieldGuard, Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
@@ -140,6 +140,12 @@ fn expand(
         }
     }
 
+    // As `Table::part` tells them apart.
+    let is_guarded = |field: &args::SimpleObjectField| {
+        field.guard.is_some() || (object_args.guard.is_some() && !field.skip_object_guard)
+    };
+    let has_guarded_part = (s.fields.iter()).any(|field| field.flatten && is_guarded(field));
+
     let mut names = Names::of(Named::Field);
     for SimpleObjectFieldGenerator { field, derived } in &processed_fields {
         if (field.skip || field.skip_output) && derived.is_none() {
@@ -233,7 +239,10 @@ fn expand(
 
         if !tabled {
             schema_fields.push(if field.flatten {
-                register_flattened(&crate_name, &quote!(#ty), false)
+                match has_guarded_part && !is_guarded(field) {
+                    true => register_part(&crate_name, &quote!(#ty)),
+                    false => register_flattened(&crate_name, &quote!(#ty), false),
+                }
             } else {
                 entry.register(
                     &crate_name,

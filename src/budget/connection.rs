@@ -241,6 +241,11 @@ pub(crate) trait Asked {
     /// Whether it was sent, by what makes it. That has nothing any more then, but is still
     /// there until the next answer is asked for.
     fn is_sent(&self) -> bool;
+    /// How long it is so far.
+    #[inline]
+    fn bytes(&self) -> usize {
+        self.meter().counters.bytes()
+    }
 }
 
 impl<'a> Answering<'a> {
@@ -298,20 +303,11 @@ impl<'a> Answering<'a> {
     #[cold]
     #[inline(never)]
     fn note(&mut self, operation: &Operation, asked: &impl Asked) {
-        let Meter {
-            counters,
-            requested,
-            ..
-        } = asked.meter();
+        let requested = asked.meter().requested;
         let waiting = requested.pending.load(Ordering::Relaxed) as usize;
         let held = requested.held() as usize;
         self.noted = Some(Noted { waiting, held });
-        operation.has(
-            waiting,
-            held,
-            counters.bytes(),
-            asked.limits().response_bytes,
-        );
+        operation.has(waiting, held, asked.bytes(), asked.limits().response_bytes);
     }
 }
 

@@ -88,6 +88,54 @@ assert_eq!(responses[2].errors[0].message, "the sensor is gone");
 # }
 ```
 
+## Several events at once
+
+An event is resolved, and its response is sent, before the next one is taken from the stream. If the fields of an event wait for a database and events come faster than that, let the server resolve several of them at the same time:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+use graphql_turbo::{futures_util::stream::{self, Stream, StreamExt}, *};
+
+struct Order(i32);
+
+#[Object]
+impl Order {
+    async fn total(&self) -> i32 {
+        // This would ask the database.
+        self.0 * 10
+    }
+}
+
+struct Subscription;
+
+#[Subscription]
+impl Subscription {
+    async fn orders(&self) -> impl Stream<Item = Order> {
+        stream::iter([Order(1), Order(2), Order(3)])
+    }
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, Subscription)
+    .subscription_events_at_once(16)
+    .finish()
+    .unwrap();
+
+let responses: Vec<_> = schema.execute_stream("subscription { orders { total } }").collect().await;
+assert_eq!(responses[0].data, value!({ "orders": { "total": 10 } }));
+assert_eq!(responses[2].data, value!({ "orders": { "total": 30 } }));
+# }
+```
+
+The responses come in the order of the stream, so an event that takes long holds back those after it. An `Err` of the stream still is the last response. The server takes no more events than these before the client has the first of their responses. For each it may hold a whole response, and the [limits](limits.md) are for one event, so the number is also a factor of the memory that a subscription can take. It can be 256 at most, and `finish` returns an error for more, or for 0.
+
+The hooks of an [extension](extensions.md) run for each event, and with this those of several events at the same time. A dynamic schema has the same setting.
+
 ## Serving them
 
 A client subscribes over a [WebSocket](websockets.md), or over HTTP as a stream of parts, which [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md) both have. In a program, `Schema::execute_stream` returns the responses.

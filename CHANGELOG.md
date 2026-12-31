@@ -15,6 +15,19 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### Execution
 
+- A field that comes from an object with `#[graphql(flatten)]` asks only the guard of the
+  resolver that returns this object, and calls only this resolver. With several of them in
+  one `#[Object]`, `#[ComplexObject]` or `SimpleObject`, those before it were asked and
+  called as well, so a guard that refuses, or an error of a resolver, ended the request for
+  a field that it is not for. **Such a field is answered now.** If you relied on the guard
+  of one flattened object for the fields of the ones after it, give each of them that guard,
+  or give it to the type with `#[Object(guard = "...")]` or `#[ComplexObject(guard = "...")]`.
+  The guard of the object that has the field is asked as before, and so is that of the type.
+- A resolver of a dynamic schema that reports an error with `ctx.add_error` and returns
+  `null` for a field that may not be `null` has one error in the response, its own. The
+  library added `internal: non-null types require a return value` for the same place. It
+  still does if the resolver reported nothing, or an error without the path of the field.
+
 ### Added
 
 #### GraphQL specification
@@ -24,6 +37,17 @@ Nothing in this version asks an application on 2.0.0 for a change.
 #### Federation directives
 
 #### Subscriptions and dynamic schemas
+
+- `subscription_events_at_once` of both schema builders: up to so many events of a
+  subscription are resolved at the same time, and their responses are sent in the order of
+  the stream. The default is 1, as it was. It can be 256 at most, and for more, or for 0,
+  `finish` returns the new `SchemaError::EventsAtOnce`. The idea is that of upstream pull
+  request 1833.
+- `executable_directive` of the builder of a dynamic schema: a directive that operations can
+  use, with a `DirectiveDefinition` that is made while the program runs and a function that
+  makes the `CustomDirective` from its arguments. It is checked, listed in introspection and
+  the SDL, and run around the resolvers as one of `#[Directive]` is. This is upstream issue
+  1740.
 
 #### Macros and tests
 
