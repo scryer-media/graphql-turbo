@@ -684,6 +684,99 @@ async fn a_resolver_for_many_entities() {
     assert_eq!(paths(&response), [at(0, "no region"), at(2, "no region")]);
 }
 
+/// It asks the guard of its own object and those of its arguments. Nothing of the other
+/// flattened objects is asked or called.
+#[tokio::test]
+async fn a_field_of_one_of_many_flattened_objects() {
+    macro_rules! part {
+        ($name:ident, $field:ident, $guard:literal, { $($more:tt)* }) => {
+            struct $name;
+
+            #[Object(guard = $guard)]
+            impl $name {
+                async fn $field(
+                    &self,
+                    ctx: &Context<'_>,
+                    _filter: Option<Filter>,
+                ) -> Option<i32> {
+                    Some(ran(ctx))
+                }
+
+                $($more)*
+            }
+        };
+    }
+    fn call(ctx: &Context<'_>, name: &str) {
+        ctx.data_unchecked::<Log>().add(format!("call {name}"));
+    }
+
+    part!(First, of_first, r#"Ask("first")"#, {});
+    part!(Third, of_third, r#"Ask("third")"#, {});
+    part!(Second, of_second, r#"Ask("second")"#, {
+        #[graphql(flatten)]
+        async fn third(&self, ctx: &Context<'_>) -> Third {
+            call(ctx, "third");
+            Third
+        }
+    });
+    struct Root;
+
+    #[Object(guard = r#"Ask("root")"#)]
+    impl Root {
+        #[graphql(flatten)]
+        async fn first(&self, ctx: &Context<'_>) -> First {
+            call(ctx, "first");
+            First
+        }
+
+        #[graphql(flatten)]
+        async fn second(&self, ctx: &Context<'_>) -> Second {
+            call(ctx, "second");
+            Second
+        }
+    }
+
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
+    for (query, asked) in [
+        (
+            "{ ofSecond(filter: { secret: true }) }",
+            &[
+                "ask root",
+                "call second",
+                "ask second",
+                "ask secret",
+                "resolve",
+            ][..],
+        ),
+        (
+            "{ ofThird(filter: { secret: true }) }",
+            &[
+                "ask root",
+                "call second",
+                "ask second",
+                "call third",
+                "ask third",
+                "ask secret",
+                "resolve",
+            ],
+        ),
+    ] {
+        let run = async |refuses| {
+            let log = Log::default();
+            let request = Request::new(query).data(log.clone()).data(Refuses(refuses));
+            let response = schema.execute(request).await;
+            (log.take(), response)
+        };
+        let (log, response) = run("").await;
+        assert_eq!(response.errors, []);
+        assert_eq!(log, asked);
+        let (log, response) = run("secret").await;
+        assert_eq!(log, asked[..asked.len() - 1]);
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].message, "no secret");
+    }
+}
+
 #[tokio::test]
 async fn a_subscription() {
     let run = async |query: &str, refuses: &'static str| {

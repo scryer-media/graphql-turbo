@@ -293,6 +293,90 @@ fn where_the_macros_put_them() {
     );
 }
 
+/// The fields of a flattened argument have those that they have in the input object.
+#[test]
+fn the_fields_of_a_flattened_argument_have_theirs() {
+    #[derive(InputObject)]
+    struct Paging {
+        #[graphql(cost = 2, tag = "paging", inaccessible)]
+        first: Option<i32>,
+        after: Option<i32>,
+    }
+
+    #[derive(SimpleObject, Default)]
+    #[graphql(complex)]
+    struct Shelf {
+        id: i32,
+    }
+
+    #[ComplexObject]
+    impl Shelf {
+        async fn books(&self, #[graphql(flatten)] _page: Paging) -> i32 {
+            1
+        }
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "books", ty = "i32", arg(name = "page", ty = "Paging", flatten)))]
+    enum Holds {
+        Shelf(Shelf),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn holds(&self) -> Holds {
+            Shelf::default().into()
+        }
+
+        async fn plain(
+            &self,
+            #[graphql(cost = 1)] _x: i32,
+            #[graphql(flatten)] _page: Paging,
+        ) -> i32 {
+            1
+        }
+
+        /// This one needs code.
+        async fn generic(&self, #[graphql(flatten)] _filter: FilterOf<i32>) -> i32 {
+            1
+        }
+    }
+
+    let sdl = federated(Query);
+    let paging = "first: Int @inaccessible @tag(name: \"paging\") @cost(weight: 2), after: Int";
+    assert_eq!(
+        sdl.matches(&format!("\tbooks({paging}): Int!\n")).count(),
+        2,
+        "{sdl}"
+    );
+    for expected in [
+        format!("\tplain(x: Int! @cost(weight: 1), {paging}): Int!\n"),
+        "\tgeneric(of: Int! @cost(weight: 5)): Int!\n".to_owned(),
+    ] {
+        assert!(sdl.contains(&expected), "{expected}\n{sdl}");
+    }
+    assert!(!sdl.contains("input "), "{sdl}");
+
+    // They alone tell which version to link.
+    struct Flat;
+
+    #[Object]
+    impl Flat {
+        async fn flat(&self, #[graphql(flatten)] _filter: Filter) -> i32 {
+            1
+        }
+    }
+
+    let sdl = federated(Flat);
+    assert!(
+        sdl.contains("\tflat(text: String! @cost(weight: 4)): Int!\n"),
+        "{sdl}"
+    );
+    assert_eq!(linked(&sdl), ("2.9", ", \"@cost\""));
+}
+
 /// What is merged, a scalar around another, the arguments of an interface, and those of a
 /// directive.
 #[test]
