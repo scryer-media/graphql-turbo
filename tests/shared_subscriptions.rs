@@ -12,6 +12,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    task::{Context as TaskContext, Poll, Wake, Waker},
     time::Duration,
 };
 
@@ -101,6 +102,15 @@ impl Job {
         self.seen.waiting.fetch_add(1, Ordering::SeqCst);
         let _waits = Waits(&self.seen);
         self.gate.acquire().await.unwrap().forget();
+        self.number
+    }
+
+    /// Waits as often as its number.
+    async fn steps(&self) -> i32 {
+        self.seen.calls.lock().unwrap().push(self.number);
+        for _ in 0..self.number {
+            self.gate.acquire().await.unwrap().forget();
+        }
         self.number
     }
 
@@ -801,6 +811,95 @@ fn who_leaves_strands_nobody() {
         assert_eq!(data(responses), value!({ "job": { "later": 1 } }));
     }
     assert_eq!((test.seen.take_calls(), test.seen.waiting()), (vec![], 0));
+}
+
+/// A subscriber with a task of its own, which asks only when it was woken.
+struct Task {
+    responses: Responses,
+    wakes: Arc<Wakes>,
+    seen: usize,
+}
+
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Task {
+    fn new(responses: Responses) -> Self {
+        let mut task = Self {
+            responses,
+            wakes: Arc::default(),
+            seen: 0,
+        };
+        assert!(task.poll().is_none());
+        task
+    }
+
+    fn wakes(&self) -> usize {
+        self.wakes.0.load(Ordering::SeqCst)
+    }
+
+    fn poll(&mut self) -> Option<Response> {
+        self.seen = self.wakes();
+        let waker = Waker::from(self.wakes.clone());
+        let mut cx = TaskContext::from_waker(&waker);
+        match self.responses.as_mut().poll_next(&mut cx) {
+            Poll::Ready(response) => Some(response.expect("there is a next one")),
+            Poll::Pending => None,
+        }
+    }
+
+    fn run(&mut self) -> Option<Response> {
+        (self.wakes() > self.seen).then(|| self.poll()).flatten()
+    }
+}
+
+/// A resolver that waits wakes who goes on with it, and not all who wait for the answer.
+#[test]
+fn a_step_does_not_wake_all() {
+    let test = Test::new();
+    let query = "subscription { job { steps } }";
+    let all = test.subscribe_all(100, query);
+    let mut all: Vec<_> = all.into_iter().map(Task::new).collect();
+    test.send(10);
+    let mut answers: Vec<_> = all.iter_mut().filter_map(Task::run).collect();
+    for _ in 0..10 {
+        test.gate.add_permits(1);
+        answers.extend(all.iter_mut().filter_map(Task::run));
+    }
+    answers.extend(all.iter_mut().filter_map(Task::run));
+    assert_eq!(answers.len(), 100);
+    for response in &answers {
+        assert_eq!(read(response), value!({ "job": { "steps": 10 } }));
+    }
+    assert_eq!(test.seen.take_calls(), [10]);
+    // One for the event and one for the answer, and two at most for each step.
+    let wakes: usize = all.iter().map(Task::wakes).sum();
+    assert!(wakes <= 2 * 100 + 2 * 10, "{wakes}");
+}
+
+/// The clients of all that were woken take nothing, so nothing polls them. The next event
+/// shows that.
+#[test]
+fn the_next_event_brings_on_what_is_stuck() {
+    let test = Test::new();
+    let all = test.subscribe_all(4, "subscription { job { steps } }");
+    let mut all: Vec<_> = all.into_iter().map(Task::new).collect();
+    test.send(1);
+    assert!(all.iter_mut().all(|one| one.run().is_none()));
+    test.gate.add_permits(1);
+    let woken = |one: &Task| one.wakes() > one.seen;
+    let (stuck, mut others): (Vec<_>, Vec<_>) = all.into_iter().partition(woken);
+    assert_eq!((stuck.len(), others.len()), (2, 2));
+    test.send(2);
+    let answers: Vec<_> = others.iter_mut().filter_map(Task::run).collect();
+    assert_eq!(answers.len(), 2);
+    assert_eq!(read(&answers[0]), value!({ "job": { "steps": 1 } }));
 }
 
 #[test]

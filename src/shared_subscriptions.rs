@@ -48,9 +48,11 @@
 //! # Who resolves an event
 //!
 //! There is no task for it. The first member of a group that gets to an event starts to
-//! resolve it, and all of them poll the same future. It is cancel-safe: if a member is dropped
-//! meanwhile, the others go on from where it was, and once all of them are gone the work is
-//! dropped. A resolver with side effects runs once for a group, and not for each subscriber.
+//! resolve it, and goes on with it each time that it can. The others are woken when the answer
+//! is there. If a member is dropped meanwhile, another one goes on from where it was, and once
+//! all of them are gone the work is dropped. A second member is woken each time that the work
+//! can go on, so that a client that takes nothing does not hold up the others. A resolver with
+//! side effects runs once for a group, and not for each subscriber.
 //!
 //! # What a resolver sees
 //!
@@ -99,14 +101,16 @@ use std::marker::PhantomData;
 #[cfg(feature = "resolvers")]
 mod hub;
 #[cfg(feature = "resolvers")]
+mod resolution;
+#[cfg(feature = "resolvers")]
 mod topic;
 
 #[cfg(feature = "resolvers")]
 pub use hub::{Lag, NotShared, SharedEvents, SharedOptions, SharedTopics};
 #[cfg(feature = "resolvers")]
-pub(crate) use topic::{
-    AnyEvent, DataFactory, GroupKey, Member, Next, Resolution, Resolve, ScopeValue, Taken,
-};
+pub(crate) use resolution::Work;
+#[cfg(feature = "resolvers")]
+pub(crate) use topic::{AnyEvent, DataFactory, GroupKey, Member, Next, Resolve, ScopeValue, Taken};
 
 /// The events that a subscriber gets, which a resolver of a subscription returns.
 ///

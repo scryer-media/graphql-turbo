@@ -14,22 +14,23 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use futures_util::future::{BoxFuture, Shared};
-
-use super::Lag;
+use super::{
+    Lag,
+    resolution::{self, Wait, Work},
+};
 use crate::{Data, Error, ErrorCode, Name, hash::HashMap, subscription::Payload};
 
 /// An event, without its type.
 pub(crate) type AnyEvent = Arc<dyn Any + Send + Sync>;
 
-/// What an event came to for a group. `None` if resolving it panicked: then each member
+/// What an event comes to for a group. `None` if resolving it panicked: then each member
 /// does it for itself.
-pub(crate) type Resolution = Shared<BoxFuture<'static, Option<Arc<Payload>>>>;
+type Resolution = resolution::Resolution<Payload>;
 
 /// Resolves the events of a group.
 pub(crate) trait Resolve: Send + Sync {
     /// Runs nothing yet, as the topic is locked.
-    fn start(self: Arc<Self>, event: AnyEvent) -> Resolution;
+    fn start(self: Arc<Self>, event: AnyEvent) -> Work<Payload>;
 }
 
 /// The value that says who may have an answer together.
@@ -125,7 +126,7 @@ struct Entry {
 struct Slot {
     group: u64,
     left: usize,
-    resolution: Option<Resolution>,
+    resolution: Option<Arc<Resolution>>,
 }
 
 impl Entry {
@@ -145,7 +146,7 @@ impl Entry {
     }
 
     /// Counts one less, and gives what the group came to if that was the last.
-    fn remove(&mut self, group: u64) -> Option<Resolution> {
+    fn remove(&mut self, group: u64) -> Option<Arc<Resolution>> {
         let slots = &mut self.slots;
         let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
         slots[at].left -= 1;
@@ -156,11 +157,19 @@ impl Entry {
     }
 
     /// What it comes to for a group, which starts with the first member that asks.
-    fn resolution(&mut self, group: u64, resolver: &Arc<dyn Resolve>) -> Option<Resolution> {
+    fn resolution(
+        &mut self,
+        group: u64,
+        resolver: &Arc<dyn Resolve>,
+        begun: &mut Vec<Weak<Resolution>>,
+    ) -> Option<Arc<Resolution>> {
         let slots = &mut self.slots;
         let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
-        let resolution = &mut slots[at].resolution;
-        let started = resolution.get_or_insert_with(|| resolver.clone().start(self.event.clone()));
+        let started = slots[at].resolution.get_or_insert_with(|| {
+            let resolution = Resolution::new(resolver.clone().start(self.event.clone()));
+            begun.push(Arc::downgrade(&resolution));
+            resolution
+        });
         Some(started.clone())
     }
 }
@@ -194,6 +203,8 @@ struct State {
     last_group: u64,
     groups: BTreeMap<u64, Group>,
     by_key: HashMap<Arc<GroupKey>, u64>,
+    /// What was not done at the last event, and what has begun since.
+    begun: Vec<Weak<Resolution>>,
     /// Nothing is sent any more.
     is_closed: bool,
 }
@@ -203,7 +214,7 @@ struct State {
 #[derive(Default)]
 struct Dropped {
     _entries: Vec<Entry>,
-    _resolutions: Vec<Resolution>,
+    _resolutions: Vec<Arc<Resolution>>,
     _group: Option<Group>,
     _waker: Option<Waker>,
 }
@@ -287,7 +298,12 @@ impl Topic {
             slots: slots.collect(),
         };
         state.entries.push_back(entry);
-        let wakers = state.take_wakers();
+        let mut wakers = state.take_wakers();
+        // Whoever was to go on with one of these may never do so.
+        state.begun.retain(|begun| {
+            let overdue = begun.upgrade().and_then(|begun| begun.overdue());
+            overdue.map(|overdue| wakers.extend(overdue)).is_some()
+        });
         drop(state);
         wakers.into_iter().for_each(Waker::wake);
     }
@@ -356,7 +372,7 @@ pub(crate) enum Next {
 pub(crate) struct Taken {
     pub(crate) event: AnyEvent,
     /// For a member of a group.
-    pub(crate) resolution: Option<Resolution>,
+    pub(crate) resolution: Option<Wait<Payload>>,
 }
 
 impl Member {
@@ -475,9 +491,9 @@ impl Joined {
             .group
             .and_then(|id| Some((id, state.groups.get(&id)?)));
         let resolution = group.and_then(|(id, group)| {
-            let resolution = entry.resolution(id, &group.resolver);
+            let resolution = entry.resolution(id, &group.resolver, &mut state.begun);
             dropped._resolutions.extend(entry.remove(id));
-            resolution
+            resolution.map(Resolution::wait)
         });
         place.next += 1;
         entry.left -= 1;
@@ -529,6 +545,7 @@ impl Drop for Joined {
                 state.places = Vec::new();
                 state.free = Vec::new();
                 state.by_key = HashMap::default();
+                state.begun = Vec::new();
             }
             state.members == 0
         };

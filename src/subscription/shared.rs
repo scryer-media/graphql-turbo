@@ -7,12 +7,9 @@
 use std::{
     fmt::Write,
     future::{Future, poll_fn},
-    panic::AssertUnwindSafe,
     pin::Pin,
     sync::Arc,
 };
-
-use futures_util::FutureExt;
 
 use super::{
     run::{MessageField, root_fields, root_name, told_of},
@@ -26,13 +23,13 @@ use crate::{
     document_cache::{Prepared, PreparedOperation},
     extensions::Extensions,
     hash::HashSet,
+    int_width::OwnRules,
     parser::types::{Field, Selection, VariableDefinition},
     registry::{MetaField, MetaTypeName},
     resolver_utils::{Told, pin},
     response_stream::send,
     shared_subscriptions::{
-        AnyEvent, DataFactory, GroupKey, Member, Next, NotShared, Resolution, Resolve, ScopeValue,
-        Taken,
+        AnyEvent, DataFactory, GroupKey, Member, Next, NotShared, Resolve, ScopeValue, Taken, Work,
     },
     validation::Limits,
 };
@@ -226,12 +223,8 @@ struct GroupResolver<K: EventKind> {
 }
 
 impl<K: EventKind> Resolve for GroupResolver<K> {
-    fn start(self: Arc<Self>, event: AnyEvent) -> Resolution {
-        let resolve = async move { self.resolve(&event).await };
-        // Those that wait for a future that panicked would do so for good.
-        let resolve = AssertUnwindSafe(resolve).catch_unwind();
-        let resolve = resolve.map(|payload| payload.ok().flatten().map(Arc::new));
-        resolve.boxed().shared()
+    fn start(self: Arc<Self>, event: AnyEvent) -> Work<Payload> {
+        Box::pin(OwnRules::alone(async move { self.resolve(&event).await }))
     }
 }
 

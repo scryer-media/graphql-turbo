@@ -69,6 +69,19 @@ impl<F> OwnRules<F> {
             waits: Waits::default(),
         }
     }
+
+    /// One that goes on by itself, whoever polls it. What it waits for wakes it, and not the
+    /// request that polled it last.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn alone(future: F) -> Self {
+        Self {
+            future,
+            #[cfg(feature = "dataloader")]
+            waits: Some(after_poll::Request::new()),
+            #[cfg(not(feature = "dataloader"))]
+            waits: (),
+        }
+    }
 }
 
 impl<F: Future> Future for OwnRules<F> {

@@ -1577,23 +1577,83 @@ fn pages(row: &Held) {
     });
 }
 
-/// What one event costs for many subscribers that ask for the same: resolved once for all of
-/// them, and once for each.
+/// What one event costs for many subscribers that ask for the same, one of whose resolvers waits:
+/// resolved once for all of them, and once for each. Each subscriber is polled as a task is,
+/// which is when it was woken, and its answer is written.
 #[cfg(feature = "shared-subscriptions")]
 fn shared(row: &Held) {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use futures_channel::mpsc;
     use graphql_turbo::shared_subscriptions::{Lag, SharedEvents, SharedStream};
 
-    struct Hub(SharedEvents<Held>);
+    /// How often the resolver waits.
+    const WAITS: usize = 4;
+
+    #[derive(Clone)]
+    struct Waiting(Held);
+
+    #[Object]
+    impl Waiting {
+        async fn a(&self) -> i32 {
+            for _ in 0..WAITS {
+                let mut is_woken = false;
+                std::future::poll_fn(|cx| {
+                    if std::mem::replace(&mut is_woken, true) {
+                        return Poll::Ready(());
+                    }
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                })
+                .await;
+            }
+            self.0.a
+        }
+
+        async fn b(&self) -> &str {
+            &self.0.b
+        }
+
+        async fn c(&self) -> bool {
+            self.0.c
+        }
+    }
+
+    type Senders = Arc<Mutex<Vec<mpsc::UnboundedSender<Waiting>>>>;
+
+    struct Hub(SharedEvents<Waiting>, Senders);
 
     #[Subscription]
     impl Hub {
         #[graphql(shared)]
-        async fn shared(&self) -> SharedStream<Held> {
+        async fn shared(&self) -> SharedStream<Waiting> {
             self.0.subscribe()
         }
 
-        async fn apart(&self) -> SharedStream<Held> {
-            self.0.subscribe()
+        async fn apart(&self) -> mpsc::UnboundedReceiver<Waiting> {
+            let (sender, receiver) = mpsc::unbounded();
+            self.1.lock().unwrap().push(sender);
+            receiver
+        }
+    }
+
+    /// Those that were woken and not polled since.
+    type Queue = Arc<Mutex<Vec<usize>>>;
+
+    struct Task {
+        at: usize,
+        is_queued: AtomicBool,
+        queue: Queue,
+    }
+
+    impl std::task::Wake for Task {
+        fn wake(self: Arc<Self>) {
+            if !self.is_queued.swap(true, Ordering::Relaxed) {
+                self.queue.lock().unwrap().push(self.at);
+            }
         }
     }
 
@@ -1619,23 +1679,54 @@ fn shared(row: &Held) {
         ),
     ] {
         let hub = SharedEvents::new(1, Lag::Skip);
-        let schema = Schema::build(Pages(row.clone()), EmptyMutation, Hub(hub.clone()))
+        let senders = Senders::default();
+        let root = Hub(hub.clone(), senders.clone());
+        let schema = Schema::build(Pages(row.clone()), EmptyMutation, root)
             .document_cache(cache())
             .finish()
             .unwrap();
+        let queue = Queue::default();
         let mut all: Vec<_> = (0..subscribers)
-            .map(|_| schema.execute_stream(query).boxed())
+            .map(|at| {
+                let task = Arc::new(Task {
+                    at,
+                    is_queued: AtomicBool::new(false),
+                    queue: queue.clone(),
+                });
+                let waker = Waker::from(task.clone());
+                (schema.execute_stream(query).boxed(), task, waker)
+            })
             .collect();
-        for responses in &mut all {
-            assert!(responses.next().now_or_never().is_none());
-        }
-        measure(name, times, || {
-            hub.send(row.clone());
-            for responses in &mut all {
-                let response = responses.next().now_or_never().flatten().unwrap();
+        let mut run = |at: usize| {
+            let (responses, task, waker) = &mut all[at];
+            task.is_queued.store(false, Ordering::Relaxed);
+            let mut answers = 0;
+            while let Poll::Ready(response) = responses
+                .as_mut()
+                .poll_next(&mut TaskContext::from_waker(waker))
+            {
+                let response = response.unwrap();
                 assert!(response.is_ok());
-                black_box(response);
+                black_box(serde_json::to_vec(&response).unwrap());
+                answers += 1;
             }
+            answers
+        };
+        assert_eq!((0..subscribers).map(&mut run).sum::<usize>(), 0);
+        measure(name, times, || {
+            hub.send(Waiting(row.clone()));
+            for sender in &*senders.lock().unwrap() {
+                sender.unbounded_send(Waiting(row.clone())).unwrap();
+            }
+            let mut answers = 0;
+            loop {
+                let woken = std::mem::take(&mut *queue.lock().unwrap());
+                if woken.is_empty() {
+                    break;
+                }
+                answers += woken.into_iter().map(&mut run).sum::<usize>();
+            }
+            assert_eq!(answers, subscribers);
         });
     }
 }
