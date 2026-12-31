@@ -63,8 +63,15 @@
 //! panics, it is not called again: each member gets an error with the code
 //! [`SharedEventFailed`](crate::ErrorCode::SharedEventFailed) for this event, and its
 //! subscription goes on with the next one. So does one that comes later and asks for the same,
-//! for as long as the topic keeps the event. For that a topic remembers up to 64 groups which
-//! have no members any more, each with its operation and variables, until these events are gone.
+//! for as long as the topic keeps the event. There are two limits to that:
+//!
+//! - A topic remembers up to 64 groups which have no members any more, each with its operation and
+//!   variables, until these events are gone. With one more, it forgets the oldest, and who comes
+//!   later and asks for the same as that one has the resolver called again.
+//! - Without [`SharedOptions::replay`], an event that all members of the group have taken is not
+//!   tied to its resolution any more. Who comes into the group while that still runs, and has yet
+//!   to take the event, starts a second one. If the resolver panics, it may do so in both.
+//!
 //! If the spawner refuses the task, or if the runtime drops it, the members get the same error,
 //! but who comes later has the event resolved once more.
 //!

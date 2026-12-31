@@ -433,26 +433,42 @@ impl State {
         let groups = groups.map(|(group, it)| (*group, it.members));
         let entry = Entry::new(event, self.members, groups);
         self.events.add(key, entry, &mut after.dropped);
-        self.forget_panics(after);
+        after.panicked.append(&mut self.forget_panics());
         self.wake_all(after);
     }
 
-    /// Forgets the groups without members whose events are all gone.
-    fn forget_panics(&mut self, after: &mut After) {
+    /// Forgets the groups without members whose events are all gone. Gives what is to be dropped
+    /// once the topic is not locked.
+    #[must_use]
+    fn forget_panics(&mut self) -> Vec<Panicked> {
+        let mut forgotten = Vec::new();
         if self.panicked.is_empty() {
-            return;
+            return forgotten;
         }
         for it in take(&mut self.panicked) {
             match it.events.iter().any(|it| self.events.get(*it).is_some()) {
                 true => self.panicked.push_back(it),
-                false => after.panicked.push(it),
+                false => forgotten.push(it),
             }
         }
+        forgotten
+    }
+
+    /// A member takes an event. If that was the last one to have it, the groups that are there
+    /// only for the event go as well. These are to be dropped once the topic is not locked.
+    #[must_use]
+    fn take(&mut self, number: u64, group: Option<u64>, dropped: &mut Dropped) -> Vec<Panicked> {
+        self.events.take(number, group, dropped);
+        // Others can have gone only if this one has.
+        if self.panicked.is_empty() || self.events.get(number).is_some() {
+            return Vec::new();
+        }
+        self.forget_panics()
     }
 
     /// Keeps the number of a group that is gone, for the events for which a resolver panicked.
     fn keep_panics(&mut self, panicked: Panicked, after: &mut After) {
-        self.forget_panics(after);
+        after.panicked.append(&mut self.forget_panics());
         if self.panicked.len() >= MAX_PANICKED
             && let Some(oldest) = self.panicked.pop_front()
         {
@@ -722,13 +738,15 @@ pub(crate) struct Topic {
     among: Option<Among>,
 }
 
+type MakeRoom = Box<dyn Fn(&Topic) -> Result<(), Full> + Send + Sync>;
+
 /// What a topic is among.
 pub(super) struct Among {
     /// Told when the last member is gone.
     on_empty: Box<dyn Fn() + Send + Sync>,
     /// Told that a member stays in this topic, which may have been made without room for it. If
     /// there is still none, the member is refused.
-    make_room: Box<dyn Fn(&Topic) -> Result<(), Full> + Send + Sync>,
+    make_room: MakeRoom,
     clients: Arc<Clients>,
 }
 
@@ -889,7 +907,7 @@ impl Topic {
             }
             state.life = Life::Closed;
             state.events.end_replay(&mut after.dropped);
-            state.forget_panics(&mut after);
+            after.panicked.append(&mut state.forget_panics());
             state.wake_all(&mut after);
             state.members > 0
         };
@@ -1214,6 +1232,7 @@ impl Joined {
         drop(self.join_again());
         // Dropped once the topic is not locked, see `After`.
         let mut dropped = Dropped::default();
+        let _panicked;
         let _waited;
         let mut state = self.topic.state();
         let state = &mut *state;
@@ -1232,7 +1251,7 @@ impl Joined {
                     // It is taken, though nobody gets it.
                     let group = state.places.get(self.number).and_then(Option::as_ref);
                     let group = group.and_then(|place| place.group);
-                    state.events.take(number, group, &mut dropped);
+                    _panicked = state.take(number, group, &mut dropped);
                 }
                 return Poll::Ready(Some(Next::Failed(too_far_behind())));
             }
@@ -1283,7 +1302,7 @@ impl Joined {
             }
             slot.clone().map(Resolution::wait)
         });
-        state.events.take(number, group, &mut dropped);
+        _panicked = state.take(number, group, &mut dropped);
         Poll::Ready(Some(Next::Event(Taken {
             event,
             resolution,
@@ -1339,6 +1358,7 @@ impl Drop for Joined {
                 Some(id) => state.leave(settings, self, id, &mut after),
                 None => subtract(&settings.counts.alone),
             }
+            after.panicked.append(&mut state.forget_panics());
             if let Some(client) = self.client.take() {
                 state.go(client, &mut after);
             }

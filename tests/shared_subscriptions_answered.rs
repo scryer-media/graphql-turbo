@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! What a subscriber that was answered still holds, and answers that are made on another thread.
+//! What is still held once subscribers were answered, and answers that are made on another thread.
 
 #![cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
 
@@ -45,6 +45,10 @@ impl Item {
         self.number * 2
     }
 
+    async fn panics(&self) -> i32 {
+        panic!("a resolver panics")
+    }
+
     async fn fails(&self) -> Result<Option<i32>> {
         let source = Arc::new("what the application gave its error".to_owned());
         *self.source.lock().unwrap() = Arc::downgrade(&source);
@@ -61,13 +65,21 @@ impl Query {
     }
 }
 
-struct Subscription(SharedEvents<Item>);
+struct Subscription {
+    items: SharedEvents<Item>,
+    scope: Arc<u8>,
+}
 
 #[Subscription]
 impl Subscription {
     #[graphql(shared)]
     async fn item(&self) -> SharedStream<Item> {
-        self.0.subscribe()
+        self.items.subscribe()
+    }
+
+    #[graphql(shared)]
+    async fn scoped(&self) -> SharedStream<Item> {
+        self.items.subscribe_scoped(self.scope.clone())
     }
 }
 
@@ -88,9 +100,17 @@ impl ExtensionFactory for Nothing {
 
 type TestSchema = Schema<Query, EmptyMutation, Subscription>;
 
+fn builder(
+    items: &SharedEvents<Item>,
+    scope: Arc<u8>,
+) -> SchemaBuilder<Query, EmptyMutation, Subscription> {
+    let items = items.clone();
+    Schema::build(Query, EmptyMutation, Subscription { items, scope })
+        .document_cache(DocumentCacheOptions::default())
+}
+
 fn schema(items: &SharedEvents<Item>, has_extension: bool) -> TestSchema {
-    let schema = Schema::build(Query, EmptyMutation, Subscription(items.clone()))
-        .document_cache(DocumentCacheOptions::default());
+    let schema = builder(items, Arc::default());
     let schema = match has_extension {
         true => schema.extension(Nothing),
         false => schema,
@@ -139,6 +159,56 @@ fn who_was_answered_does_not_hold_the_answer_with_an_extension() {
 #[test]
 fn who_was_answered_does_not_hold_the_answer() {
     assert!(!holds_what_it_was_sent(false));
+}
+
+/// A group without members, one of whose resolvers panicked, is remembered for as long as the event
+/// is there, and no longer if nothing else is sent.
+#[test]
+fn a_group_that_panicked_is_forgotten_with_the_event() {
+    for (is_taken, is_by_key) in [(true, false), (false, false), (true, true), (false, true)] {
+        let options = SharedOptions::new(4, Lag::Skip);
+        let options = match is_by_key {
+            true => options.delivery(Delivery::latest_by_key(4, |item: &Item| item.number)),
+            false => options,
+        };
+        let items = SharedEvents::new(Tasks, NoTimer, options);
+        let scope = Arc::new(1);
+        let schema = builder(&items, scope.clone()).finish().unwrap();
+        let next = |responses: &mut BoxStream<'static, Response>| {
+            let mut response = responses.next().now_or_never();
+            while response.is_none() && Tasks::run() {
+                response = responses.next().now_or_never();
+            }
+            response.map(Option::unwrap)
+        };
+        let subscribe = |field: &str| {
+            let query = format!("subscription {{ scoped {{ {field} }} }}");
+            let mut responses = schema.execute_stream(query).boxed();
+            assert!(next(&mut responses).is_none());
+            responses
+        };
+        let nobody = Arc::strong_count(&scope);
+        let mut slow = subscribe("number");
+        let only_slow = Arc::strong_count(&scope);
+        let mut fast = subscribe("panics");
+        let item = Item {
+            number: 1,
+            source: Arc::default(),
+        };
+        items.send(item).unwrap();
+        assert_eq!(next(&mut fast).unwrap().errors.len(), 1);
+        drop(fast);
+        // The other one has yet to take the event.
+        assert!(Arc::strong_count(&scope) > only_slow);
+        let left = if is_taken {
+            assert_eq!(next(&mut slow).unwrap().errors, []);
+            only_slow
+        } else {
+            drop(slow);
+            nobody
+        };
+        assert_eq!(Arc::strong_count(&scope), left);
+    }
 }
 
 /// Hands each task to another thread.
