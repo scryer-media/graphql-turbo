@@ -130,8 +130,7 @@ fn subtract(count: &AtomicUsize) {
 }
 
 impl Settings {
-    /// In how many groups of a topic a client may be to make another one, so that it leaves some
-    /// to others.
+    /// In how many groups of a topic a client may be, so that it leaves some to others.
     const fn max_groups_of_one(&self) -> usize {
         self.max_groups.div_ceil(8)
     }
@@ -488,17 +487,23 @@ impl State {
         key: &Arc<HashedKey>,
         resolver: &mut dyn FnMut() -> Arc<dyn Resolve>,
     ) -> bool {
+        let known = self.by_key.get(key).copied();
+        if let Some(client) = &joined.client
+            && let Some(of_client) = self.clients.get(client)
+            && of_client.groups >= settings.max_groups_of_one()
+        {
+            // It can only be one more in a group that it is in.
+            let group = known.and_then(|id| self.groups.get(&id));
+            if group.is_none_or(|group| !group.clients.contains_key(client)) {
+                return false;
+            }
+        }
         let Some(Some(place)) = self.places.get_mut(joined.number) else {
             return false;
         };
-        let id = match self.by_key.get(key) {
-            Some(id) => *id,
+        let id = match known {
+            Some(id) => id,
             None => {
-                let client = joined.client.as_ref();
-                let client = client.and_then(|client| self.clients.get(client));
-                if client.is_some_and(|it| it.groups >= settings.max_groups_of_one()) {
-                    return false;
-                }
                 let scope = ScopeOf(key.clone());
                 let of_scope = self.scopes.get(&scope).copied().unwrap_or_default();
                 let is_new = of_scope == 0;
@@ -540,15 +545,15 @@ impl State {
         true
     }
 
-    /// One more member of a client. Fails if the client has its share of the topics and nobody
-    /// else is in this one.
+    /// One more member of a client. Fails if the client has its share of the topics, and is not
+    /// in this one.
     fn come(&mut self, client: &Client, clients: Option<&Arc<Clients>>) -> Result<(), Error> {
         if let Some(of_client) = self.clients.get_mut(client) {
             of_client.members += 1;
             return Ok(());
         }
         let charge = clients.map(|clients| {
-            let charge = clients.charge(client, self.members > 1);
+            let charge = clients.charge(client);
             charge.ok_or_else(too_many_topics)
         });
         let of_client = OfClient {
@@ -621,6 +626,8 @@ pub(crate) struct Topic {
 pub(super) struct Among {
     /// Told when the last member is gone.
     on_empty: Box<dyn Fn() + Send + Sync>,
+    /// Told that a member stays for which there was no room, see [`Joined::owes_room`].
+    make_room: Box<dyn Fn() + Send + Sync>,
     clients: Arc<Clients>,
 }
 
@@ -839,6 +846,7 @@ impl Topic {
             connection: None,
             client: None,
             wants: None,
+            owes_room: false,
         })))
     }
 
@@ -872,6 +880,9 @@ struct Joined {
     client: Option<Client>,
     /// The group that it is in once there is room.
     wants: Option<Wants>,
+    /// There is one topic too many since it came. One without subscribers is to go for it, but
+    /// only once it is known that the client of this one is not refused.
+    owes_room: bool,
 }
 
 /// What a member was not sent since the last answer that said so.
@@ -960,7 +971,7 @@ impl Member {
     }
 
     /// Says which WebSocket connection it is of, and counts for that unless it is known for whom
-    /// it does. Fails if that is in too many of the topics to make another one.
+    /// it does. Fails if that is in as many other topics as it may be.
     pub(crate) fn set_connection(&mut self, connection: &Arc<Connection>) -> Result<(), Error> {
         let MemberState::In(joined) = &mut self.0 else {
             return Ok(());
@@ -972,8 +983,8 @@ impl Member {
         }
     }
 
-    /// Counts for this client from here on. Only gets an error if that is in too many of the
-    /// topics to make another one.
+    /// Counts for this client from here on. Only gets an error if that is in as many other
+    /// topics as it may be.
     pub(super) fn set_client(&mut self, client: ConflationKey) {
         if let MemberState::In(joined) = &mut self.0
             && let Err(err) = joined.count_for(Client::Named(client))
@@ -1037,6 +1048,9 @@ impl Member {
 impl Joined {
     /// It is in no group yet.
     fn count_for(&mut self, client: Client) -> Result<(), Error> {
+        if self.client.as_ref() == Some(&client) {
+            return Ok(());
+        }
         let mut after = After::default();
         let before = self.client.take();
         let clients = self.topic.among.as_ref().map(|among| &among.clients);
@@ -1048,7 +1062,17 @@ impl Joined {
             state.come(&client, clients)?;
         }
         self.client = Some(client);
+        self.make_room();
         Ok(())
+    }
+
+    /// It stays, so what had no room beside its topic goes.
+    fn make_room(&mut self) {
+        if replace(&mut self.owes_room, false)
+            && let Some(among) = &self.topic.among
+        {
+            (among.make_room)();
+        }
     }
 
     /// Looks once more for a group, before the member takes an event.
@@ -1069,6 +1093,7 @@ impl Joined {
     }
 
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Next>> {
+        self.make_room();
         drop(self.join_again());
         let mut after = After::default();
         let mut state = self.topic.state();
@@ -1221,6 +1246,8 @@ impl Drop for Joined {
         if is_empty && let Some(among) = &self.topic.among {
             (among.on_empty)();
         }
+        // If others are in the topic, that stays.
+        self.make_room();
     }
 }
 
@@ -1274,18 +1301,52 @@ impl<K: Clone + Eq + Hash> AllTopics<K> {
         if self.by_key.len() < max_topics {
             return Ok(None);
         }
+        self.forget_first().map(Some).ok_or(Full)
+    }
+
+    /// Forgets the topic without members that was not of use for the longest time, if there is
+    /// one.
+    fn forget_first(&mut self) -> Option<(K, TopicOf)> {
         loop {
-            let (_, key) = self.idle.pop_first().ok_or(Full)?;
+            let (_, key) = self.idle.pop_first()?;
             let Some(of_key) = self.by_key.get_mut(&key) else {
                 continue;
             };
             of_key.idle = None;
             if of_key.topic.retire(false).is_some() {
-                return Ok(self.by_key.remove_entry(&key));
+                return self.by_key.remove_entry(&key);
             }
         }
     }
+
+    /// Whether so many topics have no members, so that they can be forgotten. Those that seemed
+    /// to be are not looked at again; their keys are given to `dropped`.
+    fn has_idle(&mut self, count: usize, dropped: &mut Vec<K>) -> bool {
+        let (mut found, mut in_use) = (0, Vec::new());
+        for (time, key) in &self.idle {
+            if found == count {
+                break;
+            }
+            match self.by_key.get(key) {
+                Some(of_key) if of_key.topic.state().members == 0 => found += 1,
+                _ => in_use.push(*time),
+            }
+        }
+        for time in in_use {
+            if let Some(key) = self.idle.remove(&time) {
+                if let Some(of_key) = self.by_key.get_mut(&key) {
+                    of_key.idle = None;
+                }
+                dropped.push(key);
+            }
+        }
+        found == count
+    }
 }
+
+/// So many topics there may be too many, for subscriptions whose client is not known yet. Each
+/// has a topic without members that goes for it.
+const MAX_OWED: usize = 64;
 
 /// There are as many topics as there may be, and all have members.
 struct Full;
@@ -1367,8 +1428,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
     /// Makes the topic of a key that has none.
     fn add(self: &Arc<Self>, all: &mut AllTopics<K>, key: &K) -> Arc<Topic> {
         let (topics, own) = (Arc::downgrade(self), key.clone());
+        let all_topics = topics.clone();
         let among = Among {
             on_empty: Box::new(move || Self::remove(&topics, &own)),
+            make_room: Box::new(move || Self::make_room(&all_topics)),
             clients: self.clients.clone(),
         };
         let topic = Arc::new(Topic::new(self.settings.clone(), Some(among)));
@@ -1397,9 +1460,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
         loop {
             match self.get_or_add(key) {
                 Err(err) => return Member::failed(err),
-                Ok(topic) => {
+                Ok((topic, owes_room)) => {
                     // If it is not the one of the key any more, there is or will be another one.
-                    if let Some(member) = topic.joined(scope) {
+                    if let Some(mut member) = topic.joined(scope) {
+                        if let MemberState::In(joined) = &mut member.0 {
+                            joined.owes_room = owes_room;
+                        }
                         return member;
                     }
                 }
@@ -1407,10 +1473,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
         }
     }
 
-    /// The topic to subscribe to.
-    fn get_or_add(self: &Arc<Self>, key: &K) -> Result<Arc<Topic>, Error> {
+    /// The topic to subscribe to, and whether one without members has to go for it. That is not
+    /// done here: who subscribes is known only later, and may be refused.
+    fn get_or_add(self: &Arc<Self>, key: &K) -> Result<(Arc<Topic>, bool), Error> {
         let _key;
-        let _topic;
+        let mut _topic = None;
+        let mut _in_use = Vec::new();
         let mut all = self.all();
         if all.is_closed {
             return Err(closed());
@@ -1418,13 +1486,33 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
         if let Some(of_key) = all.by_key.get_mut(key) {
             let (topic, idle) = (of_key.topic.clone(), of_key.idle.take());
             _key = idle.and_then(|time| all.idle.remove(&time));
-            return Ok(topic);
+            return Ok((topic, false));
         }
-        let Ok(removed) = all.make_room(self.max_topics) else {
+        let many = (all.by_key.len() + 1).saturating_sub(self.max_topics);
+        if many > MAX_OWED {
+            _topic = all
+                .make_room(self.max_topics)
+                .map_err(|Full| too_many_topics())?;
+        } else if !all.has_idle(many, &mut _in_use) {
             return Err(too_many_topics());
+        }
+        let owes_room = many > 0 && many <= MAX_OWED;
+        Ok((self.add(&mut all, key), owes_room))
+    }
+
+    /// Forgets topics without members until there are not too many.
+    fn make_room(topics: &Weak<Self>) {
+        let Some(topics) = topics.upgrade() else {
+            return;
         };
-        _topic = removed;
-        Ok(self.add(&mut all, key))
+        let mut forgotten = Vec::new();
+        let mut all = topics.all();
+        while all.by_key.len() > topics.max_topics
+            && let Some(topic) = all.forget_first()
+        {
+            forgotten.push(topic);
+        }
+        drop(all);
     }
 
     /// The last member of a topic is gone. It stays if it has events for those who come later.
@@ -1508,7 +1596,7 @@ mod tests {
                 true => options.replay(),
                 false => options,
             });
-            let found = topics.get_or_add(&1).unwrap();
+            let (found, _) = topics.get_or_add(&1).unwrap();
             // Another subscriber comes and goes, and with it the topic, as there is no event.
             drop(topics.subscribe(&1, &scope));
             assert!(found.joined(&scope).is_none());
@@ -1516,7 +1604,7 @@ mod tests {
             assert!(member.scope().is_some());
 
             // The topic of the key is closed, and the next one to subscribe has a new one.
-            let found = topics.get_or_add(&1).unwrap();
+            let (found, _) = topics.get_or_add(&1).unwrap();
             assert!(topics.close_topic(&1));
             assert!(found.joined(&scope).is_none());
             drop(member);
@@ -1534,7 +1622,7 @@ mod tests {
         let sent = |key| topics.get(&key).ok().flatten();
         let sent = |key| sent(key).map(|topic| topic.send(&mut Some(7_u8)).ok());
         assert_eq!(sent(1), Some(Some(0)));
-        let found = topics.get_or_add(&1).unwrap();
+        let (found, _) = topics.get_or_add(&1).unwrap();
         // Another subscriber leaves meanwhile, so it seems that there is none.
         drop(topics.subscribe(&1, &scope));
         let mut member = found.joined(&scope).unwrap();
@@ -1547,6 +1635,31 @@ mod tests {
         drop(member);
         assert_eq!(sent(2), Some(Some(0)));
         assert_eq!(topics.all().by_key.len(), 1);
+    }
+
+    /// Before it is known who subscribes, there are too many topics, but not without a bound.
+    #[test]
+    fn who_subscribes_makes_room_later() {
+        let scope: Arc<dyn ScopeValue> = Arc::new(());
+        let topics = topics(SharedOptions::new(8, Lag::Skip).max_topics(100).replay());
+        for key in 0..100 {
+            let topic = topics.get(&key).ok().flatten().unwrap();
+            assert_eq!(topic.send(&mut Some(7_u8)).ok(), Some(0));
+        }
+        let mut members = Vec::from_iter((100..200).map(|key| topics.subscribe(&key, &scope)));
+        let counts = || {
+            let all = topics.all();
+            (all.by_key.len(), all.idle.len())
+        };
+        assert_eq!(counts(), (164, 64));
+        // Nobody has events forgotten who does not stay.
+        members.truncate(90);
+        assert_eq!(counts(), (154, 64));
+        assert!(is_waiting(&mut members[0]));
+        assert_eq!(counts(), (100, 10));
+        assert!(members.iter_mut().all(is_waiting));
+        drop(members);
+        assert_eq!(counts(), (10, 10));
     }
 
     struct Woken(AtomicUsize);
@@ -1562,7 +1675,7 @@ mod tests {
     fn who_waits_is_woken() {
         let scope: Arc<dyn ScopeValue> = Arc::new(());
         let topics = topics(SharedOptions::new(8, Lag::Skip));
-        let topic = topics.get_or_add(&1).unwrap();
+        let (topic, _) = topics.get_or_add(&1).unwrap();
         let woken = || Arc::new(Woken(AtomicUsize::new(0)));
         let join = || (topic.clone().joined(&scope), woken());
         let mut members: Vec<_> = (0..6).map(|_| join()).collect();

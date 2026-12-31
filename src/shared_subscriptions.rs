@@ -131,7 +131,7 @@
 //!   and `@include`;
 //! - its topic has as many groups in its scope as [`SharedOptions::max_groups`] allows, or as
 //!   many scopes as [`SharedOptions::max_scopes`] does, or its WebSocket connection, or the
-//!   client of [`SharedStream::for_client`], is in as many as it may make;
+//!   client of [`SharedStream::for_client`], is in as many others as it may be;
 //! - its document is not one that others may have too, or it came with files;
 //! - the schema has an extension that does not say that events may be shared.
 //!
@@ -285,10 +285,12 @@ impl<T> SharedStream<T> {
     /// client cannot choose: what the application found out when it signed in, or its address
     /// if that is known for sure, and not a header that it sends.
     ///
-    /// A client that has its share cannot make another topic. Then this stream has only an
-    /// error, and a field with `#[graphql(shared)]` fails with it, with the code
+    /// A client that is in its share of the topics cannot subscribe to another one, whoever else
+    /// is there. Then this stream has only an error, and a field with `#[graphql(shared)]` fails
+    /// with it, with the code
     /// [`TooManySubscriptionTopics`](crate::ErrorCode::TooManySubscriptionTopics). This does not
-    /// bound how many subscriptions a client has to topics where others are, or to one topic.
+    /// bound how many subscriptions a client has to one topic. To say the same client again
+    /// changes nothing.
     ///
     /// The answers are the same, and are shared with other clients as before: for that there is
     /// `subscribe_scoped`. Keys of different types are different clients. They are compared and

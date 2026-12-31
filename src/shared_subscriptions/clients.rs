@@ -4,10 +4,10 @@
 //! How much of a hub each client has, so that none has all of it.
 //!
 //! Topics and groups are bounded, and it is the clients who make them. Each counts for a client
-//! for as long as that has a subscription in it, whoever made it. A client that has its share
-//! makes no other one, but it can always go to one where somebody else is, which takes no room
-//! from anyone. So a client without subscriptions has nothing, and what it has left is not its
-//! own any more though others are still there.
+//! for as long as that has a subscription in it, whoever made it and whoever else is there. A
+//! client that has its share comes to no other one. If it could where others are, two of them
+//! would have all: one makes them, the other one comes, and the first one leaves. So a client
+//! without subscriptions has nothing, and `n` clients are in no more than `n` shares together.
 //!
 //! To come and to go takes the same time however much there is.
 
@@ -56,7 +56,7 @@ impl Hash for Client {
 /// In how many topics of a hub each client is.
 pub(super) struct Clients {
     topics: Mutex<HashMap<Client, usize>>,
-    /// How many a client may have to make another one.
+    /// How many a client may be in.
     max: usize,
 }
 
@@ -78,11 +78,11 @@ impl Clients {
         self.topics.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Counts one more topic. `None` if nobody else is in it, and the client has its share.
-    pub(super) fn charge(self: &Arc<Self>, client: &Client, has_others: bool) -> Option<Charge> {
+    /// Counts one more topic. `None` if the client has its share.
+    pub(super) fn charge(self: &Arc<Self>, client: &Client) -> Option<Charge> {
         let mut topics = self.topics();
         let count = topics.get(client).copied().unwrap_or_default();
-        if count >= self.max && !has_others {
+        if count >= self.max {
             return None;
         }
         topics.insert(client.clone(), count + 1);

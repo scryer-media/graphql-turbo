@@ -238,8 +238,9 @@ impl<T> SharedOptions<T> {
     ///
     /// Clients make groups, with documents and variables that differ. This is how much work
     /// and memory they can make the topic share out. A WebSocket connection that is in an eighth of
-    /// so many groups of a topic, rounded up and in all scopes together, makes no other one there.
-    /// It can still go to any where somebody else is. What it has left does not count.
+    /// so many groups of a topic, rounded up and in all scopes together, is in no other one there,
+    /// whoever made it: its other subscriptions resolve each event themselves. What it has left
+    /// does not count. The same is so for a client of [`SharedStream::for_client`].
     pub const fn max_groups(mut self, groups: usize) -> Self {
         self.max_groups = groups;
         self
@@ -260,10 +261,13 @@ impl<T> SharedOptions<T> {
     /// [`TooManySubscriptionTopics`](crate::ErrorCode::TooManySubscriptionTopics).
     ///
     /// A client can often subscribe to a topic that nobody sends anything to, and it counts as
-    /// well. It is gone with its last subscriber. A WebSocket connection that is in a 32nd of so
-    /// many topics, rounded up, or in 16 if that is more, makes no other one: there its
-    /// subscriptions to a field with `#[graphql(shared)]` fail with the same code. It can still go
-    /// to any where somebody else is. What it has left does not count.
+    /// well. It is gone with its last subscriber. A WebSocket connection can be in a 32nd of so
+    /// many topics, rounded up, or in 16 if that is more. Its subscriptions to any other topic fail
+    /// with the same code, for a field with `#[graphql(shared)]`, also if others are in that topic.
+    /// What it has left does not count. **So this bounds how many keys one client can follow at
+    /// once**, which is 313 by default: set it for the clients that follow the most. A
+    /// subscription that is refused has no topic forgotten. Until that is known there can be up to
+    /// 64 topics more.
     ///
     /// **A client that subscribes over plain HTTP is not known to the hub**, so nothing keeps it
     /// from taking all of the topics, nor from having those without subscribers make room. Say

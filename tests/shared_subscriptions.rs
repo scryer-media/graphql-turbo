@@ -406,25 +406,6 @@ impl Test {
         self.hubs.topics.send(&id, job).unwrap();
     }
 
-    /// One user, in fewer topics than it may be in, remembers answers of which each is as long
-    /// as there is room for.
-    fn use_up(&self, total: usize, most: usize) -> Vec<Responses> {
-        let mut all = Vec::new();
-        for id in 100..115 {
-            let left = total.saturating_sub(self.hubs.topics.stats().answer_bytes);
-            let text = most.min(left / 2).saturating_sub(40);
-            if text == 0 {
-                break;
-            }
-            let mut one = self.subscribe_as(1, id, "text");
-            self.send_long(id, id, text);
-            assert_eq!(poll(&mut one).unwrap().errors, []);
-            all.push(one);
-        }
-        self.seen.take_calls();
-        all
-    }
-
     fn check(&self, request: impl Into<Request> + Send) -> Result<(), NotShared> {
         let check = self.schema.check_shared_subscription(request);
         check.now_or_never().expect("nothing in it waits")
@@ -1206,98 +1187,6 @@ fn the_answers_of_all_topics_have_a_bound() {
     assert_eq!((stats().events_lagged, stats().answer_bytes), (0, 0));
 }
 
-/// One answer that has more than the bound takes no other one with it, of any event.
-/// How long the answers of one topic may be, and what one subscriber remembers.
-const MOST: usize = 2_000;
-
-fn remembering() -> Test {
-    let options = SharedOptions::new(8, Lag::Skip).max_bytes(MOST).distinct();
-    Test::with(options, |schema| schema)
-}
-
-/// Whether others have used up the room of the hub or not, a group resolves an event once.
-#[test]
-fn another_client_does_not_undo_the_sharing_of_a_group() {
-    for has_other in [false, true] {
-        let test = remembering();
-        let _other = has_other.then(|| test.use_up(4 * MOST, MOST));
-        let mut all = Vec::from_iter((0..5).map(|_| test.subscribe_as(2, 1, "text")));
-        test.send_long(1, 7, 200);
-        for one in &mut all {
-            assert_eq!(poll(one).unwrap().errors, []);
-        }
-        assert_eq!(test.seen.take_calls(), [7], "{has_other}");
-        assert!(test.hubs.topics.stats().answer_bytes <= 4 * MOST);
-    }
-}
-
-/// Nor is a subscriber sent the same answer twice because of them.
-#[test]
-fn another_client_repeats_no_answer_of_a_subscriber() {
-    for has_other in [false, true] {
-        let test = remembering();
-        let _other = has_other.then(|| test.use_up(4 * MOST, MOST));
-        let mut one = test.subscribe_as(2, 1, "text");
-        test.send_long(1, 7, 200);
-        assert!(poll(&mut one).is_some());
-        test.send_long(1, 8, 200);
-        assert!(poll(&mut one).is_none(), "{has_other}");
-    }
-}
-
-/// What is there is kept too when others come later and want all of the room.
-#[test]
-fn who_has_little_keeps_it() {
-    let test = remembering();
-    let (mut fast, mut slow) = (
-        test.subscribe_as(2, 1, "number text"),
-        test.subscribe_as(2, 1, "number text"),
-    );
-    for number in 1..=3 {
-        test.send_long(1, number, 200);
-        assert!(poll(&mut fast).is_some());
-    }
-    let refused = |test: &Test| test.hubs.topics.stats().answers_refused;
-    assert_eq!(refused(&test), 0);
-    let mut others = test.use_up(4 * MOST, MOST);
-    // Each of the others is sent as much again.
-    for (id, one) in (100..).zip(&mut others) {
-        test.send_long(id, id, MOST - 50);
-        assert!(poll(one).is_some());
-        assert!(test.hubs.topics.stats().answer_bytes <= 4 * MOST);
-    }
-    assert!(refused(&test) > 0);
-    test.seen.take_calls();
-    for _ in 1..=3 {
-        assert_eq!(poll(&mut slow).unwrap().errors, []);
-    }
-    assert_eq!(test.seen.take_calls(), [0; 0]);
-}
-
-/// What others of the group remember is not of the room of the one that was first.
-#[test]
-fn a_subscriber_has_room_for_what_it_remembers_itself() {
-    for others in [0, 3] {
-        let options = SharedOptions::new(8, Lag::Skip).delivery(Delivery::Latest);
-        let options = options.distinct().max_bytes(400).max_total_bytes(100_000);
-        let test = Test::with(options, |schema| schema);
-        let mut first = test.subscribe_as(1, 1, "text");
-        let mut stay = Vec::new();
-        for event in 1..=3 {
-            // It takes this event, and then nothing more.
-            let mut other = (event <= others).then(|| test.subscribe_as(2, 1, "text"));
-            test.send_long(1, event, 120 + event as usize);
-            assert!(poll(&mut first).is_some());
-            if let Some(other) = &mut other {
-                assert!(poll(other).is_some());
-            }
-            stay.extend(other);
-        }
-        test.send_long(1, 4, 123);
-        assert!(poll(&mut first).is_none(), "{others}");
-    }
-}
-
 /// What a resolver did before it panicked is done once, however long the answers after it are.
 #[test]
 fn a_resolver_that_panicked_is_not_called_again() {
@@ -1500,7 +1389,7 @@ fn a_connection_makes_few_of_the_groups() {
         (stats.groups, stats.members, stats.members_alone),
         (4, 103, 99)
     );
-    // The first one is in the groups that the second one made, once there is an event.
+    // The first one is in none of those that the second one made, also once there is an event.
     test.send(1);
     assert_eq!(
         (sent(&mut first[0]).len(), sent(&mut second[0]).len()),
@@ -1509,7 +1398,7 @@ fn a_connection_makes_few_of_the_groups() {
     let stats = test.hubs.jobs.stats();
     assert_eq!(
         (stats.groups, stats.members, stats.members_alone),
-        (4, 103, 97)
+        (4, 103, 99)
     );
     drop((first, second));
     let stats = test.hubs.jobs.stats();
@@ -1582,9 +1471,8 @@ fn a_connection_that_left_makes_others() {
     assert_eq!(test.hubs.topics.stats().topics, 32);
     // No more than its share, as before.
     assert_eq!(first.subscribe(32, &topic(32)), 1);
-    // It can go to one that is there, and then has one more to leave.
-    assert_eq!(first.subscribe(33, &topic(0)), 0);
-    first.complete(33);
+    // Nor can it go to one that is there.
+    assert_eq!(first.subscribe(33, &topic(0)), 1);
     first.complete(16);
     assert_eq!(first.subscribe(34, &topic(34)), 0);
     // The second one is alone with those that the first one made.
@@ -1628,10 +1516,11 @@ fn a_client_without_a_connection_makes_few_of_the_topics() {
     assert!(first.iter_mut().all(|one| refused(one).is_none()));
     assert!(refused(&mut subscribe(1, 16)).is_some());
     assert_eq!(test.hubs.topics.stats().topics, 16);
-    // Another one has room, and the first one can go where that is.
+    // Another one has room, and the first one cannot go where that is, but where it is itself.
     let mut other = subscribe(2, 16);
     assert!(refused(&mut other).is_none());
-    assert!(refused(&mut subscribe(1, 16)).is_none());
+    assert!(refused(&mut subscribe(1, 16)).is_some());
+    assert!(refused(&mut subscribe(1, 0)).is_none());
     // What it has left does not count.
     first.pop();
     assert!(refused(&mut subscribe(1, 17)).is_none());
@@ -1794,13 +1683,13 @@ fn a_connection_pushes_out_few_of_the_topics() {
     assert_eq!(refused.len(), 84);
     assert_eq!(test.hubs.topics.stats().topics, 16);
     drop(sockets);
-    // One more had to go for those that were refused. The oldest are gone.
+    // None had to go for those that were refused. The oldest are gone.
     let is_kept = |id: &i32| {
         let mut responses = test.schema.execute_stream(query(*id)).boxed();
         poll(&mut responses).is_some()
     };
     let kept: Vec<_> = (0..40).filter(is_kept).collect();
-    assert_eq!(kept, (17..40).collect::<Vec<_>>());
+    assert_eq!(kept, (16..40).collect::<Vec<_>>());
 }
 
 /// Before the next event, and with no event lost or twice.

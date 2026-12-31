@@ -168,8 +168,9 @@ reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDD
   topics are bounded, and `Lag` says what becomes of a subscriber that is too far behind. If the
   answers are too long together, the group with the most lets go of its oldest one, and a slow
   subscriber has that event resolved once more. `max_bytes` is for one topic and
-  `max_total_bytes` for a hub. `SharedStream::for_client` says which client a subscription counts
-  for, as a hub knows only WebSocket connections by itself. `send` returns `Sent`, which says how many subscribers
+  `max_total_bytes` for a hub. A client can be in a 32nd of the topics, or in 16 if that is more,
+  and in an eighth of the groups of a topic. `SharedStream::for_client` says which client a
+  subscription counts for, as a hub knows only WebSocket connections by itself. `send` returns `Sent`, which says how many subscribers
   an event is for, or `NotSent` with the event. `close` ends the streams of a hub, which a hub
   in a schema needs, and `SharedTopics::close_topic` those of one key. `stats` returns
   how many topics, groups and subscribers there are, and how many of these share nothing.
