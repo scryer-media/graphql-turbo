@@ -382,7 +382,14 @@ fn the_fields_of_a_flattened_argument_have_theirs() {
 #[test]
 fn where_the_other_macros_put_them() {
     #[derive(NewType)]
-    #[graphql(name, authenticated, policy = "meters", cost = 1)]
+    #[graphql(
+        name,
+        authenticated,
+        requires_scopes = "read:meters",
+        requires_scopes = "admin read:all",
+        policy = "meters",
+        cost = 1
+    )]
     struct Meters(i32);
 
     #[derive(SimpleObject)]
@@ -471,7 +478,8 @@ fn where_the_other_macros_put_them() {
 
     let sdl = federated(Query);
     for expected in [
-        "scalar Meters @authenticated @policy(policies: [[\"meters\"]]) @cost(weight: 1)\n",
+        "scalar Meters @requiresScopes(scopes: [[\"read:meters\"], [\"admin\", \"read:all\"]]) \
+         @authenticated @policy(policies: [[\"meters\"]]) @cost(weight: 1)\n",
         "type Body @requiresScopes(scopes: [[\"read:body\"], [\"admin\", \"read:all\"]]) \
          @authenticated @policy(policies: [[\"body\"]]) @cost(weight: 2) \
          @cacheTag(format: \"body\") @cacheTag(format: \"size\") @context(name: \"body\") {\n",

@@ -1254,6 +1254,7 @@ attributes! {
     }
     many {
         tags("tag"): String,
+        requires_scopes: String,
         policy: String,
     }
 }
