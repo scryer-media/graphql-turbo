@@ -1577,6 +1577,15 @@ fn pages(row: &Held) {
     });
 }
 
+/// Writes a response as the transports do, over the one before.
+#[cfg(feature = "shared-subscriptions")]
+fn write_to(out: &mut Vec<u8>, response: &Response) {
+    assert!(response.is_ok());
+    out.clear();
+    response.write_json(out).unwrap();
+    black_box(out);
+}
+
 /// What one event costs for many subscribers that ask for the same, one of whose resolvers waits:
 /// resolved once for all of them, and once for each. Each subscriber is polled as a task is,
 /// which is when it was woken, and its answer is written.
@@ -1763,6 +1772,7 @@ fn shared(row: &Held) {
     ] {
         let (tasks, hub, senders, schema) = new(SharedOptions::new(1, Lag::Skip));
         let (queue, mut all) = start(&schema, query, subscribers);
+        let mut out = Vec::new();
         let mut run = |at: usize| {
             let (responses, task, waker) = &mut all[at];
             task.is_queued.store(false, Ordering::Relaxed);
@@ -1771,9 +1781,7 @@ fn shared(row: &Held) {
                 .as_mut()
                 .poll_next(&mut TaskContext::from_waker(waker))
             {
-                let response = response.unwrap();
-                assert!(response.is_ok());
-                black_box(serde_json::to_vec(&response).unwrap());
+                write_to(&mut out, &response.unwrap());
                 answers += 1;
             }
             answers
@@ -1809,6 +1817,7 @@ fn shared(row: &Held) {
         let (tasks, hub, _senders, schema) = new(options);
         let query = "subscription { shared { a b c } }";
         let (queue, mut all) = start(&schema, query, subscribers);
+        let mut out = Vec::new();
         let mut run = |at: usize| {
             let (responses, task, waker) = &mut all[at];
             task.is_queued.store(false, Ordering::Relaxed);
@@ -1817,9 +1826,7 @@ fn shared(row: &Held) {
                 .as_mut()
                 .poll_next(&mut TaskContext::from_waker(waker))
             {
-                let response = response.unwrap();
-                assert!(response.is_ok());
-                black_box(serde_json::to_vec(&response).unwrap());
+                write_to(&mut out, &response.unwrap());
                 answers += 1;
             }
             answers
@@ -1855,6 +1862,7 @@ fn shared(row: &Held) {
         all: &mut [Subscriber],
         queue: &Queue,
         tasks: &Tasks,
+        out: &mut Vec<u8>,
         is_there: fn(usize) -> bool,
     ) -> usize {
         let mut answers = 0;
@@ -1871,9 +1879,7 @@ fn shared(row: &Held) {
                 task.is_queued.store(false, Ordering::Relaxed);
                 let mut cx = TaskContext::from_waker(waker);
                 while let Poll::Ready(response) = responses.as_mut().poll_next(&mut cx) {
-                    let response = response.unwrap();
-                    assert!(response.is_ok());
-                    black_box(serde_json::to_vec(&response).unwrap());
+                    write_to(out, &response.unwrap());
                     answers += 1;
                 }
             }
@@ -1883,10 +1889,14 @@ fn shared(row: &Held) {
 
     const QUERY: &str = "subscription { shared { a b c } }";
     const EVERYONE: fn(usize) -> bool = |_| true;
+    let mut out = Vec::new();
     let subscribe = |schema: &Schema<Pages, EmptyMutation, Hub>, tasks: &Tasks, subscribers| {
         let (queue, mut all) = start(schema, QUERY, subscribers);
         queue.lock().unwrap().extend(0..subscribers);
-        assert_eq!(settle(&mut all, &queue, tasks, EVERYONE), 0);
+        assert_eq!(
+            settle(&mut all, &queue, tasks, &mut Vec::new(), EVERYONE),
+            0
+        );
         (queue, all)
     };
     let by_key = || {
@@ -1902,9 +1912,9 @@ fn shared(row: &Held) {
         let mut answers = 0;
         for key in 0..1_000 {
             hub.send(Waiting(row.clone(), key)).unwrap();
-            answers += settle(&mut all, &queue, &tasks, |at| at % 10 != 0);
+            answers += settle(&mut all, &queue, &tasks, &mut out, |at| at % 10 != 0);
         }
-        answers += settle(&mut all, &queue, &tasks, EVERYONE);
+        answers += settle(&mut all, &queue, &tasks, &mut out, EVERYONE);
         assert_eq!(answers, 100 * 1_000);
     });
 
@@ -1916,7 +1926,7 @@ fn shared(row: &Held) {
         for event in 0..400 {
             hub.send(Waiting(row.clone(), event % 100)).unwrap();
         }
-        let answers = settle(&mut all, &queue, &tasks, EVERYONE);
+        let answers = settle(&mut all, &queue, &tasks, &mut out, EVERYONE);
         assert_eq!(answers, 100 * 100);
     });
 
@@ -1929,7 +1939,7 @@ fn shared(row: &Held) {
             let mut row = row.clone();
             row.a = event / 2;
             hub.send(Waiting(row, 0)).unwrap();
-            answers += settle(&mut all, &queue, &tasks, EVERYONE);
+            answers += settle(&mut all, &queue, &tasks, &mut out, EVERYONE);
         }
         assert_eq!(answers, 1_000 * 2);
     });
@@ -1942,7 +1952,7 @@ fn shared(row: &Held) {
     measure("replay-10", 3, || {
         let (queue, mut all) = start(&schema, QUERY, 10);
         queue.lock().unwrap().extend(0..10);
-        let answers = settle(&mut all, &queue, &tasks, EVERYONE);
+        let answers = settle(&mut all, &queue, &tasks, &mut out, EVERYONE);
         assert_eq!(answers, 10 * 1_000);
     });
 }
