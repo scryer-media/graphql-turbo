@@ -371,6 +371,7 @@ pub fn input_parts(
         tags,
         secret,
         pattern,
+        federation,
     } = this;
     let default_value = match default {
         Some(value) => {
@@ -393,7 +394,8 @@ pub fn input_parts(
         || *inaccessible
         || !tags.is_empty()
         || *secret
-        || pattern.is_some();
+        || pattern.is_some()
+        || federation.is_set();
     let extra = if has_extra {
         let dep = deprecation(dep);
         let vis = visible(vis)?;
@@ -407,6 +409,7 @@ pub fn input_parts(
                 ("tags", tags),
                 ("is_secret", quote!(#secret)),
                 ("pattern", opt_str(*pattern)),
+                ("federation", federation.slice(crate_name)),
             ],
         ))
     } else {
@@ -638,6 +641,7 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         tags,
         override_from,
         requires_scopes,
+        federation,
     } = field;
     let cc = cache_control(crate_name, cc);
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
@@ -650,7 +654,8 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         || *inaccessible
         || !tags.is_empty()
         || override_from.is_some()
-        || !requires_scopes.is_empty();
+        || !requires_scopes.is_empty()
+        || federation.is_set();
     if !has_extra {
         return Some(None);
     }
@@ -677,6 +682,7 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
             ("override_from", override_from),
             ("compute_complexity", opt_str(None)),
             ("requires_scopes", requires_scopes),
+            ("federation", federation.slice(crate_name)),
         ],
     )))
 }
@@ -740,6 +746,7 @@ pub fn object_desc(
         subscription,
         tags,
         requires_scopes,
+        federation,
     } = object;
     let more = complex.is_some()
         || *extends
@@ -751,7 +758,8 @@ pub fn object_desc(
         || *interface_object
         || *subscription
         || !tags.is_empty()
-        || !requires_scopes.is_empty();
+        || !requires_scopes.is_empty()
+        || federation.is_set();
     let cc = cache_control(crate_name, cc);
     if !more && cc.is_none() {
         return Some(Desc::new(
@@ -792,6 +800,7 @@ pub fn object_desc(
             ("subscription", quote!(#subscription)),
             ("tags", tags),
             ("requires_scopes", requires_scopes),
+            ("federation", federation.slice(crate_name)),
         ],
     ))
 }

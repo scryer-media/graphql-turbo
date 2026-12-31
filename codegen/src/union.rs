@@ -10,7 +10,7 @@ use crate::{
     args::{self, RenameTarget, TypeDirectiveLocation},
     assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
-    entry::About,
+    entry::{About, calls},
     static_desc,
     utils::{
         GeneratorResult, Named, description_if_any, gen_directive_calls, get_crate_path,
@@ -108,7 +108,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         .into());
     }
 
-    let about = About {
+    let mut about = About {
         description: desc,
         visible: &union_args.visible,
         inaccessible,
@@ -116,6 +116,10 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         directives: &directives,
     }
     .build();
+    about.extend(calls([(
+        "federation",
+        union_args.federation().value(&crate_name),
+    )]));
 
     let registry_types = |lazy_types: Vec<LazyType>| {
         lazy_types
@@ -175,6 +179,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         let description = static_desc::doc_literal(&union_args.attrs).ok()?;
         let visible = static_desc::visible(&union_args.visible)?;
         let tags = static_desc::str_slice(&union_args.tags);
+        let federation = union_args.federation().slice(&crate_name);
         Some(
             static_desc::Desc::new(
                 &crate_name,
@@ -187,6 +192,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
                     ("visible", quote!(#visible)),
                     ("inaccessible", quote!(#inaccessible)),
                     ("tags", quote!(#tags)),
+                    ("federation", federation),
                 ],
             )
             .type_ref(&crate_name),

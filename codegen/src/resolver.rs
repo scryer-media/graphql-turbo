@@ -140,6 +140,7 @@ impl<'a> InputValue<'a> {
             tags: &arg.tags,
             secret: arg.secret,
             pattern: crate::validators::pattern(&arg.validator),
+            federation: arg.federation(),
         })
     }
 }
@@ -288,6 +289,10 @@ impl Resolvers<'_> {
             Named::Field.check(&name, &method.sig.ident)?;
         }
 
+        field
+            .federation()
+            .check(Some(&method.sig.ident), &field.override_from)?;
+
         // The first parameter of a batch resolver is the objects instead of
         // `self`.
         let objects = match field.batch {
@@ -314,7 +319,7 @@ impl Resolvers<'_> {
         let signature = method.sig.clone();
         let ty = output_type(&signature)?;
         let schema_ty = match field.batch {
-            true => batch_value_type(&ty)?,
+            true => batch_value_type(&ty, "object")?,
             false => ty.value_type(),
         };
 
@@ -415,6 +420,7 @@ impl ObjectField {
             tags: &self.tags,
             override_from: self.override_from.as_deref(),
             requires_scopes: &self.requires_scopes,
+            federation: self.federation(),
         }
     }
 }
@@ -547,19 +553,26 @@ fn take_batch_objects(method: &mut ImplItemFn) -> Result<FnArg, Error> {
     }
 }
 
-/// The type of the field a `batch` resolver is for: what it returns a `Vec` of.
-fn batch_value_type(ty: &OutputType<'_>) -> Result<Type, Error> {
-    let ty = ty.value_type();
-    if let Type::Path(path) = &ty
+/// What a type is a `Vec` of.
+pub fn element_of_vec(ty: &Type) -> Option<&Type> {
+    if let Type::Path(path) = ty
         && let Some(last) = path.path.segments.last()
         && last.ident == "Vec"
         && let PathArguments::AngleBracketed(args) = &last.arguments
         && let Some(GenericArgument::Type(value)) = args.args.first()
     {
-        return Ok(value.clone());
+        return Some(value);
     }
-    Err(Error::new_spanned(
-        &ty,
-        "A batch resolver must return a `Vec` with one value for each object.",
-    ))
+    None
+}
+
+/// The type of the field a `batch` resolver is for: what it returns a `Vec` of, with a value
+/// for `each`.
+pub fn batch_value_type(ty: &OutputType<'_>, each: &str) -> Result<Type, Error> {
+    let ty = ty.value_type();
+    element_of_vec(&ty).cloned().ok_or_else(|| {
+        let message =
+            format!("A batch resolver must return a `Vec` with one value for each {each}.");
+        Error::new_spanned(&ty, message)
+    })
 }

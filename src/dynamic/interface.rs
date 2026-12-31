@@ -11,7 +11,7 @@ use crate::hash::{IndexMap, IndexSet};
 use crate::{
     dynamic::{InputValue, SchemaError, TypeRef},
     registry::Text,
-    registry::{InterfaceBuilder, Registry},
+    registry::{FederationDirective, InterfaceBuilder, Registry},
 };
 use std::mem::take;
 
@@ -126,6 +126,7 @@ pub struct Interface {
     tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
     requires_scopes: Vec<Text>,
+    federation: Vec<FederationDirective>,
 }
 
 impl Interface {
@@ -146,6 +147,7 @@ impl Interface {
             tags: Vec::new(),
             directives: Vec::new(),
             requires_scopes: Vec::new(),
+            federation: Vec::new(),
         }
     }
 
@@ -156,6 +158,8 @@ impl Interface {
     impl_set_tags!();
     impl_directive!();
     impl_set_requires_scopes!();
+    impl_set_authenticated_and_policy!();
+    impl_set_context!();
 
     /// Add a field to the interface type
     #[inline]
@@ -213,6 +217,7 @@ impl Interface {
                 .tags(take(&mut self.tags))
                 .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
                 .requires_scopes(take(&mut self.requires_scopes))
+                .federation(take(&mut self.federation).into())
                 .build(),
         );
 

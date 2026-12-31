@@ -196,7 +196,11 @@ fn expand(
             tags: &field.tags,
             override_from: field.override_from.as_deref(),
             requires_scopes: &field.requires_scopes,
+            federation: field.federation(),
         };
+        entry
+            .federation
+            .check(field.ident.as_ref(), &field.override_from)?;
         // What a field costs only matters to a query.
         let complexity = field.complexity.as_ref().filter(|_| mode == Mode::Full);
         let in_code = field.flatten || !field.directives.is_empty() || complexity.is_some();
@@ -383,6 +387,7 @@ fn expand(
         subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
+        federation: object_args.federation(),
     };
     let complex = object_args
         .complex

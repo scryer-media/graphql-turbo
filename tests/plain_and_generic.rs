@@ -395,9 +395,6 @@ type Everything implements Numbered @shareable @tag(name: "one") @tag(name: "two
 	): Int! @deprecated(reason: "never") @tag(name: "four")
 }
 
-"""
-An object of methods.
-"""
 extend type Keyed @key(fields: "id other", resolvable: false) @interfaceObject @tag(name: "keyed") {
 	"""
 	The key.

@@ -1131,7 +1131,8 @@ pub(super) fn single_batch_value<'a>(
     batch_values(ctx, values, 1).map(|values| values.at(0))
 }
 
-fn batch_values<'a>(
+/// What a resolver returned for so many objects, one value for each.
+pub(super) fn batch_values<'a>(
     ctx: &Context<'_>,
     values: &'a View<'a>,
     objects: usize,

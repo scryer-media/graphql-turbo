@@ -11,7 +11,7 @@ use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     Date, DateTime, InputValueError, LocalTime, Value,
     dynamic::{SchemaError, TypeRef},
-    registry::{Registry, ScalarBuilder, ScalarCheckFn, Text, scalar_check},
+    registry::{FederationDirective, Registry, ScalarBuilder, ScalarCheckFn, Text, scalar_check},
     types::{NativeScalar, json},
 };
 
@@ -88,6 +88,7 @@ pub struct Scalar {
     tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
     requires_scopes: Vec<Text>,
+    federation: Vec<FederationDirective>,
 }
 
 impl Debug for Scalar {
@@ -99,6 +100,7 @@ impl Debug for Scalar {
             .field("inaccessible", &self.inaccessible)
             .field("tags", &self.tags)
             .field("requires_scopes", &self.requires_scopes)
+            .field("federation", &self.federation)
             .finish()
     }
 }
@@ -118,6 +120,7 @@ impl Scalar {
             tags: Vec::new(),
             directives: Vec::new(),
             requires_scopes: Vec::new(),
+            federation: Vec::new(),
         }
     }
 
@@ -144,6 +147,8 @@ impl Scalar {
     impl_set_tags!();
     impl_directive!();
     impl_set_requires_scopes!();
+    impl_set_authenticated_and_policy!();
+    impl_set_cost!();
 
     /// Set what says why a value is not one of the scalar.
     ///
@@ -202,6 +207,7 @@ impl Scalar {
                 .specified_by_url(self.specified_by_url.take())
                 .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
                 .requires_scopes(take(&mut self.requires_scopes))
+                .federation(take(&mut self.federation).into())
                 .build(),
         );
         Ok(())

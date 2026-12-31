@@ -7,11 +7,11 @@
 //! A row borrows its texts from the table of its type, and has those of its own that are
 //! made at run time. What few rows have is in a box, which is there for those alone.
 
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 use super::{
-    CacheControl, Complexity, ComputeComplexityFn, Deprecation, MetaDirectiveInvocation,
-    MetaVisibleFn, Text, TypeIndex,
+    CacheControl, Complexity, ComputeComplexityFn, Deprecation, FederationDirective,
+    MetaDirectiveInvocation, MetaVisibleFn, Text, TypeIndex, federation_directives::List,
 };
 use crate::hash::IndexMap;
 
@@ -74,6 +74,24 @@ macro_rules! parts {
     };
 }
 
+/// The directives of federation that a row or a type may have, which are in its box.
+macro_rules! federation_part {
+    () => {
+        #[doc(hidden)]
+        #[must_use]
+        pub fn federation(&self) -> &[FederationDirective] {
+            &self.more().federation
+        }
+
+        #[doc(hidden)] // For the macros.
+        pub fn set_federation(&mut self, directives: List<FederationDirective>) {
+            if !directives.is_empty() || self.has_more() {
+                self.more_mut().federation = directives;
+            }
+        }
+    };
+}
+
 /// The box of a row or a type.
 macro_rules! more {
     ($($(#[$attr:meta])* struct $More:ident for $Row:ident {
@@ -115,6 +133,7 @@ more! {
         tags: Vec<Text> = Vec::new(),
         pattern: Option<Text> = None,
         directive_invocations: Vec<MetaDirectiveInvocation> = Vec::new(),
+        federation: List<FederationDirective> = Cow::Borrowed(&[]),
     }
 
     /// What few fields have.
@@ -132,6 +151,7 @@ more! {
         complexity: Option<Complexity> = None,
         directive_invocations: Vec<MetaDirectiveInvocation> = Vec::new(),
         requires_scopes: Vec<Text> = Vec::new(),
+        federation: List<FederationDirective> = Cow::Borrowed(&[]),
     }
 
     /// What few values of enums have.
@@ -245,6 +265,8 @@ impl MetaInputValue {
         /// Custom directive invocations
         directives directive_invocations set_directive_invocations;
     }
+
+    federation_part!();
 }
 
 /// A field of an object or an interface.
@@ -407,6 +429,8 @@ impl MetaField {
         /// when using Apollo Federation.
         texts requires_scopes set_requires_scopes;
     }
+
+    federation_part!();
 }
 
 /// A value of an enum.

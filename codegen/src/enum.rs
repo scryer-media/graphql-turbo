@@ -270,6 +270,9 @@ fn expand(
             code!([; requires_scopes] .requires_scopes(::std::vec![ #(#requires_scopes),* ])),
         );
     }
+    if let Some(federation) = enum_args.federation().value(&crate_name) {
+        enum_builder_calls.push(quote!(.federation(#federation)));
+    }
     let type_info = code! {[gql_typename, crate_name; schema_enum_items, schema_enum_directives, enum_builder_calls]
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #gql_typename
@@ -455,6 +458,7 @@ fn enum_table(
             "requires_scopes",
             static_desc::str_slice(&enum_args.requires_scopes),
         ),
+        ("federation", enum_args.federation().slice(crate_name)),
     ];
     let more = static_desc::unless_default(quote!(#crate_name::__private::EnumDesc), &parts)
         .map(|more| quote!(.with(&#more)));

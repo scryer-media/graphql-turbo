@@ -13,6 +13,13 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### Federation
 
+- The `@key` of an entity has the fields of an input object in a list, and of one that may be
+  `null`: `key: Vec<Key>` and `key: Option<Key>` write `@key(fields: "key { a b }")`, where it
+  was `@key(fields: "key")`, which composition refuses.
+- The SDL for federation has no description before `extend type` and `extend interface`. The
+  grammar of GraphQL has none there, so a parser refused the text. The description of a type
+  with `extends` is still in introspection and in the SDL without `federation`.
+
 #### Execution
 
 - A field that comes from an object with `#[graphql(flatten)]` asks only the guard of the
@@ -35,6 +42,27 @@ Nothing in this version asks an application on 2.0.0 for a change.
 #### Requests over HTTP and WebSockets
 
 #### Federation directives
+
+- `authenticated` and `policy = "a b"` for `@authenticated` and `@policy`, in the places that
+  `requires_scopes` has: an object, an interface, an enum, a scalar and a field.
+- `override_label` beside `override_from`, for `@override(from:, label:)`.
+- `cost = 5` for `@cost`, on an object, an enum, a scalar, a field, an argument and a field of
+  an input object. `list_size(..)` for `@listSize` on a field, with `assumed_size`,
+  `slicing_arguments("first", "last")`, `sized_fields("edges")` and
+  `require_one_slicing_argument`.
+- `cache_tag = "product-{$key.id}"` for `@cacheTag`, on an object and a field. There can be
+  several.
+- `context = "user"` for `@context`, on an object, an interface and a union, and
+  `from_context = "$user { id }"` for `@fromContext` on an argument.
+- The builders of a dynamic schema have setters with the same names, and
+  `dynamic::ListSize` for `list_size`.
+- The SDL for federation links the first version that has all directives that the schema
+  uses, and imports these. It is 2.5, and the same text as before, for a schema that uses
+  none of the new ones. `SDLExportOptions::federation_version` asks for a higher one, with
+  the new enum `FederationVersion`.
+- `#[graphql(entity, batch)]`: one call of an entity resolver for all representations of a
+  request that it can take. Each argument is a `Vec` of keys, and it returns a `Vec` with a
+  value for each. An entity that is not found, or that has an error, is `null` on its own.
 
 #### Subscriptions and dynamic schemas
 

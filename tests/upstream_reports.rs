@@ -167,7 +167,11 @@ mod issue_1826 {
                 (message, error["path"].clone())
             })
             .collect();
-        (response["data"].clone(), errors, ran.0.load(Ordering::SeqCst))
+        (
+            response["data"].clone(),
+            errors,
+            ran.0.load(Ordering::SeqCst),
+        )
     }
 
     /// `(name in the document, type, value, whether a resolver counts)`
@@ -184,10 +188,7 @@ mod issue_1826 {
             ("{ ... on Character { name } }".to_string(), ""),
             ("{ ... { name } }".to_string(), ""),
             (format!("{{ ... on {ty} {{ name }} }}"), ""),
-            (
-                "{ ...F }".to_string(),
-                " fragment F on Character { name }",
-            ),
+            ("{ ...F }".to_string(), " fragment F on Character { name }"),
         ]
     }
 
@@ -469,10 +470,7 @@ fn issue_1824_key_of_a_list_of_input_objects() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
-    let heads: Vec<_> = sdl
-        .lines()
-        .filter(|line| line.contains("@key("))
-        .collect();
+    let heads: Vec<_> = sdl.lines().filter(|line| line.contains("@key(")).collect();
     assert_eq!(
         heads,
         [

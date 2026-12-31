@@ -3,7 +3,7 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Attribute, Error, Ident, ImplItem, ItemImpl, Type, ext::IdentExt};
+use syn::{Attribute, Error, Ident, ImplItem, Index, ItemImpl, Type, ext::IdentExt};
 
 use crate::{
     Mode,
@@ -13,7 +13,10 @@ use crate::{
     entry::Object,
     item::Docs,
     output_type::OutputType,
-    resolver::{Resolvers, add_derived, arg_name, output_type, refuse_unknown},
+    resolver::{
+        Resolvers, add_derived, arg_name, batch_value_type, element_of_vec, output_type,
+        refuse_unknown,
+    },
     schema_only, static_desc,
     table::{Method, ObjectImpl, Table, object_name},
     utils::{
@@ -53,6 +56,9 @@ pub fn generate(
     )?;
 
     let mut find_entities = Vec::new();
+    // Which resolver takes a representation with others, and these resolvers.
+    let mut finds_batch = Vec::new();
+    let mut batches = Vec::new();
     let mut add_keys = Vec::new();
     let mut create_entity_types = Vec::new();
 
@@ -95,7 +101,8 @@ pub fn generate(
             let method_args: args::ObjectField =
                 parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
 
-            refuse_unknown(method, method_args.batch, "batch")?;
+            let is_batch = method_args.entity && method_args.batch;
+            refuse_unknown(method, method_args.batch && !is_batch, "batch")?;
             let skip = method_args.skip;
             if method_args.entity {
                 resolvers.entries = None;
@@ -118,7 +125,10 @@ pub fn generate(
 
                 let ty = output_type(&method.sig)?;
 
-                let entity_type = ty.value_type();
+                let entity_type = match is_batch {
+                    true => batch_value_type(&ty, "representation")?,
+                    false => ty.value_type(),
+                };
                 let mut key_names = Vec::new();
                 let mut use_keys = Vec::new();
                 let mut entity_params = Vec::new();
@@ -133,7 +143,22 @@ pub fn generate(
                     .into());
                 }
 
+                // What to do with an error of an argument.
+                let refuse = |error: TokenStream| match is_batch {
+                    true => code!([error] { __batch.refuse(#error); continue; }),
+                    false => code! {[crate_name, error]
+                        return ::std::option::Option::Some((#crate_name::__private::Call::fail(#error), false));
+                    },
+                };
                 for (ident, ty, arg) in &args {
+                    let ty = match is_batch {
+                        true => element_of_vec(ty).ok_or_else(|| {
+                            let message = "An argument of a batch entity resolver must be a `Vec`, \
+                                           which has one value for each representation.";
+                            Error::new_spanned(ty, message)
+                        })?,
+                        false => ty,
+                    };
                     Text::refuse(ty, "an entity resolver")?;
                     if let Some(name) = arg.unused_by_entity() {
                         return Err(no_use(
@@ -194,27 +219,19 @@ pub fn generate(
                     getters.push(Checked::new(argument, ty, arg).read(
                         &crate_name,
                         &|Variable { mutable, ident, ty }| {
-                            code! {[mutable, ident, ty, crate_name, name, mutable_err, hide]
+                            let refuse = refuse(quote!(__err));
+                            code! {[mutable, ident, ty, crate_name, name, mutable_err, hide, refuse]
                                 let #mutable #ident: #ty = match #crate_name::__private::entity_param(__params, #name, __ctx) {
                                     ::std::result::Result::Ok(value) => value,
                                     ::std::result::Result::Err(#mutable_err __err) => {
                                         #hide
-                                        return ::std::option::Option::Some((#crate_name::__private::Call::fail(__err), false));
+                                        #refuse
                                     }
                                 };
                             }
                         },
                         Some(quote!(#crate_name::__private::has_keys(__params, &[#name]))),
-                        &|err| {
-                            code! {[crate_name, err]
-                                return ::std::option::Option::Some((
-                                    #crate_name::__private::Call::fail(
-                                        #err.into_server_error(__ctx.item.pos),
-                                    ),
-                                    false,
-                                ));
-                            }
-                        },
+                        &|err| refuse(quote!(#err.into_server_error(__ctx.item.pos),)),
                     ));
                     use_keys.push(argument);
                 }
@@ -246,8 +263,48 @@ pub fn generate(
 
                 // Whether the library asks the guard of the object before.
                 let guarded = object_args.guard.is_some() && !method_args.skip_object_guard;
-                find_entities.push((
+                if is_batch {
+                    let lists: Vec<_> = (0..use_keys.len())
+                        .map(|at| Ident::new(&format!("__list_{at}"), Span::call_site()))
+                        .collect();
+                    // Its place is that among all entity resolvers, so that one that
+                    // `cfg` leaves out changes nothing for the others.
+                    let number = Index::from(finds_batch.len());
+                    batches.push(code! {[number, call, guarded; cfg_attrs, lists, getters, use_keys]
+                        #(#cfg_attrs)*
+                        #number => {
+                            #(let mut #lists = ::std::vec::Vec::new();)*
+                            while let ::std::option::Option::Some(__params) = __batch.take_next() {
+                                #(#getters)*
+                                #(#lists.push(#use_keys);)*
+                            }
+                            if __batch.is_empty() {
+                                return ::std::option::Option::None;
+                            }
+                            #(let #use_keys = #lists;)*
+                            ::std::option::Option::Some((#call, #guarded))
+                        }
+                    });
+                }
+                let taken = match is_batch {
+                    true => {
+                        let number = Index::from(finds_batch.len());
+                        code!([number] ::std::option::Option::Some(#number))
+                    }
+                    false => quote!(::std::option::Option::None),
+                };
+                finds_batch.push((
                     args.len(),
+                    code! {[entity_type, crate_name, taken; cfg_attrs, key_names]
+                        #(#cfg_attrs)*
+                        if __typename == <#entity_type as #crate_name::OutputType>::type_name()
+                            && #crate_name::__private::has_keys(__params, &[ #(#key_names),* ])
+                        {
+                            return #taken;
+                        }
+                    },
+                ));
+                let find_one = || {
                     code! {[entity_type, crate_name, call, guarded; cfg_attrs, key_names, getters]
                         #(#cfg_attrs)*
                         if __typename == <#entity_type as #crate_name::OutputType>::type_name() {
@@ -256,8 +313,11 @@ pub fn generate(
                                 return ::std::option::Option::Some((#call, #guarded));
                             }
                         }
-                    },
-                ));
+                    }
+                };
+                if !is_batch {
+                    find_entities.push((args.len(), find_one()));
+                }
             } else if method_args.flatten && !method_args.skip {
                 resolvers.flatten(method, &method_args)?;
                 has_fields = true;
@@ -305,6 +365,7 @@ pub fn generate(
         subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
+        federation: object_args.federation(),
     };
 
     let find_entity = if find_entities.is_empty() {
@@ -322,6 +383,34 @@ pub fn generate(
             }
         }
     };
+
+    finds_batch.sort_by(|(a, _), (b, _)| b.cmp(a));
+    let find_batches = (!batches.is_empty()).then(|| {
+        let finds: Vec<_> = finds_batch.iter().map(|(_, code)| code).collect();
+        code! {[crate_name; finds, batches]
+            fn entity_batch(
+                &self,
+                __typename: &::std::primitive::str,
+                __params: &#crate_name::hash::IndexMap<#crate_name::Name, #crate_name::Value>,
+            ) -> ::std::option::Option<::std::primitive::u16> {
+                #(#finds)*
+                ::std::option::Option::None
+            }
+
+            fn batch_entities<'__gql>(
+                &'__gql self,
+                __ctx: &'__gql #crate_name::Context<'__gql>,
+                __number: ::std::primitive::u16,
+                __batch: &mut #crate_name::__private::EntityBatch<'__gql>,
+            ) -> ::std::option::Option<(#crate_name::__private::Call<'__gql>, ::std::primitive::bool)> {
+                match __number {
+                    #(#batches)*
+                    _ => ::std::option::Option::None,
+                }
+            }
+        }
+    });
+    let find_entity = quote!(#find_entity #find_batches);
 
     let name = object_name(&crate_name, object_args.name_type, &type_name);
     let static_desc = resolvers.entries.as_ref().and_then(|entries| {
