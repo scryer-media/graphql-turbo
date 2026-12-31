@@ -270,9 +270,13 @@ impl<T> SharedOptions<T> {
     /// many topics, rounded up, or in 16 if that is more. Its subscriptions to any other topic fail
     /// with the same code, for a field with `#[graphql(shared)]`, also if others are in that topic.
     /// What it has left does not count. **So this bounds how many keys one client can follow at
-    /// once**, which is 313 by default: set it for the clients that follow the most. A
-    /// subscription that is refused has no topic forgotten. Until that is known there can be up to
-    /// 64 topics more.
+    /// once**, which is 313 by default: set it for the clients that follow the most.
+    ///
+    /// A subscription that is refused has no topic forgotten, and any other one has one forgotten
+    /// at most. Whether it is refused is known once it says who it is for, or at the latest when
+    /// its stream is first asked for an event. Up to 64 topics more can be there for those of which
+    /// it is not known yet, and any other subscription without room is refused until then. If the
+    /// topics that were to go for them have subscribers again by then, they are refused too.
     ///
     /// **A client that subscribes over plain HTTP is not known to the hub**, so nothing keeps it
     /// from taking all of the topics, nor from having those without subscribers make room. Say

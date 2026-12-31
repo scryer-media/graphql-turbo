@@ -1775,6 +1775,59 @@ fn who_is_refused_has_no_events_forgotten() {
     );
 }
 
+/// Nor has another one that has yet to say who it is, or one that stays more than one.
+#[test]
+fn who_is_refused_beside_others_has_no_events_forgotten() {
+    // A client is in 16 of them.
+    let options = SharedOptions::new(8, Lag::Skip).max_topics(40).replay();
+    let test = Test::with(options, |schema| schema);
+    let stream = |id| test.hubs.topics.subscribe(&id);
+    let own = Vec::from_iter((0..16).map(|id| test.stream_of(1, id)));
+    for id in 100..124 {
+        test.send_long(id, id, 1);
+    }
+    let unknown = Vec::from_iter((1_000..1_024).map(stream));
+    for one in unknown {
+        assert!(is_refused_stream(&mut one.for_client(User(1))));
+    }
+    let mut unknown = Vec::from_iter((1_000..1_024).map(stream));
+    unknown.truncate(2);
+    let _stays = unknown.pop().map(|one| one.for_client(User(2)));
+    drop(unknown);
+    // To subscribe makes no room yet, so this only looks.
+    let mut kept = Vec::from_iter((100..124).map(stream));
+    let next = kept.iter_mut().map(|one| one.next().now_or_never());
+    assert_eq!(
+        next.filter(|it| matches!(it, Some(Some(Ok(_))))).count(),
+        23
+    );
+    drop(own);
+}
+
+/// If those that are to go have subscribers again, there is no room for others.
+#[test]
+fn there_are_not_too_many_topics_for_long() {
+    let options = SharedOptions::new(8, Lag::Skip).max_topics(100).replay();
+    let test = Test::with(options, |schema| schema);
+    for id in 0..100 {
+        test.send_long(id, id, 1);
+    }
+    let subscribe = |id| test.hubs.topics.subscribe(&id);
+    let mut new = Vec::from_iter((1_000..1_064).map(subscribe));
+    let mut old = Vec::from_iter((0..100).map(subscribe));
+    assert!(new.iter_mut().all(is_refused_stream));
+    let is_given =
+        |one: &mut SharedStream<Job>| matches!(one.next().now_or_never(), Some(Some(Ok(_))));
+    assert!(old.iter_mut().all(is_given));
+    assert_eq!(test.hubs.topics.stats().topics, 100);
+    // A field is refused at once, and not with its first event.
+    let query = "subscription { topic(id: 2000) { number } }";
+    let mut refused = test.schema.execute_stream(query).boxed();
+    let code = poll(&mut refused).unwrap().errors[0].code.clone();
+    assert_eq!(code, Some(ErrorCode::TooManySubscriptionTopics));
+    assert!(is_over(&mut refused));
+}
+
 #[test]
 fn a_connection_makes_few_of_the_topics() {
     let options = SharedOptions::new(8, Lag::Skip).max_topics(100);

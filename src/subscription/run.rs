@@ -48,9 +48,9 @@ impl<'a, K: EventKind> Start<'a, K> {
                 Ok(Started::Shared(mut source)) => {
                     let room = ctx.query_env.room();
                     let connection = room.map(|room| room.operation().connection());
-                    match connection.map(|it| source.member.set_connection(it)) {
-                        Some(Err(err)) => err.into_server_error(ctx.item.pos),
-                        _ => return Ok(Started::Shared(source)),
+                    match source.member.start(connection) {
+                        Err(err) => err.into_server_error(ctx.item.pos),
+                        Ok(()) => return Ok(Started::Shared(source)),
                     }
                 }
                 Ok(started) => return Ok(started),
