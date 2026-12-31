@@ -211,16 +211,16 @@ A subscriber resolves its events itself, with the data of its request beside tha
 
 - its selection has a field with a [guard](field_guard.md), one that can take an [input with a guard](field_guard.md#the-fields-of-an-input-object), or a field or type with `shared = false`, also behind an interface;
 - its selection has a [custom directive](custom_directive.md);
-- the topic has more groups than `SharedOptions::max_groups` allows, which is 64 by default;
+- the topic has more groups in its scope than `SharedOptions::max_groups` allows, which is 64 by default, or its WebSocket connection made an eighth of that number;
 - it came with files, or an [extension](extensions.md) replaced its document.
 
 One event is also not shared if the subscriber is the first to ask for it while its WebSocket connection already has another event that is being resolved for several subscribers. So the [limits of a connection](websockets.md#limits) hold for a client that makes many subscriptions.
 
 This happens in the task of the subscriber, as with any other subscription, whose task-locals and span the resolvers then see.
 
-`Schema::check_shared_subscription` tells which of these it is, except for the number of groups: `NotShared::PerSubscriber` has the field and the cause. Use it in the tests of your application, as nothing else says that a query is no longer shared.
+`Schema::check_shared_subscription` tells which of these it is, except for the number of groups. A subscriber that found no room looks for its group again before each event. `NotShared::PerSubscriber` has the field and the cause. Use it in the tests of your application. In production, `stats` of a hub returns the number of its topics, groups and subscribers, of the subscribers in no group, and of the events that were gone before a subscriber got them.
 
-A hub keeps the events that some subscriber has yet to take, up to the capacity in its `SharedOptions`. `send` waits for nobody. `Lag` says what happens to a subscriber that is further behind: with `Lag::Skip` it goes on with the oldest event that is kept, and with `Lag::End` its subscription ends with the error `SUBSCRIPTION_LAGGED`. A `SharedTopics` has a topic for a key only while someone is subscribed to it, and at most `max_topics` of them. More are refused with `TOO_MANY_SUBSCRIPTION_TOPICS`.
+A hub keeps the events that some subscriber has yet to take, up to the capacity in its `SharedOptions`. `send` waits for nobody. `Lag` says what happens to a subscriber that is further behind: with `Lag::Skip` it goes on with the oldest event that is kept, and with `Lag::End` its subscription ends with the error `SUBSCRIPTION_LAGGED`. A `SharedTopics` has a topic for a key only while someone is subscribed to it, and at most `max_topics` of them, which is 10,000 by default. One WebSocket connection can make a 32nd of them, or 16 if that is more. More are refused with `TOO_MANY_SUBSCRIPTION_TOPICS`.
 
 `send` returns how many subscribers the event is for, or `HubClosed` with the event after `close`. **Close a hub that a schema has, as in the example, when the application stops or has no more events.** Then the streams of the subscribers end once they have what was sent, and a new subscription fails with `SUBSCRIPTION_CLOSED`. To drop your own handle is not enough: a running subscription keeps its schema, and so the hub in it. `SharedTopics::close_topic` ends the subscriptions to one key, which can be used again.
 

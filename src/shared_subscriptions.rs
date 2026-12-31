@@ -123,10 +123,16 @@
 //! - its selection has a field or a type marked with `shared = false`, a field with a guard,
 //!   one that can take an input with a guard, or a field with a directive other than `@skip`
 //!   and `@include`;
-//! - its topic has as many groups as [`SharedOptions::max_groups`] allows;
+//! - its topic has as many groups in its scope as [`SharedOptions::max_groups`] allows, or as
+//!   many scopes as [`SharedOptions::max_scopes`] does, or its WebSocket connection made as many
+//!   as it may;
 //! - its document is not one that others may have too, or it came with files.
 //!
-//! This is found once, when it subscribes. One event is not shared if the subscriber would be
+//! This is found once, when it subscribes. Only for the number of groups it looks again before
+//! each event, and joins its group once there is one or room for it. [`SharedStats`] says how
+//! many subscribers are in no group.
+//!
+//! One event is not shared if the subscriber would be
 //! the first of its group to ask for it, and its WebSocket connection already has an event that
 //! is resolved for a group, see the limits below.
 //!
@@ -166,7 +172,7 @@ mod topic;
 #[cfg(feature = "resolvers")]
 pub use hub::{
     Delivery, HubClosed, Lag, NotShared, PerSubscriberCause, SharedEvents, SharedOptions,
-    SharedTopics,
+    SharedStats, SharedTopics,
 };
 #[cfg(feature = "resolvers")]
 pub(crate) use resolution::Work;

@@ -44,6 +44,15 @@ impl<'a, K: EventKind> Start<'a, K> {
             ),
             Self::Failed(err) => *err,
             Self::Later(future) => match future.await {
+                #[cfg(feature = "shared-subscriptions")]
+                Ok(Started::Shared(mut source)) => {
+                    let room = ctx.query_env.room();
+                    let connection = room.map(|room| room.operation().connection());
+                    match connection.map(|it| source.member.set_connection(it)) {
+                        Some(Err(err)) => err.into_server_error(ctx.item.pos),
+                        _ => return Ok(Started::Shared(source)),
+                    }
+                }
                 Ok(started) => return Ok(started),
                 Err(NotStarted::Refused(err)) => err.into_server_error(ctx.item.pos),
                 Err(NotStarted::Argument(err)) => *err,

@@ -7,10 +7,13 @@
 
 use std::{
     any::{Any, TypeId},
-    collections::{BTreeMap, VecDeque},
-    hash::{Hash, Hasher},
+    collections::{BTreeMap, VecDeque, hash_map},
+    hash::{BuildHasher, Hash, Hasher},
     mem::take,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     task::{Context, Poll, Waker},
 };
 
@@ -19,8 +22,12 @@ use super::{
     resolution::{self, Spawner, Wait, Work},
 };
 use crate::{
-    Data, Error, ErrorCode, Name, budget::connection::Connection,
-    document_cache::OperationIdentity, hash::HashMap, runtime::Timer, subscription::Payload,
+    Data, Error, ErrorCode, Name,
+    budget::connection::Connection,
+    document_cache::OperationIdentity,
+    hash::{HashMap, HashState},
+    runtime::Timer,
+    subscription::Payload,
 };
 
 /// An event, without its type.
@@ -65,11 +72,45 @@ pub(crate) type DataFactory = Arc<dyn Fn(&dyn ScopeValue) -> Data + Send + Sync>
 pub(super) struct Settings {
     pub(super) capacity: usize,
     pub(super) lag: Lag,
+    /// In a scope.
     pub(super) max_groups: usize,
+    /// That have groups.
+    pub(super) max_scopes: usize,
+    pub(super) counts: Arc<Counts>,
+    /// Of the keys of the groups.
+    pub(super) hashes: HashState,
     pub(super) factories: Arc<HashMap<TypeId, DataFactory>>,
     pub(super) spawner: Spawner,
     #[expect(dead_code, reason = "nothing in a hub waits for a time yet")]
     pub(super) timer: Arc<dyn Timer>,
+}
+
+/// How much a hub has, in all of its topics.
+#[derive(Default)]
+pub(super) struct Counts {
+    /// With members.
+    pub(super) topics: AtomicUsize,
+    pub(super) groups: AtomicUsize,
+    pub(super) members: AtomicUsize,
+    /// Those of the members that are in no group.
+    pub(super) alone: AtomicUsize,
+    /// The events that members did not get, for each of them.
+    pub(super) lagged: AtomicU64,
+}
+
+fn add(count: &AtomicUsize) {
+    count.fetch_add(1, Ordering::Relaxed);
+}
+
+fn subtract(count: &AtomicUsize) {
+    count.fetch_sub(1, Ordering::Relaxed);
+}
+
+impl Settings {
+    /// How many groups of a topic one connection can make, so that it leaves some to others.
+    const fn max_groups_of_one(&self) -> usize {
+        self.max_groups.div_ceil(8)
+    }
 }
 
 /// What subscribers have in common that get the same bytes.
@@ -118,13 +159,50 @@ impl Hash for GroupKey {
     }
 }
 
+/// A key with its hash, as the variables may be long.
+struct HashedKey {
+    hash: u64,
+    key: GroupKey,
+}
+
+impl PartialEq for HashedKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.key == other.key
+    }
+}
+
+impl Eq for HashedKey {}
+
+impl Hash for HashedKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.hash.hash(state);
+    }
+}
+
+/// The scope of a key.
+struct ScopeOf(Arc<HashedKey>);
+
+impl PartialEq for ScopeOf {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.key.scope.is_same(&*other.0.key.scope)
+    }
+}
+
+impl Eq for ScopeOf {}
+
+impl Hash for ScopeOf {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.key.scope.hash_to(state);
+    }
+}
+
 /// An event for as long as someone has not taken it.
 struct Entry {
     event: AnyEvent,
     /// How many members have yet to take it.
     left: usize,
-    /// By the numbers of the groups. A group is here while members of it have yet to take
-    /// the event.
+    /// By the numbers of the groups. The place of one whose members all took the event stays,
+    /// so that nothing is moved for it.
     slots: Vec<Slot>,
 }
 
@@ -154,11 +232,11 @@ impl Entry {
     fn remove(&mut self, group: u64) -> Option<Arc<Resolution>> {
         let slots = &mut self.slots;
         let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
-        slots[at].left -= 1;
-        if slots[at].left == 0 {
-            return slots.remove(at).resolution;
+        slots[at].left = slots[at].left.saturating_sub(1);
+        match slots[at].left {
+            0 => slots[at].resolution.take(),
+            _ => None,
         }
-        None
     }
 
     /// What it comes to for a group, which starts with the first member that asks. `None` if
@@ -190,9 +268,11 @@ impl Entry {
 }
 
 struct Group {
-    key: Arc<GroupKey>,
+    key: Arc<HashedKey>,
     members: usize,
     resolver: Arc<dyn Resolve>,
+    /// The connection of the member that made it, whose address stays its own with this.
+    maker: Option<Arc<Connection>>,
 }
 
 /// How far a member is.
@@ -217,7 +297,15 @@ struct State {
     /// The last number of a group.
     last_group: u64,
     groups: BTreeMap<u64, Group>,
-    by_key: HashMap<Arc<GroupKey>, u64>,
+    by_key: HashMap<Arc<HashedKey>, u64>,
+    /// How many groups there are of a scope.
+    scopes: HashMap<ScopeOf, usize>,
+    /// How many groups there are that a connection made, by its address.
+    makers: HashMap<usize, usize>,
+    /// Another one each time that a group comes or goes.
+    version: u64,
+    /// Of the connection that made the topic.
+    charge: Option<Charge>,
     /// Nothing is sent any more.
     is_closed: bool,
 }
@@ -229,6 +317,8 @@ struct Dropped {
     _entries: Vec<Entry>,
     _resolutions: Vec<Arc<Resolution>>,
     _group: Option<Group>,
+    _scope: Option<ScopeOf>,
+    _charge: Option<Charge>,
     _waker: Option<Waker>,
 }
 
@@ -255,6 +345,100 @@ impl State {
         }
     }
 
+    /// Makes a member that is in no group one of the group with this key, and the group if
+    /// there is none. `false` if there are too many of them.
+    fn join(
+        &mut self,
+        settings: &Settings,
+        joined: &Joined,
+        key: &Arc<HashedKey>,
+        resolver: &mut dyn FnMut() -> Arc<dyn Resolve>,
+    ) -> bool {
+        let Some(Some(place)) = self.places.get_mut(joined.number) else {
+            return false;
+        };
+        let id = match self.by_key.get(key) {
+            Some(id) => *id,
+            None => {
+                let maker = joined.connection.as_ref();
+                let address = |maker: &Arc<Connection>| Arc::as_ptr(maker).addr();
+                let made = maker.and_then(|maker| self.makers.get(&address(maker)));
+                if made.is_some_and(|made| *made >= settings.max_groups_of_one()) {
+                    return false;
+                }
+                let scope = ScopeOf(key.clone());
+                let of_scope = self.scopes.get(&scope).copied().unwrap_or_default();
+                let is_new = of_scope == 0;
+                if of_scope >= settings.max_groups
+                    || (is_new && self.scopes.len() >= settings.max_scopes)
+                {
+                    return false;
+                }
+                *self.scopes.entry(scope).or_default() += 1;
+                if let Some(maker) = maker {
+                    *self.makers.entry(address(maker)).or_default() += 1;
+                }
+                let group = Group {
+                    key: key.clone(),
+                    members: 0,
+                    resolver: resolver(),
+                    maker: maker.cloned(),
+                };
+                self.last_group += 1;
+                self.version += 1;
+                self.groups.insert(self.last_group, group);
+                self.by_key.insert(key.clone(), self.last_group);
+                add(&settings.counts.groups);
+                self.last_group
+            }
+        };
+        if let Some(group) = self.groups.get_mut(&id) {
+            group.members += 1;
+        }
+        place.group = Some(id);
+        subtract(&settings.counts.alone);
+        // Those that it has yet to take.
+        let taken = place.next.saturating_sub(self.first) as usize;
+        for entry in self.entries.iter_mut().skip(taken) {
+            entry.add(id);
+        }
+        true
+    }
+
+    /// A member leaves its group, which goes with the last one.
+    fn leave(&mut self, settings: &Settings, id: u64, dropped: &mut Dropped) {
+        let Some(group) = self.groups.get_mut(&id) else {
+            return;
+        };
+        group.members -= 1;
+        if group.members > 0 {
+            return;
+        }
+        let Some(group) = self.groups.remove(&id) else {
+            return;
+        };
+        self.version += 1;
+        subtract(&settings.counts.groups);
+        self.by_key.remove(&group.key);
+        if let hash_map::Entry::Occupied(mut groups) = self.scopes.entry(ScopeOf(group.key.clone()))
+        {
+            *groups.get_mut() -= 1;
+            if *groups.get() == 0 {
+                dropped._scope = Some(groups.remove_entry().0);
+            }
+        }
+        if let Some(maker) = &group.maker
+            && let hash_map::Entry::Occupied(mut made) =
+                self.makers.entry(Arc::as_ptr(maker).addr())
+        {
+            *made.get_mut() -= 1;
+            if *made.get() == 0 {
+                made.remove();
+            }
+        }
+        dropped._group = Some(group);
+    }
+
     fn take_wakers(&mut self) -> Vec<Waker> {
         let places = self.places.iter_mut().flatten();
         places.filter_map(|place| place.waker.take()).collect()
@@ -265,17 +449,78 @@ impl State {
 pub(crate) struct Topic {
     state: Mutex<State>,
     settings: Settings,
+    /// For one of several topics.
+    among: Option<Among>,
+}
+
+/// What a topic is among.
+pub(super) struct Among {
     /// Told when the last member is gone.
-    on_empty: Option<Box<dyn Fn() + Send + Sync>>,
+    on_empty: Box<dyn Fn() + Send + Sync>,
+    makers: Arc<Makers>,
+}
+
+/// How many topics each connection made that are still there.
+struct Makers {
+    /// By the address of the connection.
+    topics: Mutex<HashMap<usize, usize>>,
+    max: usize,
+}
+
+/// A topic that a connection made. It keeps the address of the connection from being that of
+/// another one.
+struct Charge {
+    makers: Arc<Makers>,
+    connection: Arc<Connection>,
+}
+
+impl Makers {
+    fn topics(&self) -> MutexGuard<'_, HashMap<usize, usize>> {
+        self.topics.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `None` if it made too many.
+    fn charge(self: &Arc<Self>, connection: &Arc<Connection>) -> Option<Charge> {
+        let mut topics = self.topics();
+        let made = topics.entry(Arc::as_ptr(connection).addr()).or_default();
+        if *made >= self.max {
+            return None;
+        }
+        *made += 1;
+        Some(Charge {
+            makers: self.clone(),
+            connection: connection.clone(),
+        })
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        let mut topics = self.makers.topics();
+        let address = Arc::as_ptr(&self.connection).addr();
+        if let hash_map::Entry::Occupied(mut made) = topics.entry(address) {
+            *made.get_mut() -= 1;
+            if *made.get() == 0 {
+                made.remove();
+            }
+        }
+        if topics.is_empty() {
+            *topics = HashMap::default();
+        }
+    }
 }
 
 impl Topic {
-    pub(super) fn new(settings: Settings, on_empty: Option<Box<dyn Fn() + Send + Sync>>) -> Self {
+    pub(super) fn new(settings: Settings, among: Option<Among>) -> Self {
         Self {
             state: Mutex::default(),
             settings,
-            on_empty,
+            among,
         }
+    }
+
+    pub(super) fn counts(&self) -> &Counts {
+        &self.settings.counts
     }
 
     /// The state is whole wherever something else could panic.
@@ -344,6 +589,12 @@ impl Topic {
             waker: None,
         };
         state.members += 1;
+        let counts = &self.settings.counts;
+        if state.members == 1 {
+            add(&counts.topics);
+        }
+        add(&counts.members);
+        add(&counts.alone);
         let number = match state.free.pop() {
             Some(number) => {
                 state.places[number] = Some(place);
@@ -360,6 +611,7 @@ impl Topic {
             number,
             scope,
             connection: None,
+            wants: None,
         }))
     }
 }
@@ -381,6 +633,15 @@ struct Joined {
     scope: Arc<dyn ScopeValue>,
     /// The WebSocket connection it is of, if any.
     connection: Option<Arc<Connection>>,
+    /// The group that it is in once there is room.
+    wants: Option<Wants>,
+}
+
+struct Wants {
+    key: Arc<HashedKey>,
+    resolver: Arc<dyn Resolve>,
+    /// The version of the groups in which there was none.
+    seen: u64,
 }
 
 /// What a member gets.
@@ -427,48 +688,44 @@ impl Member {
         topic.settings.factories.get(&scope.type_id()).cloned()
     }
 
-    /// Says which WebSocket connection it is of.
-    pub(crate) fn set_connection(&mut self, connection: &Arc<Connection>) {
-        if let MemberState::In(joined) = &mut self.0 {
-            joined.connection = Some(connection.clone());
+    /// Says which WebSocket connection it is of. Fails if that made too many of the topics.
+    pub(crate) fn set_connection(&mut self, connection: &Arc<Connection>) -> Result<(), Error> {
+        let MemberState::In(joined) = &mut self.0 else {
+            return Ok(());
+        };
+        joined.connection = Some(connection.clone());
+        if let Some(among) = &joined.topic.among {
+            let mut state = joined.topic.state();
+            if state.charge.is_none() {
+                let charge = among.makers.charge(connection);
+                state.charge = Some(charge.ok_or_else(too_many_topics)?);
+            }
         }
+        Ok(())
     }
 
     /// Makes it one of the group with this key, whose first member makes the resolver.
-    /// It is in none if there are too many.
-    pub(crate) fn join(&self, key: GroupKey, resolver: impl FnOnce() -> Arc<dyn Resolve>) {
-        let MemberState::In(Joined { topic, number, .. }) = &self.0 else {
+    /// If there are too many, it tries again before each event.
+    pub(crate) fn join(&mut self, key: GroupKey, mut resolver: impl FnMut() -> Arc<dyn Resolve>) {
+        let MemberState::In(joined) = &mut self.0 else {
             return;
         };
-        let mut state = topic.state();
-        let state = &mut *state;
-        let Some(Some(place)) = state.places.get_mut(*number) else {
-            return;
-        };
-        let id = match state.by_key.get(&key) {
-            Some(id) => *id,
-            None if state.groups.len() >= topic.settings.max_groups => return,
-            None => {
-                let (id, key) = (state.last_group + 1, Arc::new(key));
-                let group = Group {
-                    key: key.clone(),
-                    members: 0,
-                    resolver: resolver(),
-                };
-                state.last_group = id;
-                state.groups.insert(id, group);
-                state.by_key.insert(key, id);
-                id
+        let settings = &joined.topic.settings;
+        let hash = settings.hashes.hash_one(&key);
+        let key = Arc::new(HashedKey { hash, key });
+        let seen = {
+            let mut state = joined.topic.state();
+            if state.join(settings, joined, &key, &mut resolver) {
+                return;
             }
+            state.version
         };
-        if let Some(group) = state.groups.get_mut(&id) {
-            group.members += 1;
-        }
-        place.group = Some(id);
-        // Those that were sent since it subscribed.
-        let missed = place.next.saturating_sub(state.first) as usize;
-        for entry in state.entries.iter_mut().skip(missed) {
-            entry.add(id);
+        if settings.max_groups > 0 {
+            joined.wants = Some(Wants {
+                key,
+                resolver: resolver(),
+                seen,
+            });
         }
     }
 
@@ -487,7 +744,25 @@ impl Member {
 }
 
 impl Joined {
-    fn poll_next(&self, cx: &mut Context<'_>) -> Poll<Option<Next>> {
+    /// Looks once more for a group, before the member takes an event.
+    fn join_again(&mut self) -> Option<Wants> {
+        let mut wants = self.wants.take()?;
+        let mut state = self.topic.state();
+        let resolver = &wants.resolver;
+        let is_new = state.version != wants.seen;
+        let mut resolver = || resolver.clone();
+        if is_new && state.join(&self.topic.settings, self, &wants.key, &mut resolver) {
+            drop(state);
+            return Some(wants);
+        }
+        wants.seen = state.version;
+        drop(state);
+        self.wants = Some(wants);
+        None
+    }
+
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Next>> {
+        drop(self.join_again());
         let mut dropped = Dropped::default();
         let mut state = self.topic.state();
         let state = &mut *state;
@@ -496,9 +771,11 @@ impl Joined {
             return Poll::Ready(None);
         };
         if place.next < state.first {
+            let lagged = &self.topic.settings.counts.lagged;
+            lagged.fetch_add(state.first - place.next, Ordering::Relaxed);
             match self.topic.settings.lag {
                 Lag::Skip => place.next = state.first,
-                Lag::End => return Poll::Ready(Some(Next::Failed(lagged()))),
+                Lag::End => return Poll::Ready(Some(Next::Failed(too_far_behind()))),
             }
         }
         if place.next >= end {
@@ -540,7 +817,14 @@ fn closed() -> Error {
     )
 }
 
-fn lagged() -> Error {
+fn too_many_topics() -> Error {
+    Error::coded(
+        ErrorCode::TooManySubscriptionTopics,
+        "There are subscriptions to too many topics. Try again later.",
+    )
+}
+
+fn too_far_behind() -> Error {
     Error::coded(
         ErrorCode::SubscriptionLagged,
         "The subscription is too far behind, and has ended.",
@@ -566,19 +850,17 @@ impl Drop for Joined {
                 }
             }
             state.drain(&mut dropped._entries);
-            if let Some(id) = place.group
-                && let Some(group) = state.groups.get_mut(&id)
-            {
-                group.members -= 1;
-                if group.members == 0 {
-                    let group = state.groups.remove(&id);
-                    if let Some(group) = &group {
-                        state.by_key.remove(&group.key);
-                    }
-                    dropped._group = group;
-                }
+            let settings = &self.topic.settings;
+            subtract(&settings.counts.members);
+            match place.group {
+                Some(id) => state.leave(settings, id, &mut dropped),
+                None => subtract(&settings.counts.alone),
             }
             if state.members == 0 {
+                subtract(&settings.counts.topics);
+                dropped._charge = state.charge.take();
+                state.scopes = HashMap::default();
+                state.makers = HashMap::default();
                 state.places = Vec::new();
                 state.free = Vec::new();
                 state.by_key = HashMap::default();
@@ -586,8 +868,8 @@ impl Drop for Joined {
             state.members == 0
         };
         drop(dropped);
-        if is_empty && let Some(on_empty) = &self.topic.on_empty {
-            on_empty();
+        if is_empty && let Some(among) = &self.topic.among {
+            (among.on_empty)();
         }
     }
 }
@@ -599,6 +881,7 @@ pub(super) struct Topics<K> {
     all: Mutex<AllTopics<K>>,
     settings: Settings,
     max_topics: usize,
+    makers: Arc<Makers>,
 }
 
 struct AllTopics<K> {
@@ -611,6 +894,10 @@ struct AllTopics<K> {
 pub(super) struct Closed;
 
 impl<K> Topics<K> {
+    pub(super) fn counts(&self) -> &Counts {
+        &self.settings.counts
+    }
+
     pub(super) fn new(settings: Settings, max_topics: usize) -> Self {
         Self {
             all: Mutex::new(AllTopics {
@@ -619,6 +906,10 @@ impl<K> Topics<K> {
             }),
             settings,
             max_topics,
+            makers: Arc::new(Makers {
+                topics: Mutex::default(),
+                max: max_topics.div_ceil(32).max(16),
+            }),
         }
     }
 
@@ -667,14 +958,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
             return topic.clone().subscribe(scope);
         }
         if by_key.len() >= self.max_topics {
-            return Member::failed(Error::coded(
-                ErrorCode::TooManySubscriptionTopics,
-                "There are subscriptions to too many topics. Try again later.",
-            ));
+            return Member::failed(too_many_topics());
         }
         let (topics, own) = (Arc::downgrade(self), key.clone());
-        let on_empty = move || Self::remove(&topics, &own);
-        let topic = Arc::new(Topic::new(self.settings.clone(), Some(Box::new(on_empty))));
+        let among = Among {
+            on_empty: Box::new(move || Self::remove(&topics, &own)),
+            makers: self.makers.clone(),
+        };
+        let topic = Arc::new(Topic::new(self.settings.clone(), Some(among)));
         by_key.insert(key.clone(), topic.clone());
         topic.subscribe(scope)
     }

@@ -138,7 +138,8 @@ Nothing in this version asks an application on 2.0.0 for a change.
   that are kept, of groups and of topics is bounded, and `Lag` says what becomes of a
   subscriber that is too far behind.
   `send` says how many subscribers an event is for. `close` ends the streams of a hub, which
-  a hub in a schema needs, and `SharedTopics::close_topic` those of one key.
+  a hub in a schema needs, and `SharedTopics::close_topic` those of one key. `stats` returns
+  how many topics, groups and subscribers there are, and how many of these share nothing.
   `Schema::check_shared_subscription` is for tests, and tells why a query is not shared. The
   new error codes are `TOO_MANY_SUBSCRIPTION_TOPICS`, `SUBSCRIPTION_LAGGED`,
   `SHARED_EVENT_FAILED` and `SUBSCRIPTION_CLOSED`.

@@ -45,15 +45,12 @@ pub(crate) struct Payload {
 
 /// Makes the subscriber one of a group, by what it asks for. If it is in none, it resolves its
 /// events itself.
-fn join<K: EventKind>(member: &Member, view: K::View, ctx: &Context<'_>) {
+fn join<K: EventKind>(member: &mut Member, view: K::View, ctx: &Context<'_>) {
     let env = ctx.query_env;
-    let (Some(scope), Some(operation), Some(prepared)) = (
-        member.scope(),
-        env.prepared.identity(),
-        env.prepared.again(),
-    ) else {
+    let (Some(scope), Some(operation)) = (member.scope().cloned(), env.prepared.identity()) else {
         return;
     };
+    let data = member.data_factory();
     let key = ctx.item.node.response_key().node.clone();
     let definitions = &env.prepared.operation.node.variable_definitions;
     #[cfg(feature = "dynamic-schema")]
@@ -68,7 +65,7 @@ fn join<K: EventKind>(member: &Member, view: K::View, ctx: &Context<'_>) {
         variables: text_of(definitions, &env.variables, is_unchecked),
         is_unchecked,
     };
-    member.join(group, || {
+    member.join(group, move || {
         // The others may not have been sent by all of the group.
         let mut variables = Variables::default();
         for definition in definitions {
@@ -79,15 +76,16 @@ fn join<K: EventKind>(member: &Member, view: K::View, ctx: &Context<'_>) {
         }
         Arc::new(GroupResolver::<K> {
             schema_env: ctx.schema_env.clone(),
-            prepared,
+            // It is one that others may have, as it has an identity.
+            prepared: env.prepared.again(),
             variables,
             limits: env.limits.clone(),
             own_values: env.requested().own_values(),
             has_many_fields: env.has_many_fields(),
             is_unchecked,
-            key,
+            key: key.clone(),
             scope: scope.clone(),
-            data: member.data_factory(),
+            data: data.clone(),
             view,
         })
     });
@@ -228,7 +226,7 @@ pub(crate) fn check_shared(schema_env: &SchemaEnv, env: &QueryEnv) -> Result<(),
 /// what all of them have.
 struct GroupResolver<K: EventKind> {
     schema_env: SchemaEnv,
-    prepared: Prepared,
+    prepared: Option<Prepared>,
     variables: Variables,
     limits: Arc<Limits>,
     own_values: u32,
@@ -293,7 +291,7 @@ impl<K: EventKind> GroupResolver<K> {
         let mut env = QueryEnv::new(QueryEnvInner {
             extensions,
             variables: self.variables.clone(),
-            prepared: self.prepared.again()?,
+            prepared: self.prepared.as_ref()?.again()?,
             seldom,
             http_headers: Default::default(),
             limits: self.limits.clone(),
@@ -318,11 +316,8 @@ pub(super) async fn run_shared<K: EventKind>(
     source: SharedSource<K>,
 ) {
     let SharedSource { mut member, view } = source;
-    if let Some(room) = env.room() {
-        member.set_connection(room.operation().connection());
-    }
     if may_share(ctx.schema_env, ctx.query_env, ctx.item).is_ok() {
-        join::<K>(&member, view, ctx);
+        join::<K>(&mut member, view, ctx);
     }
     // For the events that it resolves itself.
     let (scope, make) = (member.scope().cloned(), member.data_factory());

@@ -9,17 +9,20 @@ use std::{
     fmt::{self, Debug, Display, Formatter},
     hash::Hash,
     marker::PhantomData,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use super::{
     SharedStream,
     resolution::Spawner,
-    topic::{Closed, DataFactory, ScopeValue, Settings, Topic, Topics},
+    topic::{Closed, Counts, DataFactory, ScopeValue, Settings, Topic, Topics},
 };
 use crate::{
     Data, ServerError,
-    hash::HashMap,
+    hash::{HashMap, HashState},
     registry::UnsharedBy,
     runtime::{Spawn, Timer},
 };
@@ -45,6 +48,7 @@ pub struct SharedOptions<T> {
     capacity: usize,
     lag: Lag,
     max_groups: usize,
+    max_scopes: usize,
     max_topics: usize,
     factories: HashMap<TypeId, DataFactory>,
     events: PhantomData<fn(T)>,
@@ -62,19 +66,30 @@ impl<T> SharedOptions<T> {
             capacity: capacity.max(1),
             lag,
             max_groups: 64,
+            max_scopes: 10_000,
             max_topics: 10_000,
             factories: HashMap::default(),
             events: PhantomData,
         }
     }
 
-    /// How many groups a topic may have. Subscribers beyond them resolve each event
-    /// themselves. The default is 64.
+    /// How many groups a topic may have in one scope. Subscribers beyond them resolve each
+    /// event themselves, until there is a group for them or room for one. The default is 64.
     ///
     /// Clients make groups, with documents and variables that differ. This is how much work
-    /// and memory they can make the topic share out.
+    /// and memory they can make the topic share out. One WebSocket connection makes at most an
+    /// eighth of these groups in a topic, rounded up, in all scopes together. It can be in any
+    /// number that others made.
     pub const fn max_groups(mut self, groups: usize) -> Self {
         self.max_groups = groups;
+        self
+    }
+
+    /// How many scopes with groups a topic may have. Subscribers of other scopes resolve each
+    /// event themselves, as those beyond [`max_groups`](Self::max_groups). The default is
+    /// 10,000.
+    pub const fn max_scopes(mut self, scopes: usize) -> Self {
+        self.max_scopes = scopes;
         self
     }
 
@@ -84,7 +99,9 @@ impl<T> SharedOptions<T> {
     /// is 10,000.
     ///
     /// A client can often subscribe to a topic that nobody sends anything to, and it counts as
-    /// well. It is gone with its last subscriber.
+    /// well. It is gone with its last subscriber. Of the topics that are there, one WebSocket
+    /// connection may have made a 32nd, rounded up, or 16 if that is more. Beyond that its
+    /// subscriptions to a field with `#[graphql(shared)]` fail with the same code.
     pub const fn max_topics(mut self, topics: usize) -> Self {
         self.max_topics = topics;
         self
@@ -117,6 +134,9 @@ impl<T> SharedOptions<T> {
             capacity: self.capacity,
             lag: self.lag,
             max_groups: self.max_groups,
+            max_scopes: self.max_scopes,
+            counts: Arc::default(),
+            hashes: HashState::default(),
             factories: Arc::new(self.factories),
             spawner,
             timer,
@@ -140,6 +160,7 @@ impl<T> Debug for SharedOptions<T> {
             .field("capacity", &self.capacity)
             .field("lag", &self.lag)
             .field("max_groups", &self.max_groups)
+            .field("max_scopes", &self.max_scopes)
             .field("max_topics", &self.max_topics)
             .finish_non_exhaustive()
     }
@@ -157,6 +178,41 @@ impl Delivery {
     #[must_use]
     pub const fn subscribers(self) -> usize {
         self.subscribers
+    }
+}
+
+/// What a hub has at the moment, for the metrics of an application.
+///
+/// To read it takes no lock, and the numbers are not all of the same instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SharedStats {
+    /// How many topics have subscribers. It is 1 at most for a [`SharedEvents`].
+    pub topics: usize,
+    /// How many groups there are, for each of which an event is resolved once.
+    pub groups: usize,
+    /// How many subscribers there are.
+    pub members: usize,
+    /// How many of these are in no group, and so have each event resolved for them alone. The
+    /// streams that are not returned by a field with `#[graphql(shared)]` are among them. If
+    /// it is large, `Schema::check_shared_subscription` says whether it is what they ask for.
+    /// If not, there are too many groups or scopes.
+    pub members_alone: usize,
+    /// How many events were not there any more when a subscriber came to them, counted for
+    /// each subscriber since the hub was made. See [`Lag`].
+    pub events_lagged: u64,
+}
+
+impl SharedStats {
+    fn new(counts: &Counts) -> Self {
+        let of = |count: &AtomicUsize| count.load(Ordering::Relaxed);
+        Self {
+            topics: of(&counts.topics),
+            groups: of(&counts.groups),
+            members: of(&counts.members),
+            members_alone: of(&counts.alone),
+            events_lagged: counts.lagged.load(Ordering::Relaxed),
+        }
     }
 }
 
@@ -246,6 +302,12 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     /// [`SubscriptionClosed`](crate::ErrorCode::SubscriptionClosed).
     pub fn close(&self) {
         self.hub.0.close();
+    }
+
+    /// How many subscribers and groups there are.
+    #[must_use]
+    pub fn stats(&self) -> SharedStats {
+        SharedStats::new(self.hub.0.counts())
     }
 
     /// Subscribes. All subscribers that ask for the same have their answers together.
@@ -357,6 +419,12 @@ where
     /// Returns whether there were subscribers.
     pub fn close_topic(&self, key: &K) -> bool {
         self.topics.0.close_topic(key)
+    }
+
+    /// How many subscribers, groups and topics there are.
+    #[must_use]
+    pub fn stats(&self) -> SharedStats {
+        SharedStats::new(self.topics.0.counts())
     }
 
     /// Subscribes to a key. All subscribers that ask for the same have their answers together.

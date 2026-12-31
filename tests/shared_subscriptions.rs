@@ -1028,6 +1028,7 @@ fn who_is_behind_skips_what_is_no_longer_kept() {
     assert!(poll(&mut slow).is_none());
     // The answers were kept with the events.
     assert!(test.seen.take_calls().is_empty());
+    assert_eq!(test.hubs.jobs.stats().events_lagged, 3);
 }
 
 #[test]
@@ -1109,6 +1110,163 @@ fn a_group_is_the_same_after_other_conditions() {
     assert_eq!(answers.next_back().unwrap(), first);
     assert_eq!(answers.count(), 8);
     assert_eq!(test.seen.take_calls(), [1; 9]);
+}
+
+/// The groups of one scope are not in the way of those of another one.
+#[test]
+fn each_scope_has_its_groups() {
+    const TENANTS: [&str; 5] = ["a", "b", "c", "d", "e"];
+    let calls = |options: SharedOptions<Job>| {
+        let test = Test::with(options.max_groups(2), |schema| schema);
+        let query = |name: &str| format!("subscription {{ scoped {{ {name}: number }} }}");
+        let mut all = Vec::new();
+        for tenant in TENANTS {
+            for name in ["x", "y", "x", "y"] {
+                all.push(test.subscribe(Request::new(query(name)).data(Tenant(tenant))));
+            }
+        }
+        test.send(1);
+        assert!(all.iter_mut().all(|one| poll(one).is_some()));
+        let stats = test.hubs.jobs.stats();
+        (
+            test.seen.take_calls().len(),
+            stats.groups,
+            stats.members_alone,
+        )
+    };
+    let options = SharedOptions::new(8, Lag::Skip);
+    assert_eq!(calls(options.clone()), (10, 10, 0));
+    // There is a bound for the scopes too.
+    assert_eq!(calls(options.max_scopes(2)), (4 + 12, 4, 12));
+}
+
+/// The sockets of a connection for each of these, with as many subscriptions as it says.
+fn connect(test: &Test, queries: &[Vec<String>]) -> Vec<Socket> {
+    let connect = |queries: &Vec<String>| {
+        let init = serde_json::json!({ "type": "connection_init" });
+        let subscribe = queries.iter().enumerate().map(|(id, query)| {
+            let payload = serde_json::json!({ "query": query });
+            serde_json::json!({ "type": "subscribe", "id": id.to_string(), "payload": payload })
+        });
+        let messages: Vec<_> = [init].into_iter().chain(subscribe).collect();
+        let messages = messages.into_iter().map(|message| message.to_string());
+        let messages = stream::iter(messages).chain(stream::pending());
+        let protocol = WebSocketProtocols::GraphqlTransportWs;
+        let mut socket = Socket::new(test.schema.clone(), messages, protocol);
+        assert!(socket.next().now_or_never().is_some());
+        socket
+    };
+    queries.iter().map(connect).collect()
+}
+
+/// What the connection is sent before it waits.
+fn sent(socket: &mut Socket) -> Vec<String> {
+    let mut sent = Vec::new();
+    loop {
+        match socket.next().now_or_never() {
+            Some(message) => sent.push(message.unwrap().into_text().unwrap()),
+            None if Tasks::run() => {}
+            None => return sent,
+        }
+    }
+}
+
+/// Whoever asks for the same in a hundred ways leaves room for others.
+#[test]
+fn a_connection_makes_few_of_the_groups() {
+    let options = SharedOptions::new(8, Lag::Skip).max_groups(16);
+    let test = Test::with(options, |schema| schema);
+    let query = |at| format!("subscription {{ job {{ n{at}: number }} }}");
+    let [first, second] = [0..100, 98..101].map(|queries| queries.map(query).collect::<Vec<_>>());
+    let mut first = connect(&test, &[first]);
+    assert_eq!(sent(&mut first[0]), [""; 0]);
+    // An eighth of the groups.
+    let stats = test.hubs.jobs.stats();
+    assert_eq!(
+        (stats.groups, stats.members, stats.members_alone),
+        (2, 100, 98)
+    );
+    let mut second = connect(&test, &[second]);
+    assert_eq!(sent(&mut second[0]), [""; 0]);
+    let stats = test.hubs.jobs.stats();
+    assert_eq!(
+        (stats.groups, stats.members, stats.members_alone),
+        (4, 103, 99)
+    );
+    // The first one is in the groups that the second one made, once there is an event.
+    test.send(1);
+    assert_eq!(
+        (sent(&mut first[0]).len(), sent(&mut second[0]).len()),
+        (100, 3)
+    );
+    let stats = test.hubs.jobs.stats();
+    assert_eq!(
+        (stats.groups, stats.members, stats.members_alone),
+        (4, 103, 97)
+    );
+    drop((first, second));
+    let stats = test.hubs.jobs.stats();
+    assert_eq!((stats.topics, stats.groups, stats.members), (0, 0, 0));
+    assert_eq!(stats.members_alone, 0);
+}
+
+/// Nor does it use up the topics.
+#[test]
+fn a_connection_makes_few_of_the_topics() {
+    let options = SharedOptions::new(8, Lag::Skip).max_topics(100);
+    let test = Test::with(options, |schema| schema);
+    let query = |id| format!("subscription {{ topic(id: {id}) {{ number }} }}");
+    let mut sockets = connect(&test, &[(0..20).map(query).collect()]);
+    // 16 are there. The subscriptions to the other four end with the error.
+    let refused = sent(&mut sockets[0]);
+    let refused = refused
+        .iter()
+        .filter(|text| text.contains("TOO_MANY_SUBSCRIPTION_TOPICS"));
+    assert_eq!(refused.count(), 4);
+    assert_eq!(test.hubs.topics.stats().topics, 16);
+    // Others have room.
+    let mut others = connect(&test, &[(16..20).map(query).collect()]);
+    assert_eq!(sent(&mut others[0]), [""; 0]);
+    assert_eq!(test.hubs.topics.stats().topics, 20);
+    // What it made is gone with it.
+    drop(sockets);
+    let mut again = connect(&test, &[(0..16).map(query).collect()]);
+    assert_eq!(sent(&mut again[0]), [""; 0]);
+    assert_eq!(test.hubs.topics.stats().topics, 20);
+}
+
+/// Before the next event, and with no event lost or twice.
+#[test]
+fn who_found_no_room_joins_later() {
+    let options = SharedOptions::new(8, Lag::Skip).max_groups(1);
+    let test = Test::with(options, |schema| schema);
+    let query = |name: &str| format!("subscription {{ job {{ {name}: number }} }}");
+    let first = test.subscribe(query("a"));
+    let mut all = ["b", "b"].map(|name| test.subscribe(query(name)));
+    let answer = |number: i32| from_json(serde_json::json!({ "job": { "b": number } }));
+    test.send(1);
+    for responses in &mut all {
+        assert_eq!(data(responses), answer(1));
+    }
+    assert_eq!(test.seen.take_calls(), [1, 1]);
+    // Two events wait when the group goes that was in the way.
+    test.send(2);
+    test.send(3);
+    drop(first);
+    test.send(4);
+    for event in 2..=4 {
+        for responses in &mut all {
+            assert_eq!(data(responses), answer(event));
+        }
+    }
+    assert!(all.iter_mut().all(|responses| poll(responses).is_none()));
+    // The one has the answer to the first of these before the other joins.
+    assert_eq!(test.seen.take_calls(), [2, 2, 3, 4]);
+    let stats = test.hubs.jobs.stats();
+    assert_eq!(
+        (stats.groups, stats.members, stats.members_alone),
+        (1, 2, 0)
+    );
 }
 
 #[test]
@@ -1409,25 +1567,16 @@ fn events_at_once_change_nothing_for_a_shared_field() {
 fn waiting_of_a_connection(field: &str, subscriptions: usize) -> usize {
     let options = SharedOptions::new(8, Lag::Skip);
     let test = Test::with(options, |schema| schema.limit_waiting(4));
-    let init = serde_json::json!({ "type": "connection_init" });
-    let subscribe = (0..subscriptions).map(|id| {
-        let query = format!("subscription {{ a{id}: {field} {{ waiters {{ later }} }} }}");
-        let payload = serde_json::json!({ "query": query });
-        serde_json::json!({ "type": "subscribe", "id": id.to_string(), "payload": payload })
-    });
-    let messages: Vec<_> = [init].into_iter().chain(subscribe).collect();
-    let messages = messages.into_iter().map(|message| message.to_string());
-    let messages = stream::iter(messages).chain(stream::pending());
-    let protocol = WebSocketProtocols::GraphqlTransportWs;
-    let mut socket = Socket::new(test.schema.clone(), messages, protocol);
-    assert!(socket.next().now_or_never().is_some());
+    let query = |id| format!("subscription {{ a{id}: {field} {{ waiters {{ later }} }} }}");
+    let mut sockets = connect(&test, &[(0..subscriptions).map(query).collect()]);
+    let socket = &mut sockets[0];
     assert!(socket.next().now_or_never().is_none());
     test.send(100);
     assert!(socket.next().now_or_never().is_none());
     Tasks::run();
     assert!(socket.next().now_or_never().is_none());
     let waiting = test.seen.waiting();
-    drop(socket);
+    drop(sockets);
     Tasks::run();
     assert_eq!(test.seen.waiting(), 0);
     waiting
