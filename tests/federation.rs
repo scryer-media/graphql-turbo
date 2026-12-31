@@ -1746,10 +1746,10 @@ fn test_key_of_wrapped_inputs() {
         #[graphql(entity)]
         async fn find(
             &self,
-            parts: Option<Vec<Option<Part>>>,
-            json: Json<Vec<i32>>,
-            jsons: Option<Vec<Json<i32>>>,
-            leaf: Option<Leaf>,
+            _parts: Option<Vec<Option<Part>>>,
+            _json: Json<Vec<i32>>,
+            _jsons: Option<Vec<Json<i32>>>,
+            _leaf: Option<Leaf>,
         ) -> Option<Found> {
             None
         }

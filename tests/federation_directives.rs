@@ -43,11 +43,11 @@ fn a_schema_without_them_stays_as_it_is() {
     #[Object]
     impl Query {
         #[graphql(entity)]
-        async fn product(&self, id: ID) -> Option<Product> {
+        async fn product(&self, _id: ID) -> Option<Product> {
             None
         }
 
-        async fn named(&self, #[graphql(inaccessible)] name: Option<String>) -> i32 {
+        async fn named(&self, #[graphql(inaccessible)] _name: Option<String>) -> i32 {
             1
         }
     }
@@ -153,9 +153,9 @@ impl User {
     ))]
     async fn friends(
         &self,
-        #[graphql(cost = 9)] first: Option<i32>,
-        last: Option<i32>,
-        #[graphql(from_context = "$user { id }")] id: Option<ID>,
+        #[graphql(cost = 9)] _first: Option<i32>,
+        _last: Option<i32>,
+        #[graphql(from_context = "$user { id }")] _id: Option<ID>,
     ) -> Vec<i32> {
         Vec::new()
     }
@@ -178,7 +178,7 @@ impl<T: OutputType> Holder<T> {
     #[graphql(cost = 11, list_size(assumed_size = 1, sized_fields("items")))]
     async fn page(
         &self,
-        #[graphql(cost = 12, from_context = "$holder { x }")] x: Option<i32>,
+        #[graphql(cost = 12, from_context = "$holder { x }")] _x: Option<i32>,
     ) -> Option<Page<i32>> {
         None
     }
@@ -229,11 +229,11 @@ struct Everything;
 #[Object(name = "Query")]
 impl Everything {
     #[graphql(entity)]
-    async fn user(&self, id: ID) -> Option<User> {
+    async fn user(&self, _id: ID) -> Option<User> {
         None
     }
 
-    async fn holder(&self, a: Filter, b: FilterOf<i32>, c: Either) -> Holder<i32> {
+    async fn holder(&self, _a: Filter, _b: FilterOf<i32>, _c: Either) -> Holder<i32> {
         Holder(1)
     }
 
@@ -430,7 +430,7 @@ fn where_the_other_macros_put_them() {
 
     #[Object]
     impl Dog {
-        async fn walks(&self, first: Option<i32>, of: Option<ID>) -> i32 {
+        async fn walks(&self, _first: Option<i32>, _of: Option<ID>) -> i32 {
             1
         }
     }
@@ -656,7 +656,7 @@ fn a_directive_of_that_name_is_in_the_way() {
 
             #[Object($($object)*)]
             impl Query {
-                async fn own(&self, #[graphql($($argument)*)] a: Option<i32>) -> Option<Own> {
+                async fn own(&self, #[graphql($($argument)*)] _a: Option<i32>) -> Option<Own> {
                     None
                 }
 
