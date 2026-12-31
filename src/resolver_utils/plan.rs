@@ -801,6 +801,9 @@ impl<'p, 'a: 'p> Planner<'p, 'a> {
         planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
         planned.takes = field.is_none_or(MetaField::has_args);
         planned.types = field.map_or(0, |field| self.scope.types_in(field));
+        if field.is_some_and(|field| registry.input_guards.guards(field)) {
+            guard_inputs(&mut planned);
+        }
         // The fields that every query has come as one, whatever resolves them. The
         // specification leaves it to the server whether a list is streamed.
         #[cfg(feature = "incremental-delivery")]
@@ -1057,6 +1060,24 @@ fn only_later(field: &Field) -> bool {
     let is_later = |_: &str| false;
     let mut directives = field.directives.iter();
     directives.all(|directive| is_later(&directive.node.name.node))
+}
+
+/// Notes that there may be guards on what the arguments of a field have, so that it goes
+/// the way of a field with a guard.
+#[cold]
+fn guard_inputs(planned: &mut PlannedField) {
+    planned.source = match planned.source {
+        Source::Now(slot) | Source::Nested(slot) => Source::Held(slot),
+        Source::Quick(slot) | Source::Ready(slot) => Source::Call(slot),
+        source @ (Source::Held(_)
+        | Source::Call(_)
+        | Source::Batch(_)
+        | Source::BatchOfOne(_)
+        | Source::Flattened) => source,
+        // Nothing of the object is asked for these.
+        Source::Typename | Source::OfQuery(_) | Source::Conflict(_) | Source::Unknown => return,
+    };
+    planned.guards = planned.guards.with_inputs(true);
 }
 
 /// Works out how an object's field is had.

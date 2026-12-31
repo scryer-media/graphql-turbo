@@ -13,6 +13,7 @@ use crate::{
     args::{self, RenameRuleExt, RenameTarget, SubscriptionField, TypeDirectiveLocation},
     code::code,
     entry::{Field, FieldCode, Object},
+    federation::Federation,
     item::Docs,
     output_type::OutputType,
     resolver::{Arguments, output_type, register_args},
@@ -160,6 +161,7 @@ pub fn generate(
                 requires_scopes: &[],
                 shared: field.shared && mode == Mode::Full,
                 unshared: false,
+                federation: Federation::default(),
             };
             if let Some(fields) = &mut entries {
                 let field = (cfg_attrs.is_empty()

@@ -42,9 +42,36 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 
 收到 `connection_ack` 后再订阅。服务端用一条 `next` 消息发送每个结果。流结束时，`complete` 只结束这个操作。同一连接可以承载其他操作，每个操作使用不同的 ID。客户端也可以发送 `complete` 提前停止操作。
 
-`on_connection_init` 接收客户端的初始化数据。Resolver 通过 `Context::data` 读取回调返回的连接数据。初始化失败时连接结束。服务端不会在每次事件到来时重新检查令牌。如果访问权限取决于该令牌，请在令牌到期时结束 Resolver 返回的流。
+`on_connection_init` 接收客户端的初始化数据。Resolver 通过 `Context::data` 读取回调返回的连接数据。初始化失败时连接结束。服务端不会在每次事件到来时重新检查令牌。如果访问权限取决于该令牌，请在令牌到期时[结束连接](#会到期的连接)。
 
 无论使用哪种协议，客户端发送 `ping` 消息时都会调用 `on_ping`，它返回的是 `pong` 的内容。如果它返回错误，连接会结束。
+
+## 会到期的连接
+
+连接数据中的 `WebSocketHandle` 可以结束连接。`close_after` 设置它剩下的时间，例如令牌的剩余时间：
+
+```rust
+# extern crate graphql_turbo;
+use std::time::Duration;
+
+use graphql_turbo::{
+    Data, Result, Value,
+    http::{WebSocketHandle, WebSocketOptions},
+};
+
+# async fn time_left(_: &Value) -> Result<Duration> { Ok(Duration::from_secs(60)) }
+let options = WebSocketOptions::default().on_connection_init(|payload| async move {
+    let handle = WebSocketHandle::default();
+    handle.close_after(time_left(&payload).await?);
+    let mut data = Data::default();
+    data.insert(handle);
+    Ok(data)
+});
+```
+
+时间一到，连接的所有操作都会结束，连接以代码 4403 关闭。句柄的副本对应相同的连接。请保留一个副本，在用户退出登录时调用 `close`，或者在客户端发送新令牌时用另一个时间调用 `close_after`，例如在通过 `Context::data` 找到句柄的变更中。一个句柄也可以放在一个用户的所有连接的数据中。操作尚未发送的内容会丢失，因此要结束自身连接的变更应使用时间很短的 `close_after`。
+
+不接收内容的客户端不会拖延这个过程：它的连接结束时没有代码。
 
 ## 已经离开的客户端
 
@@ -203,6 +230,7 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | 4400 | 1002 | 消息不是协议中的消息，或者其中的 `id` 太长。 |
 | 4401 | 1011 | 在连接被接受之前收到了操作。 |
 | 4403 | `connection_error` | `on_connection_init` 返回了错误。 |
+| 4403 | 4403 | 连接的时间[已到](#会到期的连接)，或者服务端结束了它。 |
 | 4408 | `connection_error` | 没有及时收到 `connection_init`。 |
 | 4409 | — | 已经有使用这个 `id` 的操作。 |
 | 4429 | `connection_error` | 收到了两次 `connection_init`。 |

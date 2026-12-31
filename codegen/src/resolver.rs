@@ -20,7 +20,7 @@ use crate::{
         TypeDirectiveLocation, Unshared,
     },
     code::code,
-    entry::{Field, FieldCode, InputMap, InputValue},
+    entry::{Field, FieldCode, InputMap, InputValue, register_flat_args},
     item::Docs,
     output_type::OutputType,
     static_desc::{self, Column},
@@ -60,8 +60,15 @@ impl<'a> Arguments<'a> {
                 let message = "Only an argument of an `entity` resolver can be a `key`.";
                 return Err(Error::new_spanned(ident, message).into());
             }
-            let name = arg_name(ident, arg, rename_args);
-            names.add(&name, ident)?;
+            arg.check_flatten(&ident.ident, ty)?;
+            // The library takes the fields of the type for an argument without a name.
+            let name = match arg.flatten {
+                true => String::new(),
+                false => arg_name(ident, arg, rename_args),
+            };
+            if !arg.flatten {
+                names.add(&name, ident)?;
+            }
             let value = InputValue::argument(&name, ty, arg)?;
             if let Some(entries) = &mut all.entries {
                 let entry = arg
@@ -102,11 +109,18 @@ pub fn register_args(
     args: &[InputArg],
     rename_args: Option<RenameRule>,
 ) -> GeneratorResult<Vec<TokenStream>> {
+    let map = match args.iter().any(|(_, _, arg)| arg.flatten) {
+        true => InputMap::FlatField,
+        false => InputMap::Field,
+    };
     let register = |(ident, ty, arg): &InputArg| {
+        if arg.flatten {
+            return Ok(register_flat_args(&schema_type(ty), arg.secret));
+        }
         let name = arg_name(ident, arg, rename_args);
         Ok(InputValue::argument(&name, ty, arg)?.register(
             crate_name,
-            InputMap::Field,
+            map,
             &schema_type(ty),
             arg.desc.as_ref().map(|desc| desc as &dyn ToTokens),
             &gen_directive_calls(
@@ -140,6 +154,8 @@ impl<'a> InputValue<'a> {
             tags: &arg.tags,
             secret: arg.secret,
             pattern: crate::validators::pattern(&arg.validator),
+            guard: None,
+            federation: arg.federation(),
         })
     }
 }
@@ -259,6 +275,8 @@ impl Resolvers<'_> {
 
     /// Adds the fields of what a method returns.
     pub fn flatten(&mut self, method: &mut ImplItemFn, field: &ObjectField) -> GeneratorResult<()> {
+        let whose = "A flattened field";
+        field.federation().refuse(&method.sig.ident, whose)?;
         self.entries = None;
         // Only used to inject the context placeholder if required.
         extract_input_args(self.crate_name, method)?;
@@ -300,6 +318,10 @@ impl Resolvers<'_> {
             Named::Field.check(&name, &method.sig.ident)?;
         }
 
+        field
+            .federation()
+            .check(Some(&method.sig.ident), &field.override_from)?;
+
         // The first parameter of a batch resolver is the objects instead of
         // `self`.
         let objects = match field.batch {
@@ -326,7 +348,7 @@ impl Resolvers<'_> {
         let signature = method.sig.clone();
         let ty = output_type(&signature)?;
         let schema_ty = match field.batch {
-            true => batch_value_type(&ty)?,
+            true => batch_value_type(&ty, "object")?,
             false => ty.value_type(),
         };
 
@@ -430,6 +452,7 @@ impl ObjectField {
             requires_scopes: &self.requires_scopes,
             shared: false,
             unshared,
+            federation: self.federation(),
         }
     }
 }
@@ -576,19 +599,26 @@ fn take_batch_objects(method: &mut ImplItemFn) -> Result<FnArg, Error> {
     }
 }
 
-/// The type of the field a `batch` resolver is for: what it returns a `Vec` of.
-fn batch_value_type(ty: &OutputType<'_>) -> Result<Type, Error> {
-    let ty = ty.value_type();
-    if let Type::Path(path) = &ty
+/// What a type is a `Vec` of.
+pub fn element_of_vec(ty: &Type) -> Option<&Type> {
+    if let Type::Path(path) = ty
         && let Some(last) = path.path.segments.last()
         && last.ident == "Vec"
         && let PathArguments::AngleBracketed(args) = &last.arguments
         && let Some(GenericArgument::Type(value)) = args.args.first()
     {
-        return Ok(value.clone());
+        return Some(value);
     }
-    Err(Error::new_spanned(
-        &ty,
-        "A batch resolver must return a `Vec` with one value for each object.",
-    ))
+    None
+}
+
+/// The type of the field a `batch` resolver is for: what it returns a `Vec` of, with a value
+/// for `each`.
+pub fn batch_value_type(ty: &OutputType<'_>, each: &str) -> Result<Type, Error> {
+    let ty = ty.value_type();
+    element_of_vec(&ty).cloned().ok_or_else(|| {
+        let message =
+            format!("A batch resolver must return a `Vec` with one value for each {each}.");
+        Error::new_spanned(&ty, message)
+    })
 }

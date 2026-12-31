@@ -35,6 +35,8 @@ mod facade;
 #[cfg(feature = "resolvers")]
 mod run;
 mod settings;
+#[cfg(feature = "resolvers")]
+mod with_context;
 
 #[cfg(feature = "resolvers")]
 pub(crate) use facade::executor_methods;

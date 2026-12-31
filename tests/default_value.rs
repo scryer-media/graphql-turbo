@@ -121,7 +121,7 @@ pub async fn test_default_value_inputobject() {
 }
 
 /// An omitted variable leaves out the argument or the field it is given for.
-/// https://spec.graphql.org/September2025/#sec-Coercing-Field-Arguments
+/// https://spec.graphql.org/September2026/#sec-Coercing-Field-Arguments
 #[tokio::test]
 pub async fn test_default_value_of_omitted_variable() {
     #[derive(InputObject)]

@@ -7,13 +7,16 @@
 //! A row borrows its texts from the table of its type, and has those of its own that are
 //! made at run time. What few rows have is in a box, which is there for those alone.
 
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 use super::{
-    CacheControl, Complexity, ComputeComplexityFn, Deprecation, MetaDirectiveInvocation,
-    MetaVisibleFn, Text, TypeIndex,
+    CacheControl, Complexity, ComputeComplexityFn, Deprecation, FederationDirective,
+    MetaDirectiveInvocation, MetaVisibleFn, Text, TypeIndex, federation_directives::List,
 };
 use crate::hash::IndexMap;
+
+#[cfg(feature = "resolvers")]
+use super::{InputGuard, InputGuardFn};
 
 /// Parts of a row or a type that are in its box, each with the function that reads it and the one
 /// that sets it. There is no box for a part that is set to what a row has without one.
@@ -74,6 +77,24 @@ macro_rules! parts {
     };
 }
 
+/// The directives of federation that a row or a type may have, which are in its box.
+macro_rules! federation_part {
+    () => {
+        #[doc(hidden)]
+        #[must_use]
+        pub fn federation(&self) -> &[FederationDirective] {
+            &self.more().federation
+        }
+
+        #[doc(hidden)] // For the macros.
+        pub fn set_federation(&mut self, directives: List<FederationDirective>) {
+            if !directives.is_empty() || self.has_more() {
+                self.more_mut().federation = directives;
+            }
+        }
+    };
+}
+
 /// The box of a row or a type.
 macro_rules! more {
     ($($(#[$attr:meta])* struct $More:ident for $Row:ident {
@@ -115,6 +136,9 @@ more! {
         tags: Vec<Text> = Vec::new(),
         pattern: Option<Text> = None,
         directive_invocations: Vec<MetaDirectiveInvocation> = Vec::new(),
+        #[cfg(feature = "resolvers")]
+        guard: Option<InputGuard> = None,
+        federation: List<FederationDirective> = Cow::Borrowed(&[]),
     }
 
     /// What few fields have.
@@ -136,6 +160,7 @@ more! {
         shared: bool = false,
         #[cfg(feature = "shared-subscriptions")]
         unshared: bool = false,
+        federation: List<FederationDirective> = Cow::Borrowed(&[]),
     }
 
     /// What few values of enums have.
@@ -249,6 +274,26 @@ impl MetaInputValue {
         /// Custom directive invocations
         directives directive_invocations set_directive_invocations;
     }
+
+    /// What is asked if a request gives the field of an input object.
+    #[cfg(feature = "resolvers")]
+    #[inline]
+    pub(crate) fn guard(&self) -> Option<&InputGuard> {
+        self.more().guard.as_ref()
+    }
+
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn guard_with(&mut self, guard: InputGuard) {
+        self.more_mut().guard = Some(guard);
+    }
+
+    #[cfg(feature = "resolvers")]
+    #[doc(hidden)]
+    pub fn set_guard(&mut self, guard: InputGuardFn) {
+        self.guard_with(InputGuard::Macro(guard));
+    }
+
+    federation_part!();
 }
 
 /// A field of an object or an interface.
@@ -440,6 +485,8 @@ impl MetaField {
         /// when using Apollo Federation.
         texts requires_scopes set_requires_scopes;
     }
+
+    federation_part!();
 }
 
 /// A value of an enum.

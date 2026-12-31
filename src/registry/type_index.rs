@@ -96,6 +96,11 @@ impl Registry {
     /// Removes the types that nothing in the schema leads to.
     pub fn remove_unused_types(&mut self) {
         self.index_types();
+        // What only resolvers for entities take is not there after this.
+        #[cfg(feature = "resolvers")]
+        if !self.entity_params.is_empty() {
+            self.find_input_guards();
+        }
         let mut walk = Walk {
             seen: vec![false; self.types.len()],
             left: Vec::new(),
@@ -180,6 +185,9 @@ impl Registry {
         self.inherit_secrets();
         self.find_cache_control();
         self.find_abstract_types();
+        #[cfg(feature = "resolvers")]
+        self.find_input_guards();
+        // The guards of inputs are among what it looks at.
         #[cfg(feature = "shared-subscriptions")]
         self.inherit_unshared();
         Ok(())

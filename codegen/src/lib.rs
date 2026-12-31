@@ -23,6 +23,7 @@ mod description;
 mod directive;
 mod entry;
 mod r#enum;
+mod federation;
 mod input_object;
 mod interface;
 mod item;

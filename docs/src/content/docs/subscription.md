@@ -31,7 +31,7 @@ impl Subscription {
 
 ## Errors
 
-When the resolver itself returns `Err`, there is no stream, and the error is the only response. When the [source stream](https://spec.graphql.org/September2025/#sec-Source-Stream) yields `Err`, the server sends one error response and ends the subscription. If a field fails while resolving an event, only that response contains the error. The next event can still arrive.
+When the resolver itself returns `Err`, there is no stream, and the error is the only response. When the [source stream](https://spec.graphql.org/September2026/#sec-Source-Stream) yields `Err`, the server sends one error response and ends the subscription. If a field fails while resolving an event, only that response contains the error. The next event can still arrive.
 
 For a failure that should not end the subscription, return a type that has it as a value, such as a union:
 

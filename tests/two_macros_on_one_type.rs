@@ -349,3 +349,97 @@ async fn both_are_used() {
          mood: \"BAD\", amount: 8}"
     );
 }
+
+/// Named by what they are called as an output, whichever name that is.
+mod with_a_suffix {
+    use super::*;
+
+    #[derive(SimpleObject, InputObject, Clone, Default)]
+    #[graphql(input_name_suffix = "Input", getters)]
+    struct Line {
+        x: i32,
+    }
+
+    #[derive(SimpleObject, InputObject, Clone, Default)]
+    #[graphql(name = "Renamed", input_name_suffix = "In")]
+    struct Other {
+        y: i32,
+    }
+
+    #[derive(SimpleObject, InputObject, Clone, Default)]
+    #[graphql(
+        input_name_suffix = "Input",
+        concrete(name = "Lines", params(Line)),
+        concrete(name = "Ints", input_name_suffix = "Given", params(i32)),
+        concrete(name = "Texts", input_name = "Words", params(String))
+    )]
+    struct Many<T: OutputType + InputType> {
+        items: Vec<T>,
+    }
+
+    #[derive(Union, OneofObject, Clone)]
+    #[graphql(input_name_suffix = "Input")]
+    enum Form {
+        Line(Line),
+        Other(Other),
+    }
+
+    #[derive(Interface, OneofObject, Clone)]
+    #[graphql(input_name_suffix = "Input", field(name = "x", ty = "&i32"))]
+    enum Placed {
+        Line(Line),
+    }
+
+    #[derive(OneofObject, Clone)]
+    #[graphql(concrete(name = "ByInt", input_name_suffix = "In", params(i32)))]
+    enum By<T: InputType> {
+        It(T),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn lines(&self, it: Many<Line>) -> Many<Line> {
+            it
+        }
+        async fn ints(&self, it: Many<i32>) -> Many<i32> {
+            it
+        }
+        async fn texts(&self, it: Many<String>) -> Many<String> {
+            it
+        }
+        async fn form(&self, it: Form) -> Form {
+            it
+        }
+        async fn placed(&self, it: Placed) -> Placed {
+            it
+        }
+        async fn by(&self, _it: By<i32>) -> i32 {
+            1
+        }
+    }
+
+    #[test]
+    fn the_name_of_the_input_is_that_of_the_output_and_more() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        has(
+            &schema.sdl(),
+            &[
+                "type Line implements Placed {\n",
+                "input LineInput {\n\tx: Int!\n}",
+                "type Renamed {\n",
+                "input RenamedIn {\n\ty: Int!\n}",
+                "type Lines {\n",
+                "input LinesInput {\n\titems: [LineInput!]!\n}",
+                "input IntsGiven {\n\titems: [Int!]!\n}",
+                "input Words {\n\titems: [String!]!\n}",
+                "union Form = Line | Renamed",
+                "input FormInput @oneOf {\n\tline: LineInput\n\tother: RenamedIn\n}",
+                "interface Placed {\n",
+                "input PlacedInput @oneOf {\n\tline: LineInput\n}",
+                "input ByIntIn @oneOf {\n\tit: Int\n}",
+            ],
+        );
+    }
+}

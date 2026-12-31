@@ -189,8 +189,45 @@ impl Details {
     }
 
     fn source<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.get()?.source.as_ref()?.downcast_ref()
+        self.any_source()?.downcast_ref()
     }
+
+    /// The source as it was given.
+    fn any_source(&self) -> Option<&(dyn Any + Send + Sync)> {
+        let source = self.get()?.source.as_deref()?;
+        Some(match source.downcast_ref::<StdSource>() {
+            Some(source) => &*source.value,
+            None => source,
+        })
+    }
+
+    /// The source as an error of the standard library, if it is known to be one.
+    fn std_source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let source = self.get()?.source.as_deref()?;
+        if let Some(source) = source.downcast_ref::<StdSource>() {
+            return (source.as_error)(&*source.value);
+        }
+        if let Some(source) = source.downcast_ref::<Box<dyn std::error::Error + Send + Sync>>() {
+            return Some(&**source);
+        }
+        let source = source.downcast_ref::<Arc<dyn std::error::Error + Send + Sync>>()?;
+        Some(&**source)
+    }
+}
+
+/// How a source is seen as an error of the standard library.
+type AsStd = fn(&(dyn Any + Send + Sync)) -> Option<&(dyn std::error::Error + 'static)>;
+
+/// A source that is known to be an error of the standard library.
+struct StdSource {
+    value: Arc<dyn Any + Send + Sync>,
+    as_error: AsStd,
+}
+
+fn as_std<E: std::error::Error + Send + Sync + 'static>(
+    source: &(dyn Any + Send + Sync),
+) -> Option<&(dyn std::error::Error + 'static)> {
+    source.downcast_ref::<E>().map(|source| source as _)
 }
 
 /// What is written for the extensions of an error: its code, unless they have
@@ -728,6 +765,12 @@ impl InputErrorParts {
         }
     }
 
+    /// Takes the first step out of the path.
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn pop_step(&mut self) -> Option<PathSegment> {
+        self.path.pop()
+    }
+
     fn is_about_value(&self) -> bool {
         match self.refused {
             Refused::Value(_) => true,
@@ -1139,6 +1182,10 @@ impl Error {
 
     /// The error of a source, compiled once for all of them.
     fn of_source(message: String, source: Arc<dyn Any + Send + Sync>) -> Self {
+        // One that was made a standard error is again what it was.
+        if let Some(err) = source.downcast_ref::<StdError>() {
+            return err.error.clone();
+        }
         let mut err = Self::new(message);
         err.code = source.downcast_ref().map(UploadError::code);
         err.details.get_mut().source = Some(source);
@@ -1208,6 +1255,55 @@ impl Error {
         Self::of_source(source.to_string(), Arc::new(source))
     }
 
+    /// Create an error from one of the standard library, which is its `source`.
+    ///
+    /// `?` does the same, but it only knows that the source can be written. With this the
+    /// error also knows it as a [`std::error::Error`], and [`into_std`](Self::into_std)
+    /// gives one that has the source and all that are behind it.
+    pub fn from_std<E: std::error::Error + Send + Sync + 'static>(source: E) -> Self {
+        Self::of_std(source.to_string(), Arc::new(source), as_std::<E>)
+    }
+
+    /// The error of such a source, compiled once for all of them.
+    fn of_std(message: String, value: Arc<dyn Any + Send + Sync>, as_error: AsStd) -> Self {
+        let is_std = value.is::<StdError>();
+        let mut err = Self::of_source(message, value.clone());
+        if !is_std {
+            err.details.get_mut().source = Some(Arc::new(StdSource { value, as_error }));
+        }
+        err
+    }
+
+    /// The error as one that implements [`std::error::Error`], for code that takes any of
+    /// those, such as a function that returns `Box<dyn std::error::Error + Send + Sync>`.
+    ///
+    /// `Error` cannot implement the trait itself, because everything that implements
+    /// `Display` becomes an `Error` with `?`.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use graphql_turbo::{Error, ErrorCode, StdError};
+    ///
+    /// fn load() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     let err = Error::from_std(std::io::Error::other("no disk"));
+    ///     Err(err.with_code(ErrorCode::InternalServerError).into_std())?
+    /// }
+    ///
+    /// let err = load().unwrap_err();
+    /// assert_eq!(err.to_string(), "no disk");
+    /// assert!(err.source().unwrap().is::<std::io::Error>());
+    /// let err = err.downcast_ref::<StdError>().unwrap();
+    /// assert_eq!(err.error().code, Some(ErrorCode::InternalServerError));
+    /// ```
+    #[must_use]
+    pub fn into_std(self) -> StdError {
+        StdError {
+            error: self,
+            as_error: None,
+        }
+    }
+
     /// Set an extension value.
     #[must_use]
     pub fn with_extension(mut self, name: impl AsRef<str>, value: impl Into<Value>) -> Self {
@@ -1237,6 +1333,76 @@ impl Error {
 impl<T: Display + Send + Sync + 'static> From<T> for Error {
     fn from(e: T) -> Self {
         Self::of_source(e.to_string(), Arc::new(e))
+    }
+}
+
+/// An [`Error`] that implements [`std::error::Error`], from [`Error::into_std`].
+///
+/// With `?` in a function that returns an [`Error`] it is the same error again, with its
+/// code, its extensions and its source.
+///
+/// Its [`source`](std::error::Error::source) is that of the error if this is known to be a
+/// standard error: from [`Error::from_std`], or from a `Box` or an `Arc` of a
+/// `dyn std::error::Error + Send + Sync`. For any other, [`with_source_as`](Self::with_source_as)
+/// says of which type it is.
+#[derive(Clone)]
+pub struct StdError {
+    error: Error,
+    as_error: Option<AsStd>,
+}
+
+impl StdError {
+    /// The error that it is made of, with the code and the extensions.
+    #[must_use]
+    pub fn error(&self) -> &Error {
+        &self.error
+    }
+
+    /// Takes the error out.
+    #[must_use]
+    pub fn into_error(self) -> Error {
+        self.error
+    }
+
+    /// Makes the source of the error the [`source`](std::error::Error::source) of this one, if
+    /// it has the type `E`. For an error that comes from `?`.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use std::error::Error as _;
+    ///
+    /// let err = graphql_turbo::Error::from(std::io::Error::other("no disk")).into_std();
+    /// assert!(err.source().is_none());
+    /// assert!(err.with_source_as::<std::io::Error>().source().is_some());
+    /// ```
+    #[must_use]
+    pub fn with_source_as<E: std::error::Error + Send + Sync + 'static>(mut self) -> Self {
+        if self.error.source::<E>().is_some() {
+            self.as_error = Some(as_std::<E>);
+        }
+        self
+    }
+}
+
+impl Debug for StdError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl Display for StdError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.error.message)
+    }
+}
+
+impl std::error::Error for StdError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self.as_error {
+            Some(as_error) => as_error(self.error.details.any_source()?),
+            None => self.error.details.std_source(),
+        }
     }
 }
 

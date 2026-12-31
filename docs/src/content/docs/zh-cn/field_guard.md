@@ -4,7 +4,7 @@ title: 字段守卫 (Guard)
 
 守卫决定是否执行 Resolver。守卫返回错误时，Resolver 不会运行，GraphQL 会按[空值传播规则](error_handling.md)处理。仅从[内省](visibility.md)中隐藏字段，客户端仍可查询它。
 
-`guard` 可以用于 `Object`、`SimpleObject`、`ComplexObject` 和 `Subscription` 的字段，也可以用于整个类型，这时它适用于每个字段，并且[与字段自己的守卫一起生效](#类型的守卫和字段的守卫)。
+`guard` 可以用于 `Object`、`SimpleObject`、`ComplexObject` 和 `Subscription` 的字段，也可以用于整个类型，这时它适用于每个字段，并且[与字段自己的守卫一起生效](#类型的守卫和字段的守卫)。它也可以用于[输入对象的字段](#输入对象的字段)。
 
 ```rust
 # extern crate graphql_turbo;
@@ -162,6 +162,61 @@ impl Query {
     }
 }
 ```
+
+## 输入对象的字段
+
+`InputObject` 的字段和 `OneofObject` 的变体也可以有守卫。如果请求提供了这个字段，守卫会在使用该参数的 Resolver 运行之前执行。守卫拒绝时，错误属于带有该参数的字段：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+struct Admin;
+
+fn admin(ctx: &Context<'_>) -> Result<()> {
+    match ctx.data_opt::<Admin>() {
+        Some(_) => Ok(()),
+        None => Err("Admins only.".into()),
+    }
+}
+
+#[derive(InputObject)]
+struct UserFilter {
+    name: Option<String>,
+    #[graphql(guard = "admin", default)]
+    deleted: bool,
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn users(&self, filter: UserFilter) -> Option<i32> {
+        Some(if filter.deleted { 1 } else { 5 })
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute(r#"{ users(filter: { name: "Ada" }) }"#).await;
+assert_eq!(response.data, value!({ "users": 5 }));
+
+let query = "{ users(filter: { deleted: true }) }";
+let response = schema.execute(query).await;
+assert_eq!(response.errors[0].message, "Admins only.");
+
+let response = schema.execute(Request::new(query).data(Admin)).await;
+assert_eq!(response.data, value!({ "users": 1 }));
+# }
+```
+
+- 输入对象在哪里都一样：在其他输入对象中、在列表中或在变量中。`null` 和变量的默认值也算作提供。省略的字段不会执行守卫，即使它有默认值。
+- 这些守卫在类型的守卫之后、字段的守卫之前执行。无论请求提供多少次，每个守卫对一个字段只执行一次。
+- 对于自定义指令的参数，它们在指令和字段的所有其他守卫之前执行。对于订阅，它们在订阅开始时执行，而不是每个事件都执行。
+- 表达式不能使用该字段的值或其他字段。这种情况请使用[校验器](input_value_validators.md)，或[能使用参数](#使用参数)的字段守卫。
+- 在同时有 `SimpleObject` 和 `InputObject` 的结构体上，守卫同时适用于输出字段和输入字段。
+- 使用 `flatten` 时，请把守卫放在被展开的输入对象的字段上。
+- 在动态模式中使用 `InputValue::guard`。
 
 ## 用函数作为守卫
 

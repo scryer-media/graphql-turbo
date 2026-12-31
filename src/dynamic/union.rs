@@ -6,7 +6,7 @@ use crate::{
     dynamic::SchemaError,
     hash::IndexSet,
     registry::Text,
-    registry::{Registry, UnionBuilder},
+    registry::{FederationDirective, Registry, UnionBuilder},
 };
 use std::mem::take;
 
@@ -93,6 +93,7 @@ pub struct Union {
     inaccessible: bool,
     tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
+    federation: Vec<FederationDirective>,
 }
 
 impl Union {
@@ -108,6 +109,7 @@ impl Union {
             inaccessible: false,
             tags: Vec::new(),
             directives: Vec::new(),
+            federation: Vec::new(),
         }
     }
 
@@ -116,6 +118,7 @@ impl Union {
     impl_set_inaccessible!();
     impl_set_tags!();
     impl_directive!();
+    impl_set_context!();
 
     /// Add a possible type to the union that must be an object
     #[inline]
@@ -148,6 +151,7 @@ impl Union {
                 .inaccessible(self.inaccessible)
                 .tags(take(&mut self.tags))
                 .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .federation(take(&mut self.federation).into())
                 .build(),
         );
         Ok(())

@@ -5,7 +5,7 @@ use std::slice;
 
 use crate::hash::{HashMap, HashSet};
 use crate::{
-    Name, Positioned,
+    Name, Pos, Positioned,
     budget::Walked,
     parser::types::{
         Directive, FragmentDefinition, OperationDefinition, OperationType, Selection, SelectionSet,
@@ -15,7 +15,7 @@ use crate::{
 
 /// Checks that a subscription has one field, whose stream it is.
 ///
-/// The [specification](https://spec.graphql.org/September2025/#sec-Single-Root-Field)
+/// The [specification](https://spec.graphql.org/September2026/#sec-Single-Root-Field)
 /// does not let variables decide which one it is either.
 ///
 /// Many subscriptions can lead to the same fragments. What is in a fragment is
@@ -36,8 +36,10 @@ pub struct SingleRootField<'a> {
 /// What a fragment has at the root, with the fragments that it spreads.
 #[derive(Copy, Clone)]
 enum Content<'a> {
-    /// Fields with this response key only, or no fields, and nothing that is
-    /// refused on its own.
+    /// No selections but fragments without any.
+    Nothing,
+    /// Fields with this response key only, or none but those that start with `__`, and
+    /// nothing that is refused on its own.
     Same(Option<&'a str>),
     /// Anything else, or not known yet. A fragment that spreads itself stays so.
     Other,
@@ -46,6 +48,7 @@ enum Content<'a> {
 impl<'a> Content<'a> {
     fn and(self, other: Self) -> Self {
         match (self, other) {
+            (Content::Nothing, content) | (content, Content::Nothing) => content,
             (Content::Same(None), content) | (content, Content::Same(None)) => content,
             (Content::Same(Some(key)), Content::Same(Some(other))) if key == other => self,
             _ => Content::Other,
@@ -68,7 +71,7 @@ impl<'a> Open<'a> {
         Self {
             name,
             entered: vec![fragment.node.selection_set.node.items.iter()],
-            content: Content::Same(None),
+            content: Content::Nothing,
         }
     }
 }
@@ -93,7 +96,7 @@ impl<'a> Visitor<'a> for SingleRootField<'a> {
         }
         let before = self.walked.steps();
         let selection_set = &operation_definition.node.selection_set.node;
-        self.check(ctx, name, selection_set);
+        self.check(ctx, name, selection_set, operation_definition.pos);
         self.most = self.most.max(self.walked.steps() - before);
     }
 }
@@ -104,8 +107,10 @@ impl<'a> SingleRootField<'a> {
         ctx: &mut VisitorContext<'a>,
         name: Option<&'a Name>,
         selection_set: &'a SelectionSet,
+        pos: Pos,
     ) {
         let mut response_key = None;
+        let mut selects_nothing = true;
         // Those that were gone into.
         let mut fragments = HashSet::default();
         let mut entered: Entered<'a> = vec![selection_set.items.iter()];
@@ -128,8 +133,11 @@ impl<'a> SingleRootField<'a> {
             check_directives(ctx, directives);
             match &selection.node {
                 // `__typename` is refused by the visit of the fields.
-                Selection::Field(field) if field.node.name.node.starts_with("__") => {}
+                Selection::Field(field) if field.node.name.node.starts_with("__") => {
+                    selects_nothing = false;
+                }
                 Selection::Field(field) => {
+                    selects_nothing = false;
                     let key = field.node.response_key().node.as_str();
                     if *response_key.get_or_insert(key) != key {
                         ctx.report_error(
@@ -153,9 +161,13 @@ impl<'a> SingleRootField<'a> {
                 Selection::FragmentSpread(spread) => {
                     let name = spread.node.fragment_name.node.as_str();
                     let Some(fragment) = ctx.fragment(name) else {
+                        selects_nothing = false;
                         continue;
                     };
-                    let is_fine = match self.content(ctx, name, fragment) {
+                    let content = self.content(ctx, name, fragment);
+                    selects_nothing &= matches!(content, Content::Nothing);
+                    let is_fine = match content {
+                        Content::Nothing => true,
                         Content::Same(None) => true,
                         Content::Same(Some(key)) => *response_key.get_or_insert(key) == key,
                         Content::Other => false,
@@ -165,6 +177,16 @@ impl<'a> SingleRootField<'a> {
                     }
                 }
             }
+        }
+        if selects_nothing {
+            let message = match name {
+                Some(name) => {
+                    let name = crate::echo(name);
+                    format!("Subscription \"{name}\" must select one root field.")
+                }
+                None => "An anonymous subscription must select one root field.".to_owned(),
+            };
+            ctx.report_error(vec![pos], message);
         }
     }
 
@@ -210,7 +232,9 @@ impl<'a> SingleRootField<'a> {
                 continue;
             }
             match &selection.node {
-                Selection::Field(field) if field.node.name.node.starts_with("__") => {}
+                Selection::Field(field) if field.node.name.node.starts_with("__") => {
+                    current.content = current.content.and(Content::Same(None));
+                }
                 Selection::Field(field) => {
                     let key = field.node.response_key().node.as_str();
                     current.content = current.content.and(Content::Same(Some(key)));
@@ -223,6 +247,7 @@ impl<'a> SingleRootField<'a> {
                 Selection::FragmentSpread(spread) => {
                     let name = spread.node.fragment_name.node.as_str();
                     let Some(fragment) = ctx.fragment(name) else {
+                        current.content = current.content.and(Content::Same(None));
                         continue;
                     };
                     match self.fragments.get(name) {
@@ -388,6 +413,39 @@ mod tests {
             let errors = schema.execute(request).await.errors;
             let messages: Vec<_> = errors.iter().map(|err| err.message.as_str()).collect();
             assert_eq!(messages, ["Too many operations use the same fragments."]);
+        }
+    }
+
+    #[test]
+    fn a_subscription_without_a_field() {
+        const NONE: &str = "Subscription \"A\" must select one root field.";
+        for (query, expected) in [
+            (
+                "subscription {}",
+                vec!["1:1 An anonymous subscription must select one root field.".to_owned()],
+            ),
+            ("subscription A { ... {} }", vec![format!("1:1 {NONE}")]),
+            (
+                "subscription A { ...F ...G } fragment F on Events {}
+                 fragment G on Events { ... on Events { ...F } }",
+                vec![format!("1:1 {NONE}")],
+            ),
+            (
+                "subscription A { ...F never } fragment F on Events {}",
+                vec![],
+            ),
+            // It is something else that refuses these.
+            (
+                "subscription A { __typename }",
+                vec!["1:18 Unknown field \"__typename\" on type \"Events\".".to_owned()],
+            ),
+            (
+                "subscription A { ...F } fragment F on Events { __typename }",
+                vec!["1:48 Unknown field \"__typename\" on type \"Events\".".to_owned()],
+            ),
+            ("subscription A { ...None }", vec![]),
+        ] {
+            assert_eq!(validate(query, 100).errors, expected, "{query}");
         }
     }
 

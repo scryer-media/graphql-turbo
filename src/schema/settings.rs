@@ -210,6 +210,43 @@ macro_rules! shared_setters {
             self
         }
 
+        /// Let introspection queries past [`limit_depth`](Self::limit_depth) and
+        /// [`limit_complexity`](Self::limit_complexity): what is selected below `__schema` and
+        /// `__type` counts for neither. Each of the two fields itself has a depth and a
+        /// complexity of 1, and all other fields of the operation count in full.
+        ///
+        /// The query that GraphiQL and other tools send has a depth of 15 and a complexity of
+        /// 220, which can be more than what is right for the queries of clients.
+        ///
+        /// This weakens the two limits. An introspection query is still held to the others, such
+        /// as [`limit_introspection_depth`](Self::limit_introspection_depth),
+        /// [`limit_selections`](Self::limit_selections) and
+        /// [`limit_response_bytes`](Self::limit_response_bytes).
+        ///
+        /// ```
+        /// use graphql_turbo::*;
+        /// # struct Query;
+        /// # #[Object]
+        /// # impl Query {
+        /// #     async fn value(&self) -> i32 { 1 }
+        /// # }
+        ///
+        /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+        /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        ///     .limit_depth(2)
+        ///     .exempt_introspection()
+        ///     .finish()
+        ///     .unwrap();
+        /// let response = schema.execute("{ __schema { queryType { fields { name } } } }").await;
+        /// assert!(response.errors.is_empty());
+        /// # });
+        /// ```
+        #[must_use]
+        pub fn exempt_introspection(mut self) -> Self {
+            self.limits_mut().exempt_introspection = true;
+            self
+        }
+
         /// Only process introspection queries, everything else is processed as an
         /// error.
         #[must_use]

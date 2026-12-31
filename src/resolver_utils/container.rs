@@ -23,6 +23,8 @@ use crate::{
     registry::{FlattenedOwner, Registry},
     resolver_utils::{
         HeldColumns, HeldObject,
+        entities::EntityBatch,
+        input_guards::{guard_arguments, guard_directives, guard_entities},
         list::{FirstItems, Told, resolve_items},
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
@@ -110,6 +112,25 @@ pub trait ContainerType: Send + Sync {
     ) -> Option<(Call<'a>, bool)> {
         None
     }
+
+    /// The number of the resolver that takes a representation with these keys and others at
+    /// once. `None` if there is none, or if [`find_entity`](Self::find_entity) takes it.
+    #[doc(hidden)]
+    fn entity_batch(&self, _typename: &str, _params: &IndexMap<Name, Value>) -> Option<u16> {
+        None
+    }
+
+    /// Finds the entities of all representations that such a resolver takes. The other is as
+    /// in [`find_entity`](Self::find_entity).
+    #[doc(hidden)]
+    fn batch_entities<'a>(
+        &'a self,
+        _ctx: &'a Context<'a>,
+        _number: u16,
+        _batch: &mut EntityBatch<'a>,
+    ) -> Option<(Call<'a>, bool)> {
+        None
+    }
 }
 
 impl<T: ContainerType + ?Sized> ContainerType for &T {
@@ -157,6 +178,19 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
         params: &'a IndexMap<Name, Value>,
     ) -> Option<(Call<'a>, bool)> {
         T::find_entity(self, ctx, typename, params)
+    }
+
+    fn entity_batch(&self, typename: &str, params: &IndexMap<Name, Value>) -> Option<u16> {
+        T::entity_batch(self, typename, params)
+    }
+
+    fn batch_entities<'a>(
+        &'a self,
+        ctx: &'a Context<'a>,
+        number: u16,
+        batch: &mut EntityBatch<'a>,
+    ) -> Option<(Call<'a>, bool)> {
+        T::batch_entities(self, ctx, number, batch)
     }
 }
 
@@ -381,7 +415,7 @@ impl<'a> ObjectRef<'a> {
     /// What the macros say of the fields. Of an object without them there is nothing to
     /// say here, see [`locate_in`].
     #[inline]
-    fn table(self) -> &'static ObjectTable {
+    pub(super) fn table(self) -> &'static ObjectTable {
         match self {
             Self::Rust(object) => object.table(),
             #[cfg(feature = "dynamic-schema")]
@@ -503,7 +537,24 @@ impl<'a> ObjectRef<'a> {
         }
     }
 
-    fn find_entity(
+    pub(super) fn entity_batch(
+        self,
+        typename: &str,
+        params: &IndexMap<Name, Value>,
+    ) -> Option<u16> {
+        self.as_dyn()?.entity_batch(typename, params)
+    }
+
+    pub(super) fn batch_entities(
+        self,
+        ctx: &'a Context<'a>,
+        number: u16,
+        batch: &mut EntityBatch<'a>,
+    ) -> Option<(Call<'a>, bool)> {
+        self.as_dyn()?.batch_entities(ctx, number, batch)
+    }
+
+    pub(super) fn find_entity(
         self,
         ctx: &'a Context<'a>,
         typename: &str,
@@ -966,6 +1017,13 @@ impl Way<'_> {
     }
 }
 
+impl<'a> Way<'a> {
+    /// The name of the type, if the arguments of the field may have guarded input fields.
+    pub(super) fn guarded_inputs(self, planned: &PlannedField) -> Option<&'a str> {
+        planned.guards.inputs().then_some(self.type_name)
+    }
+}
+
 /// Resolves what a resolver returned, or the one value in it if `$batch` says that it
 /// was asked for many objects at once. This is no function for the same reason as
 /// `resolve_inside`.
@@ -1159,9 +1217,10 @@ async fn call_field<'a>(
         }
         Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),
         Source::Flattened => {
+            let inputs = way.guarded_inputs(planned);
             let value = match *planned.parts {
-                [number] => run_flattened(object, number, ctx, told),
-                _ => run_named(object, ctx, told),
+                [number] => run_flattened(object, number, inputs, ctx, told),
+                _ => run_named(object, inputs, ctx, told),
             };
             return value.await.map(Called::Done);
         }
@@ -1170,9 +1229,17 @@ async fn call_field<'a>(
         Source::Batch(slot) | Source::BatchOfOne(slot) => (Found::Batch, slot),
     };
     let Some(part) = any_part_of(object, planned) else {
-        return run_named(object, ctx, told).await.map(Called::Done);
+        let inputs = way.guarded_inputs(planned);
+        return run_named(object, inputs, ctx, told).await.map(Called::Done);
     };
-    let returned = call_slot(part, found, slot, planned.guards, planned.takes, ctx).await?;
+    let (guards, takes) = (planned.guards, planned.takes);
+    let returned = if guards.inputs() {
+        // Few fields have these, and the others have no room for them.
+        let inputs = way.guarded_inputs(planned);
+        call_guarded(part, found, slot, guards, takes, inputs, ctx).await?
+    } else {
+        call_slot(part, found, slot, guards, takes, ctx).await?
+    };
     Ok(Called::Returned(returned, matches!(found, Found::Batch)))
 }
 
@@ -1189,8 +1256,9 @@ fn query_field_on_heap<'a>(
 }
 
 /// Calls what gives the field at a slot. All guards of a field that is not resolved
-/// for many objects at once are asked here, before anything else is done. `takes` is whether
-/// there may be arguments to read.
+/// for many objects at once are asked here, before anything else is done, or were before
+/// this if there are some for its input fields. `takes` is whether there may be arguments
+/// to read.
 async fn call_slot<'a>(
     object: ObjectRef<'a>,
     found: Found,
@@ -1201,7 +1269,7 @@ async fn call_slot<'a>(
 ) -> ServerResult<Returned<'a>> {
     // Not with `ask_guards`: each field that waits would have room for its future.
     while !guards.is_none() {
-        next_guard(object, slot, &mut guards, takes, ctx)
+        next_guard(object, slot, &mut guards, takes, None, ctx)
             .wait(ctx)
             .await?;
     }
@@ -1219,20 +1287,40 @@ async fn call_slot<'a>(
 }
 
 /// Asks these guards of a field, one after the other. The first that refuses is the error,
-/// and the next ones are not asked. `takes` is as in [`call_slot`].
+/// and the next ones are not asked. `takes` is as in [`call_slot`]. `inputs` is the name of
+/// the type with the field, if its arguments may have input fields with guards.
 pub(super) async fn ask_guards<'a>(
     object: ObjectRef<'a>,
     slot: u16,
     mut guards: Guards,
     takes: bool,
+    inputs: Option<&'a str>,
     ctx: &'a Context<'a>,
 ) -> ServerResult<()> {
     while !guards.is_none() {
-        next_guard(object, slot, &mut guards, takes, ctx)
+        next_guard(object, slot, &mut guards, takes, inputs, ctx)
             .wait(ctx)
             .await?;
     }
     Ok(())
+}
+
+/// [`call_slot`] for a field that has guards on its input fields. All of its guards are asked
+/// here.
+#[inline(never)]
+fn call_guarded<'a>(
+    object: ObjectRef<'a>,
+    found: Found,
+    slot: u16,
+    guards: Guards,
+    takes: bool,
+    inputs: Option<&'a str>,
+    ctx: &'a Context<'a>,
+) -> Pin<Box<dyn Future<Output = ServerResult<Returned<'a>>> + Send + 'a>> {
+    Box::pin(async move {
+        ask_guards(object, slot, guards, takes, inputs, ctx).await?;
+        call_slot(object, found, slot, Guards::NONE, takes, ctx).await
+    })
 }
 
 /// Calls the first of these guards of a field, which are not none, and leaves the others:
@@ -1242,18 +1330,23 @@ fn next_guard<'a>(
     slot: u16,
     guards: &mut Guards,
     takes: bool,
+    inputs: Option<&str>,
     ctx: &'a Context<'a>,
 ) -> Call<'a> {
     let [of_object, of_complex, of_field] = guards.all();
+    let of_inputs = guards.inputs();
     let slot = if of_object != Asked::No {
-        *guards = Guards::new(Asked::No, of_complex, of_field);
+        *guards = Guards::new(Asked::No, of_complex, of_field).with_inputs(of_inputs);
         OBJECT_GUARD
     } else if of_complex != Asked::No {
-        *guards = Guards::new(Asked::No, Asked::No, of_field);
+        *guards = Guards::new(Asked::No, Asked::No, of_field).with_inputs(of_inputs);
         // It is after the last field of the impl, see `ObjectTable::object_guard`.
         let table = object.table();
         let after = table.len() + table.complex.map_or(0, ObjectTable::len);
         u16::try_from(after).unwrap_or(OBJECT_GUARD)
+    } else if of_inputs {
+        *guards = guards.with_inputs(false);
+        return guard_arguments(ctx, inputs);
     } else {
         *guards = Guards::NONE;
         slot
@@ -1315,9 +1408,10 @@ pub(super) fn finish_list<'a>(
 }
 
 /// Resolves the field an object has by the name in `ctx`, when the plan does not
-/// say where it is.
+/// say where it is. `inputs` is as in [`ask_guards`].
 fn run_named<'a>(
     object: ObjectRef<'a>,
+    inputs: Option<&'a str>,
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
 ) -> BoxFieldResult<'a> {
@@ -1330,8 +1424,13 @@ fn run_named<'a>(
                     Ok(None) | Err(_) => return Ok(None),
                 }
             }
-            let returned =
-                call_slot(part, place.found, place.slot, place.guards, true, ctx).await?;
+            let mut guards = place.guards;
+            if inputs.is_some() {
+                let all = guards.with_inputs(true);
+                ask_guards(part, place.slot, all, true, inputs, ctx).await?;
+                guards = Guards::NONE;
+            }
+            let returned = call_slot(part, place.found, place.slot, guards, true, ctx).await?;
             let batch = matches!(place.found, Found::Batch);
             return resolve_called!(returned, batch, ctx, told).map(Some);
         }
@@ -1340,7 +1439,7 @@ fn run_named<'a>(
         let registry = &ctx.schema_env.registry;
         let resolvers = match table.flattened_owner(registry, name) {
             FlattenedOwner::Resolver(number) => {
-                return run_flattened(object, number, ctx, told).await;
+                return run_flattened(object, number, inputs, ctx, told).await;
             }
             FlattenedOwner::Nobody => 0,
             FlattenedOwner::Unknown => table.all_flattened(),
@@ -1351,13 +1450,13 @@ fn run_named<'a>(
                 .into_object()
                 .map_err(|err| err.into_server_error(ctx.item.pos))?;
             if let Some(part) = part
-                && let Some(value) = run_named(part, ctx, told).await?
+                && let Some(value) = run_named(part, inputs, ctx, told).await?
             {
                 return Ok(Some(value));
             }
         }
         for number in 0..resolvers {
-            if let Some(value) = run_flattened(object, number, ctx, told).await? {
+            if let Some(value) = run_flattened(object, number, inputs, ctx, told).await? {
                 return Ok(Some(value));
             }
         }
@@ -1366,10 +1465,11 @@ fn run_named<'a>(
 }
 
 /// Resolves the field with the name in `ctx` of what the resolver returns that
-/// [`ContainerType::flattened`] knows by this number. Nothing if that does not have it.
+/// [`ContainerType::flattened`] knows by this number. Nothing if that does not have it. `inputs` is as in [`ask_guards`].
 fn run_flattened<'a>(
     object: ObjectRef<'a>,
     number: u16,
+    inputs: Option<&'a str>,
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
 ) -> BoxFieldResult<'a> {
@@ -1377,12 +1477,12 @@ fn run_flattened<'a>(
         // The slot is for the guard of a field, which is not asked here.
         let guards = object.table().guards_of_flattened(number);
         if !guards.is_none() {
-            ask_guards(object, OBJECT_GUARD, guards, false, ctx).await?;
+            ask_guards(object, OBJECT_GUARD, guards, false, None, ctx).await?;
         }
         let returned = object.flattened(number, ctx).wait(ctx).await?;
         let view = returned.as_view();
         match view.as_object() {
-            Some(part) => run_named(part, ctx, told).await,
+            Some(part) => run_named(part, inputs, ctx, told).await,
             None => Ok(None),
         }
     })
@@ -1408,7 +1508,10 @@ pub(crate) fn resolve_entity<'a>(
             if guarded {
                 let guard = object.table().object_guard;
                 let guards = Guards::new(guard, Asked::No, Asked::No);
-                ask_guards(object, OBJECT_GUARD, guards, false, ctx).await?;
+                ask_guards(object, OBJECT_GUARD, guards, false, None, ctx).await?;
+            }
+            if let Some(asks) = guard_entities(ctx, typename, std::iter::once(params)) {
+                asks.await?;
             }
             let returned = call.wait(ctx).await?;
             return finish(returned, ctx, None).await.map(Some);
@@ -1459,7 +1562,7 @@ async fn resolve_field_with_hooks(
     let resolve_fut: ResolveFut<'_> = if field.node.directives.is_empty() {
         resolve_fut
     } else {
-        inside = in_directives(ctx_field, resolve_fut)?;
+        inside = in_guarded_directives(ctx_field, resolve_fut)?;
         &mut inside
     };
     through_extensions(
@@ -1518,6 +1621,21 @@ pub(crate) async fn resolve_event_with_hooks(
         }
     };
     result.map_err(|err| ctx_field.complete_error_path(err))
+}
+
+/// [`in_directives`], once the guards of what these are given have agreed. That waits in the
+/// box here: a field without directives has no room for it.
+fn in_guarded_directives<'a>(
+    ctx_field: &'a Context<'a>,
+    resolve_fut: ResolveFut<'a>,
+) -> ServerResult<BoxFieldResult<'a>> {
+    let Some(asks) = guard_directives(ctx_field) else {
+        return in_directives(ctx_field, resolve_fut);
+    };
+    Ok(Box::pin(async move {
+        asks.await?;
+        in_directives(ctx_field, resolve_fut)?.await
+    }))
 }
 
 /// Puts the custom directives of a field around its future. This is apart so that

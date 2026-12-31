@@ -13,7 +13,7 @@ use crate::{
     __private::map_for,
     CacheControl,
     hash::IndexMap,
-    registry::{Deprecation, MetaField, SchemaCoordinate, Text},
+    registry::{Deprecation, FederationDirective, MetaField, SchemaCoordinate, Text},
 };
 
 /// What the fields of objects, interfaces and subscriptions have in common. A setter that
@@ -40,6 +40,7 @@ pub(crate) struct FieldParts {
     /// Whether it says itself that it is not the same for all subscribers.
     #[cfg(feature = "shared-subscriptions")]
     pub(super) unshared: bool,
+    pub(super) federation: Vec<FederationDirective>,
 }
 
 impl FieldParts {
@@ -63,6 +64,7 @@ impl FieldParts {
             requires_scopes: Vec::new(),
             #[cfg(feature = "shared-subscriptions")]
             unshared: false,
+            federation: Vec::new(),
         }
     }
 }
@@ -138,6 +140,7 @@ pub(super) fn register_fields<'a>(
         meta.set_tags(take(&mut parts.tags));
         meta.set_override_from(parts.override_from.take());
         meta.set_requires_scopes(take(&mut parts.requires_scopes));
+        meta.set_federation(take(&mut parts.federation).into());
         meta.set_complexity(compute_complexity(field.complexity, type_name, &name));
         meta.set_directive_invocations(to_meta_directive_invocation(take(&mut parts.directives)));
         #[cfg(feature = "shared-subscriptions")]

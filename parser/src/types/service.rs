@@ -7,7 +7,7 @@ use super::*;
 
 /// A GraphQL file or request string defining a GraphQL service.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#Document).
+/// [Reference](https://spec.graphql.org/September2026/#Document).
 #[derive(Debug, Clone)]
 pub struct ServiceDocument {
     /// The definitions of this document.
@@ -16,8 +16,8 @@ pub struct ServiceDocument {
 
 /// A definition concerning the type system of a GraphQL service.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#TypeSystemDefinition). This enum also covers
-/// [extensions](https://spec.graphql.org/October2021/#TypeSystemExtension).
+/// [Reference](https://spec.graphql.org/September2026/#TypeSystemDefinition). This enum also covers
+/// [extensions](https://spec.graphql.org/September2026/#TypeSystemExtension).
 #[derive(Debug, Clone)]
 pub enum TypeSystemDefinition {
     /// The definition of the schema of the service.
@@ -30,8 +30,8 @@ pub enum TypeSystemDefinition {
 
 /// The definition of the schema in a GraphQL service.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#SchemaDefinition). This also covers
-/// [extensions](https://spec.graphql.org/October2021/#SchemaExtension).
+/// [Reference](https://spec.graphql.org/September2026/#SchemaDefinition). This also covers
+/// [extensions](https://spec.graphql.org/September2026/#SchemaExtension).
 #[derive(Debug, Clone)]
 pub struct SchemaDefinition {
     /// Whether the schema is an extension of another schema.
@@ -51,8 +51,8 @@ pub struct SchemaDefinition {
 
 /// The definition of a type in a GraphQL service.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#TypeDefinition). This also covers
-/// [extensions](https://spec.graphql.org/October2021/#TypeExtension).
+/// [Reference](https://spec.graphql.org/September2026/#TypeDefinition). This also covers
+/// [extensions](https://spec.graphql.org/September2026/#TypeExtension).
 #[derive(Debug, Clone)]
 pub struct TypeDefinition {
     /// Whether the type is an extension of another type.
@@ -87,7 +87,7 @@ pub enum TypeKind {
 
 /// The definition of an object type.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#ObjectType).
+/// [Reference](https://spec.graphql.org/September2026/#ObjectTypeDefinition).
 #[derive(Debug, Clone)]
 pub struct ObjectType {
     /// The interfaces implemented by the object.
@@ -98,7 +98,7 @@ pub struct ObjectType {
 
 /// The definition of a field inside an object or interface.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#FieldDefinition).
+/// [Reference](https://spec.graphql.org/September2026/#FieldDefinition).
 #[derive(Debug, Clone)]
 pub struct FieldDefinition {
     /// The description of the field.
@@ -115,7 +115,7 @@ pub struct FieldDefinition {
 
 /// The definition of an interface type.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#InterfaceType).
+/// [Reference](https://spec.graphql.org/September2026/#InterfaceTypeDefinition).
 #[derive(Debug, Clone)]
 pub struct InterfaceType {
     /// The interfaces implemented by the interface.
@@ -126,7 +126,7 @@ pub struct InterfaceType {
 
 /// The definition of a union type.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#UnionType).
+/// [Reference](https://spec.graphql.org/September2026/#UnionTypeDefinition).
 #[derive(Debug, Clone)]
 pub struct UnionType {
     /// The member types of the union.
@@ -135,7 +135,7 @@ pub struct UnionType {
 
 /// The definition of an enum.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#EnumType).
+/// [Reference](https://spec.graphql.org/September2026/#EnumTypeDefinition).
 #[derive(Debug, Clone)]
 pub struct EnumType {
     /// The possible values of the enum.
@@ -144,7 +144,7 @@ pub struct EnumType {
 
 /// The definition of a value inside an enum.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#EnumValueDefinition).
+/// [Reference](https://spec.graphql.org/September2026/#EnumValueDefinition).
 #[derive(Debug, Clone)]
 pub struct EnumValueDefinition {
     /// The description of the argument.
@@ -157,7 +157,7 @@ pub struct EnumValueDefinition {
 
 /// The definition of an input object.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#InputObjectType).
+/// [Reference](https://spec.graphql.org/September2026/#InputObjectTypeDefinition).
 #[derive(Debug, Clone)]
 pub struct InputObjectType {
     /// The fields of the input object.
@@ -166,7 +166,7 @@ pub struct InputObjectType {
 
 /// The definition of an input value inside the arguments of a field.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#InputValueDefinition).
+/// [Reference](https://spec.graphql.org/September2026/#InputValueDefinition).
 #[derive(Debug, Clone)]
 pub struct InputValueDefinition {
     /// The description of the argument.
@@ -183,8 +183,8 @@ pub struct InputValueDefinition {
 
 /// The definition of a directive in a service.
 ///
-/// [Reference](https://spec.graphql.org/draft/#DirectiveDefinition). This also covers
-/// [extensions](https://spec.graphql.org/draft/#DirectiveExtension), which have the name
+/// [Reference](https://spec.graphql.org/September2026/#DirectiveDefinition). This also covers
+/// [extensions](https://spec.graphql.org/September2026/#DirectiveExtension), which have the name
 /// and the directives, and nothing else.
 #[derive(Debug, Clone)]
 pub struct DirectiveDefinition {
@@ -206,7 +206,7 @@ pub struct DirectiveDefinition {
 
 /// Where a directive can apply to.
 ///
-/// [Reference](https://spec.graphql.org/draft/#DirectiveLocation).
+/// [Reference](https://spec.graphql.org/September2026/#DirectiveLocation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectiveLocation {
     /// A [query](enum.OperationType.html#variant.Query)

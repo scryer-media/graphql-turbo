@@ -2,7 +2,7 @@
 title: Error extensions
 ---
 
-Every GraphQL error has a `message`. Depending on where it occurred, it may also include `locations` in the document and a `path` in the response. Put machine-readable details in [`extensions`](https://spec.graphql.org/September2025/#sec-Errors.Extensions) so clients can act on a stable code even when the wording changes.
+Every GraphQL error has a `message`. Depending on where it occurred, it may also include `locations` in the document and a `path` in the response. Put machine-readable details in [`extensions`](https://spec.graphql.org/September2026/#sec-Errors) so clients can act on a stable code even when the wording changes.
 
 `Error::extend_with` sets them:
 

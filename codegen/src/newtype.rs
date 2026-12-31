@@ -24,9 +24,12 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
         NewTypeName::Rust => Some(RenameTarget::Type.rename(ident.to_string())),
         NewTypeName::Original => None,
     };
-    if let Some(name) = &gql_typename {
-        Named::ty(newtype_args.internal).check(name, ident)?;
+    let federation = newtype_args.federation();
+    match &gql_typename {
+        Some(name) => Named::ty(newtype_args.internal).check(name, ident)?,
+        None => federation.refuse(ident, "A newtype without a name of its own")?,
     }
+    let federation = federation.call(&crate_name);
     let desc = description(&newtype_args.attrs)?;
     let visible = visible_fn(&newtype_args.visible);
 
@@ -74,7 +77,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
             None => quote! { ::std::option::Option::None },
         };
 
-        code! {[ident, crate_name, name, desc, visible, inaccessible, specified_by_url; tags]
+        code! {[ident, crate_name, name, desc, visible, inaccessible, specified_by_url, federation; tags]
             registry.create_input_type::<#ident, _>(#crate_name::__private::MetaTypeId::Scalar, |_| #crate_name::__private::ScalarParts {
                 name: ::std::borrow::Cow::Borrowed(#name),
                 description: #desc,
@@ -86,7 +89,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                 directive_invocations: ::std::vec::Vec::new(),
                 requires_scopes: ::std::vec::Vec::new(),
                 rust_typename: ::std::any::type_name::<#ident>(),
-            }.build())
+            }.build() #federation)
         }
     } else {
         code! {[inner_ty, crate_name] <#inner_ty as #crate_name::InputType>::create_type_info(registry) }
@@ -101,7 +104,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                         .as_ref()
                         .map(|url| url as &dyn ToTokens),
                 );
-                code! {[ident, crate_name, name, desc, visible, inaccessible, specified_by_url; tags]
+                code! {[ident, crate_name, name, desc, visible, inaccessible, specified_by_url, federation; tags]
                     registry.create_input_type::<#ident, _>(#crate_name::__private::MetaTypeId::Scalar, |_| {
                         #crate_name::__private::ScalarParts {
                             name: ::std::borrow::Cow::Borrowed(#name),
@@ -114,7 +117,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                             directive_invocations: ::std::vec::Vec::new(),
                             requires_scopes: ::std::vec::Vec::new(),
                             rust_typename: ::std::any::type_name::<#ident>(),
-                        }.build()
+                        }.build() #federation
                     })
                 }
             }

@@ -202,7 +202,14 @@ fn expand(
             requires_scopes: &field.requires_scopes,
             shared: false,
             unshared,
+            federation: field.federation(),
         };
+        entry
+            .federation
+            .check(field.ident.as_ref(), &field.override_from)?;
+        if field.flatten {
+            entry.federation.refuse(ident, "A flattened field")?;
+        }
         // What a field costs only matters to a query.
         let complexity = field.complexity.as_ref().filter(|_| mode == Mode::Full);
         let in_code = field.flatten || !field.directives.is_empty() || complexity.is_some();
@@ -393,6 +400,7 @@ fn expand(
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
         complex_unshared,
+        federation: object_args.federation(),
     };
     let complex = object_args
         .complex

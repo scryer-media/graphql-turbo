@@ -59,6 +59,27 @@ impl Query {
 # }
 ```
 
+## 用于其他代码的错误
+
+`Error` 没有实现 `std::error::Error`，因为任何实现了 `Display` 的类型都会通过 `?` 变成 `Error`。`into_std()` 返回实现了该 trait 的 `StdError`，可用于返回 `Box<dyn std::error::Error + Send + Sync>` 或其他 crate 的错误类型的函数。错误码、扩展和来源都会保留，在 Resolver 中用 `?` 又会得到原来的 `Error`。
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Error, StdError};
+
+fn load() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let err = Error::from_std(std::io::Error::other("no disk"));
+    Err(err.with_extension("code", "NO_DISK").into_std())?
+}
+
+let err = load().unwrap_err();
+assert_eq!(err.source().unwrap().to_string(), "no disk");
+let err = err.downcast_ref::<StdError>().unwrap();
+assert_eq!(err.error().sent_code(), Some("NO_DISK"));
+```
+
+只有已知来源是标准错误时才有 `source()`，例如使用 `Error::from_std` 或来源是装箱的错误。对于由 `?` 得到的错误，请指明其类型：`err.into_std().with_source_as::<std::io::Error>()`。
+
 ## 订阅中的错误
 
 流中的各项也可以是 `Result`，例如 `impl Stream<Item = Result<MyItem, MyError>>`。这时你自己的错误类型必须是 `Clone`。错误对流有什么影响，见[订阅](subscription.md#错误)。

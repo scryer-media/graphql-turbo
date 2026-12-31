@@ -5,7 +5,7 @@
 //! crate.
 //!
 //! [`parse_query`] reads executable documents and [`parse_schema`] documents of the type system, as
-//! the [October 2021 edition](https://spec.graphql.org/October2021/) of the specification has them.
+//! the [September 2026 edition](https://spec.graphql.org/September2026/) of the specification has them.
 #![warn(missing_docs)]
 #![allow(clippy::unnecessary_wraps)]
 #![allow(clippy::upper_case_acronyms)]

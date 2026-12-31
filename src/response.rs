@@ -19,7 +19,7 @@ use crate::{
     CacheControl, ErrorCode, Result, ServerError, Value,
     budget::length_of,
     error_code::{status_for, status_of},
-    http::{Condition, ResponseFormat},
+    http::{Condition, ResponseFormat, Statuses},
     members::read_members,
 };
 
@@ -44,6 +44,7 @@ pub struct Response {
 
     outcome: Outcome,
     pub(crate) format: ResponseFormat,
+    pub(crate) statuses: Statuses,
     /// The one of the request.
     #[cfg(not(feature = "incremental-delivery"))]
     condition: Condition,
@@ -310,7 +311,7 @@ impl Response {
 
     /// Create a response from the errors that a request was refused with before
     /// it was executed, such as those of parsing and validation. It has no
-    /// `data`, as the [specification](https://spec.graphql.org/September2025/#sec-Response-Format)
+    /// `data`, as the [specification](https://spec.graphql.org/September2026/#sec-Response-Format)
     /// wants it.
     #[must_use]
     pub fn from_request_errors(errors: Vec<ServerError>) -> Self {
@@ -525,13 +526,33 @@ impl Response {
     /// Only [`ResponseFormat::LegacyJson`] has 200 instead of 400, 422 and 500, for a
     /// GraphQL request that was read. What is no such request, is past a limit of the
     /// transport or came with the wrong method has its status in each format.
+    ///
+    /// Two options of the server have other statuses instead of some of these 200, if the
+    /// request was read with them:
+    /// [`partial_success_status`](crate::http::RequestOptions::partial_success_status) and
+    /// [`persisted_query_status`](crate::http::RequestOptions::persisted_query_status).
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         match self.outcome {
             Outcome::NotTaken(code) => status_of(code),
-            Outcome::Refused(code) if self.is_request_error() => status_for(code, self.format),
-            Outcome::Refused(_) | Outcome::Executed => http::StatusCode::OK,
+            Outcome::Refused(code) if self.is_request_error() => {
+                status_for(code, self.format, self.statuses)
+            }
+            Outcome::Refused(_) | Outcome::Executed => self.status_with_data(),
         }
+    }
+
+    /// The status of a response with `data`.
+    fn status_with_data(&self) -> http::StatusCode {
+        if self.statuses.partial_success
+            && self.format == ResponseFormat::GraphqlResponse
+            && !self.errors.is_empty()
+            && self.has_data()
+        {
+            // The crate has no name for it, as it is not registered.
+            return http::StatusCode::from_u16(294).unwrap_or(http::StatusCode::OK);
+        }
+        http::StatusCode::OK
     }
 
     /// The value of the header `Cache-Control` of the HTTP response to send this

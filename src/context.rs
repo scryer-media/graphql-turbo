@@ -15,6 +15,7 @@ use graphql_turbo_parser::types::ConstDirective;
 use graphql_turbo_value::{Value as InputValue, Variables};
 
 mod data;
+mod flat;
 mod names;
 mod path;
 #[allow(unsafe_code)]
@@ -22,6 +23,7 @@ mod shared;
 
 pub(crate) use data::SharedData;
 pub use data::{Data, DataContext};
+pub(crate) use flat::FlatArguments;
 pub(crate) use names::{find_field, is_same_name, position_of_field};
 pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
@@ -1008,11 +1010,17 @@ impl QueryEnv {
     fn is_given(&self, arguments: &Arguments, name: &str) -> bool {
         let mut arguments = arguments.iter();
         match arguments.find(|(it, _)| is_same_name(it.node.as_str(), name)) {
-            Some((_, value)) => match &value.node {
-                InputValue::Variable(name) => self.value_of(name).is_some(),
-                _ => true,
-            },
+            Some((_, value)) => self.has_value(&value.node),
             None => false,
+        }
+    }
+
+    /// Whether it is no variable that is left out.
+    #[inline]
+    fn has_value(&self, value: &InputValue) -> bool {
+        match value {
+            InputValue::Variable(name) => self.value_of(name).is_some(),
+            _ => true,
         }
     }
 
@@ -1272,6 +1280,11 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let arguments = &self.item.node.arguments;
         self.query_env
             .argument_into(arguments, name, argument, into)
+    }
+
+    /// The arguments, for one that has them as the fields of an input object.
+    pub(crate) fn flat_arguments(&self) -> FlatArguments<'_> {
+        FlatArguments::new(self.query_env, &self.item.node.arguments)
     }
 
     /// What is wrong with the value of an argument.

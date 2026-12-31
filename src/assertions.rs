@@ -84,7 +84,7 @@ pub fn also_input<T: AlsoInput>() {}
 
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is no input type, so nothing reads one of its attributes",
-    label = "`input_name`, and `validator`, `default`, `default_with`, `process_with` and `secret` of a field, are for input",
+    label = "`input_name`, `input_name_suffix`, and `validator`, `default`, `default_with`, `process_with` and `secret` of a field, are for input",
     note = "remove the attribute, or derive `InputObject` or `OneofObject` as well"
 )]
 pub trait AlsoInput {}

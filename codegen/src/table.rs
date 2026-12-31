@@ -42,7 +42,8 @@ const MOST_ARGS: usize = 12;
 impl<'a> Arg<'a> {
     /// Whether the library can read it together with others.
     fn is_plain(&self) -> bool {
-        self.default.is_none() && !self.marks.secret && Text::of(self.ty).is_none()
+        let is_alone = self.marks.secret || self.marks.flatten;
+        self.default.is_none() && !is_alone && Text::of(self.ty).is_none()
     }
 
     fn has_code(&self) -> bool {
@@ -78,6 +79,15 @@ impl<'a> Arg<'a> {
         } else {
             code!([stop] ::std::result::Result::Err(__err) => #stop,)
         };
+        if marks.flatten {
+            let ty = self.ty;
+            return code! {[crate_name, ty, fail]
+                match #crate_name::__private::flat_arg::<#ty>(__ctx) {
+                    ::std::result::Result::Ok(value) => value,
+                    #fail
+                }
+            };
+        }
         let borrowed = |text: Text| {
             let name = match (text.is_optional, default.is_some(), is_first) {
                 (false, false, false) => "text",
@@ -155,7 +165,8 @@ impl<'a> Arg<'a> {
                     quote!(let #mutable #ident = #ident;)
                 })
             },
-            Some(quote!(__ctx.is_given(#name))),
+            // One with the fields of its type as arguments always has a value.
+            (!self.marks.flatten).then(|| quote!(__ctx.is_given(#name))),
             &|err| {
                 code!([crate_name, outcome, name, err] return #crate_name::__private::#outcome::fail(__ctx.arg_error(#name, #err));)
             },

@@ -13,6 +13,13 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### Federation
 
+- The `@key` of an entity has the fields of an input object in a list, and of one that may be
+  `null`: `key: Vec<Key>` and `key: Option<Key>` write `@key(fields: "key { a b }")`, where it
+  was `@key(fields: "key")`, which composition refuses.
+- The SDL for federation has no description before `extend type` and `extend interface`. The
+  grammar of GraphQL has none there, so a parser refused the text. The description of a type
+  with `extends` is still in introspection and in the SDL without `federation`.
+
 #### Execution
 
 - A field that comes from an object with `#[graphql(flatten)]` asks only the guard of the
@@ -32,9 +39,74 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### GraphQL specification
 
+- A selection set may be empty, as the September 2026 edition of the specification has it.
+  `{ human {} }` resolves the object, and the answer is `{"human":{}}`; so do lists,
+  interfaces and unions, and `{}` may be what an operation or a fragment has. It was a syntax
+  error. A field of a scalar or an enum must still have no selection set, so `name {}` is an
+  error, and a field of an object must still have one. A subscription without a root field is
+  the error `Subscription "A" must select one root field.`
+- `SelectionSet::is_given` and `SelectionSet::empty` of `graphql-turbo-parser` tell `{}` from
+  the selection set that a field does not have, and make one. Both have no `items`. With the
+  feature `serde` a document with `{}` is written as one with `{ ... {} }`, which means the
+  same to a version that does not know it, and is read again as `{}`.
+- The documentation refers to the September 2026 edition of the specification throughout.
+
 #### Requests over HTTP and WebSockets
 
+- `RequestOptions::partial_success_status(true)` answers with status `294` where a response
+  that is `application/graphql-response+json` has both `data` and `errors`, as the September
+  2026 edition of GraphQL over HTTP recommends. Without it, and as `application/json`, the
+  status is 200 as before.
+- `RequestOptions::persisted_query_status(true)` answers with status 422 for
+  `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED`, which have 200 without it.
+- `RequestOptions::allow_head(true)` takes a request with the method `HEAD` as one with `GET`:
+  the same status and headers, and no body. It is refused with 405 without it.
+- `http::WebSocketHandle` ends WebSocket connections, for a token that expires or a user who
+  logs out. Put one into the data that `on_connection_init` returns, or into that of the HTTP
+  request. `close_after` sets the time that the connection has left, again if needed, and
+  `close` ends it at once. Its operations end then, and it is closed with the code 4403.
+- `GraphiQLSource::assets_url` has the page of GraphiQL load its scripts, styles and workers from
+  another server than `https://esm.sh`, and `GraphiQLSource::nonce` sets the nonce that a
+  `Content-Security-Policy` asks for. The page is the same as before without them.
+
+#### Limits
+
+- `SchemaBuilder::exempt_introspection`, also of dynamic schemas, lets introspection queries past
+  `limit_depth` and `limit_complexity`: what is selected below `__schema` and `__type` at the
+  root counts for neither. **This weakens these two limits**, for a schema whose limits are lower
+  than the depth of 15 and the complexity of 220 that the query of GraphiQL has. All other fields
+  count in full, and `limit_introspection_depth`, `limit_selections` and `limit_response_bytes`
+  hold for introspection as before. Without it nothing changes.
+
 #### Federation directives
+
+- `authenticated` and `policy = "a b"` for `@authenticated` and `@policy`, in the places that
+  `requires_scopes` has: an object, an interface, an enum, a scalar and a field.
+- `override_label` beside `override_from`, for `@override(from:, label:)`.
+- `cost = 5` for `@cost`, on an object, an enum, a scalar, a field, an argument and a field of
+  an input object. `list_size(..)` for `@listSize` on a field, with `assumed_size`,
+  `slicing_arguments("first", "last")`, `sized_fields("edges")` and
+  `require_one_slicing_argument`.
+- `cache_tag = "product-{$key.id}"` for `@cacheTag`, on an object and a field. There can be
+  several.
+- `context = "user"` for `@context`, on an object, an interface and a union, and
+  `from_context = "$user { id }"` for `@fromContext` on an argument.
+- `MergedObject` has those of an object, a `NewType` with a name those of a scalar, and the
+  arguments of a field of an interface `cost` and `from_context`. One on something that is
+  not in the schema itself, such as a flattened field, is a compile error.
+- The builders of a dynamic schema have setters with the same names, and
+  `dynamic::ListSize` for `list_size`.
+- The SDL for federation links the first version that has all directives that the schema
+  uses, and imports these. It is 2.5, and the same text as before, for a schema that uses
+  none of the new ones. `SDLExportOptions::federation_version` asks for a higher one, with
+  the new enum `FederationVersion`.
+- A schema that has a directive of its own named as one of these is as it was. One that uses
+  the attribute of that name too gets `SchemaError::Duplicate` from `finish`.
+- `#[graphql(entity, batch)]`: one call of an entity resolver for all representations of a
+  request that it can take. Each argument is a `Vec` of keys, and it returns a `Vec` with a
+  value for each. An entity that is not found, or that has an error, is `null` on its own.
+  Guards are asked once for the call, also those of the input fields that a representation
+  gives: one that refuses is the error of all entities of the call.
 
 #### Subscriptions and dynamic schemas
 
@@ -65,6 +137,33 @@ Nothing in this version asks an application on 2.0.0 for a change.
 - `SubscriptionField::shared` and `Field::not_shared` of a dynamic schema, for the same.
 
 #### Macros and tests
+
+- `Error::into_std()` makes an `Error` a `StdError`, which implements `std::error::Error`, for
+  `Box<dyn std::error::Error + Send + Sync>` and crates that take any such error. It keeps the
+  code, the extensions and the source, and `?` makes it the same `Error` again.
+  `Error::from_std()` makes an `Error` of a standard error, whose source is then that of the
+  `StdError` too. For an error that came from `?`, `StdError::with_source_as` says of which
+  type the source is.
+- `#[graphql(input_name_suffix = "Input")]` names an input object by its name as an output and a
+  suffix, where `input_name` gives the whole name: for `InputObject` and `OneofObject`, also
+  with `SimpleObject`, `Union` or `Interface` on the same type, and in a `concrete`. On a
+  generic type it is for every `concrete` that says nothing else. Both at once are a compile
+  error.
+- `#[graphql(flatten)]` on an argument of a resolver makes the fields of its input object
+  arguments of the field, each with its own name, default, validators, description,
+  deprecation, visibility and directives: for `#[Object]`, `#[ComplexObject]`,
+  `#[Subscription]`, `batch` and `derived` fields, and in `arg(..)` of an `Interface`. A
+  guard and a `complexity` can use the object. Two arguments of one name are
+  `SchemaError::Duplicate`, and a oneof input object is the new `SchemaError::FlattenedOneof`.
+- `Schema::with_context` and `dynamic::Schema::with_context` call a function with the
+  `Context` of the first field of a request, for unit tests of a resolver, a guard, a loader
+  or a helper that takes one. `with_context_at` does so for a field inside others.
+- `#[graphql(guard = "...")]` on a field of an `InputObject` or a variant of a `OneofObject`,
+  and `dynamic::InputValue::guard`. It is asked if a request gives that field, at any depth
+  and through a variable, before the resolver that takes the argument runs. If it refuses,
+  that is the error of the field, as with the guard of a field. What is left out or has its
+  default asks nothing. A struct with `SimpleObject` and `InputObject` has the guard on both
+  sides.
 
 ## [2.0.0]
 

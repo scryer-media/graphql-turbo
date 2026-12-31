@@ -371,6 +371,8 @@ pub fn input_parts(
         tags,
         secret,
         pattern,
+        guard,
+        federation,
     } = this;
     let default_value = match default {
         Some(value) => {
@@ -393,11 +395,19 @@ pub fn input_parts(
         || *inaccessible
         || !tags.is_empty()
         || *secret
-        || pattern.is_some();
+        || pattern.is_some()
+        || guard.is_some()
+        || federation.is_set();
     let extra = if has_extra {
         let dep = deprecation(dep);
         let vis = visible(vis)?;
         let tags = str_slice(tags);
+        // The table is outside of the type.
+        if guard.is_some_and(|guard| mentions_self(&quote!(#guard))) {
+            return None;
+        }
+        let ask = this.ask(crate_name);
+        let ask = ask.map(|ask| code!([ask] ::std::option::Option::Some(#ask)));
         Some(entry(
             quote!(#crate_name::__private::InputValueExtra),
             &[
@@ -407,6 +417,8 @@ pub fn input_parts(
                 ("tags", tags),
                 ("is_secret", quote!(#secret)),
                 ("pattern", opt_str(*pattern)),
+                ("guard", ask.unwrap_or_else(|| opt_ref(None))),
+                ("federation", federation.slice(crate_name)),
             ],
         ))
     } else {
@@ -640,6 +652,7 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         requires_scopes,
         shared,
         unshared,
+        federation,
     } = field;
     let cc = cache_control(crate_name, cc);
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
@@ -654,7 +667,8 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         || override_from.is_some()
         || !requires_scopes.is_empty()
         || *shared
-        || *unshared;
+        || *unshared
+        || federation.is_set();
     if !has_extra {
         return Some(None);
     }
@@ -679,6 +693,7 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         ("override_from", override_from),
         ("compute_complexity", opt_str(None)),
         ("requires_scopes", requires_scopes),
+        ("federation", federation.slice(crate_name)),
     ];
     // Only the library of the feature has these.
     if cfg!(feature = "shared-subscriptions") {
@@ -748,6 +763,7 @@ pub fn object_desc(
         tags,
         requires_scopes,
         complex_unshared,
+        federation,
     } = object;
     let more = complex.is_some()
         || *extends
@@ -759,7 +775,8 @@ pub fn object_desc(
         || *interface_object
         || *subscription
         || !tags.is_empty()
-        || !requires_scopes.is_empty();
+        || !requires_scopes.is_empty()
+        || federation.is_set();
     let cc = cache_control(crate_name, cc);
     if !more && cc.is_none() {
         return Some(Desc::new(
@@ -794,6 +811,7 @@ pub fn object_desc(
         ("subscription", quote!(#subscription)),
         ("tags", tags),
         ("requires_scopes", requires_scopes),
+        ("federation", federation.slice(crate_name)),
     ];
     // Only the library of the feature has this, and only a `ComplexObject` needs it.
     if *complex_unshared {

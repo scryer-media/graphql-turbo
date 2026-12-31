@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 //! Validation of selections that overlap.
-//! https://spec.graphql.org/September2025/#sec-Field-Selection-Merging
+//! https://spec.graphql.org/September2026/#sec-Field-Selection-Merging
 
 #![cfg(feature = "resolvers")]
 

@@ -33,7 +33,9 @@ pub enum SchemaError {
     },
     /// A type has two fields, or enum values, of one name, a field has two such
     /// arguments, or the schema two such directives. The fields of a type are also
-    /// those of its `ComplexObject` and what is flattened or merged into it.
+    /// those of its `ComplexObject` and what is flattened or merged into it. One of the
+    /// directives can be that which the SDL for federation imports for an attribute such
+    /// as `cost`.
     Duplicate {
         /// The second of them.
         at: String,
@@ -100,6 +102,14 @@ pub enum SchemaError {
         /// The argument or input field.
         at: String,
         /// Its type.
+        ty: String,
+    },
+    /// The fields of a oneof input object are made arguments of a field. A request would have
+    /// to give one of them alone, which nothing in the schema says.
+    FlattenedOneof {
+        /// The field.
+        at: String,
+        /// The input object.
         ty: String,
     },
     /// The member of a union is not an object.
@@ -382,6 +392,10 @@ impl Display for SchemaError {
             Self::DuplicateRoot { name } => {
                 write!(f, "\"{name}\" is the root of two kinds of operations")
             }
+            Self::FlattenedOneof { at, ty } => write!(
+                f,
+                "\"{at}\" has the fields of \"{ty}\" as arguments, which is a oneof input object"
+            ),
             Self::Empty { at } => write!(f, "Type \"{at}\" has nothing in it"),
             Self::NotOutputType { at, ty } => {
                 write!(
@@ -567,6 +581,10 @@ impl Registry {
                 return Err(SchemaError::NoLocations { at: at.to_string() });
             }
             self.check_arguments(at, &directive.args)?;
+        }
+        if let Some(name) = self.imported_twice() {
+            let at = SchemaCoordinate::Directive(name).to_string();
+            return Err(SchemaError::Duplicate { at });
         }
         for (name, ty) in &self.types {
             if !is_of_introspection(name) {

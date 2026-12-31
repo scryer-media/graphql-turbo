@@ -102,6 +102,25 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
+## 内省
+
+GraphiQL 发送的内省查询深度为 15，复杂度为 220，因此更低的限制会拒绝它。`exempt_introspection` 让它不受这两项限制：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_depth(5)
+    .limit_complexity(50)
+    .exempt_introspection()
+    .finish().unwrap();
+```
+
+此时 `__schema` 和 `__type` 各计 1，无论其中选择了什么。操作的其他字段仍然全部计入；这两个字段不在根上时也是如此。对于任何可以发送内省查询的人，这会削弱这两项限制，但 `limit_introspection_depth`、`limit_selections` 和 `limit_response_bytes` 仍然约束这类查询。
+
 ## 字段的复杂度
 
 `complexity` 可以是固定值，也可以是返回 `usize` 的表达式。自定义公式会替换整个字段的默认开销。要计入所选子字段的开销，请在公式中使用 `child_complexity`。

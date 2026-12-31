@@ -28,7 +28,7 @@ use crate::{
     parser::types::Field,
     registry::Text,
     registry::{ObjectBuilder, Registry},
-    resolver_utils::{Told, resolve_output},
+    resolver_utils::{Told, guard_subscription, resolve_output},
     schema::no_object,
     subscription::{EventKind, Message, NotStarted, RootSubscription, Start, Started},
 };
@@ -268,6 +268,11 @@ impl SubscriptionField {
     ) -> Result<Started<'a, Named>, NotStarted> {
         if !self.skip_object_guard {
             root.guards.check(ctx).await?;
+        }
+        if let Some(inputs) = guard_subscription(ctx)
+            && let Err(err) = inputs.await
+        {
+            return NotStarted::fail(err);
         }
         self.guards.check(ctx).await?;
         let args = match read_arguments(types, ctx, &self.parts.arguments) {

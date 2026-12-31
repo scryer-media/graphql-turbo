@@ -19,7 +19,7 @@ use serde_core::{
 /// A line or column past `u32::MAX` is given as that.
 ///
 /// You can serialize and deserialize it to the GraphQL `locations` format
-/// ([reference](https://spec.graphql.org/October2021/#sec-Errors)).
+/// ([reference](https://spec.graphql.org/September2026/#sec-Errors)).
 #[derive(PartialOrd, Ord, PartialEq, Eq, Clone, Copy, Default, Hash)]
 pub struct Pos {
     /// One-based line number.

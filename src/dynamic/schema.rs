@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{fmt::Debug, sync::Arc};
+use std::{fmt::Debug, ops::AsyncFnOnce, sync::Arc};
 
 use futures_util::{future::BoxFuture, stream::BoxStream};
 
 use crate::{
-    CustomDirective, CustomDirectiveFactory, Data, Executor, ID, InputValueError, Response,
-    TypeDirective, Value,
+    Context, CustomDirective, CustomDirectiveFactory, Data, Executor, ID, InputValueError,
+    Response, ServerError, TypeDirective, Value,
     dynamic::{
         DirectiveDefinition, DynamicRequest, FieldFuture, ObjectAccessor, ResolverContext, Scalar,
         SchemaError, TypeRef, Union,
@@ -294,6 +294,37 @@ impl Schema {
         request: impl Into<DynamicRequest>,
     ) -> BoxStream<'static, Response> {
         self.execute_stream_with_session_data(request, Default::default())
+    }
+
+    /// Calls `run` with the context that the first field of the request has, and resolves
+    /// nothing, as [`with_context`](crate::Schema::with_context) does for a schema of Rust
+    /// types.
+    ///
+    /// # Errors
+    ///
+    /// Those of the request, if it is not one that would run.
+    pub async fn with_context<T>(
+        &self,
+        request: impl Into<DynamicRequest>,
+        run: impl AsyncFnOnce(&Context<'_>) -> T,
+    ) -> Result<T, Vec<ServerError>> {
+        self.0.with_context(request.into().inner, &[], run).await
+    }
+
+    /// The same for a field that is in others, as
+    /// [`with_context_at`](crate::Schema::with_context_at) does.
+    ///
+    /// # Errors
+    ///
+    /// Those of the request, and [`ErrorCode::BadRequest`](crate::ErrorCode::BadRequest) if it
+    /// has no such field.
+    pub async fn with_context_at<T>(
+        &self,
+        request: impl Into<DynamicRequest>,
+        path: &[&str],
+        run: impl AsyncFnOnce(&Context<'_>) -> T,
+    ) -> Result<T, Vec<ServerError>> {
+        self.0.with_context(request.into().inner, path, run).await
     }
 
     /// Returns the registry of this schema.

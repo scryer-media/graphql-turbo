@@ -5,6 +5,8 @@ use std::{borrow::Cow, mem::take};
 
 use graphql_turbo_value::Value as InputValue;
 
+#[cfg(feature = "resolvers")]
+use crate::context::FlatArguments;
 use crate::{
     Name, ScalarType, Value,
     budget::{Charged, SMALL_ROOM, Values, room_weight},
@@ -42,6 +44,9 @@ pub(crate) enum Source<'a> {
     Owned(Value),
     WrittenList(&'a [InputValue], &'a QueryEnv),
     WrittenObject(&'a IndexMap<Name, InputValue>, &'a QueryEnv),
+    /// The arguments of the field, which are the fields of an input object with `flatten`.
+    #[cfg(feature = "resolvers")]
+    Arguments(&'a FlatArguments<'a>),
 }
 
 impl<'a> Source<'a> {
@@ -89,6 +94,8 @@ impl<'a> Source<'a> {
             Self::Owned(value) => Source::Lent(value),
             Self::WrittenList(items, env) => Source::WrittenList(items, env),
             Self::WrittenObject(fields, env) => Source::WrittenObject(fields, env),
+            #[cfg(feature = "resolvers")]
+            Self::Arguments(arguments) => Source::Arguments(arguments),
         }
     }
 
@@ -110,6 +117,8 @@ impl<'a> Source<'a> {
                 });
                 Some(Value::Object(copies.collect()))
             }
+            #[cfg(feature = "resolvers")]
+            Self::Arguments(arguments) => Some(arguments.whole()),
         }
     }
 }
@@ -264,7 +273,15 @@ impl<'a> Supplied<'a> {
             Source::Lent(Value::Object(_))
                 | Source::Owned(Value::Object(_))
                 | Source::WrittenObject(..)
-        )
+        ) || self.is_arguments()
+    }
+
+    #[inline]
+    const fn is_arguments(&self) -> bool {
+        #[cfg(feature = "resolvers")]
+        return matches!(self.from, Source::Arguments(_));
+        #[cfg(not(feature = "resolvers"))]
+        return false;
     }
 
     /// The name of the field of an input object that has no other one.
@@ -284,6 +301,8 @@ impl<'a> Supplied<'a> {
                 let (name, _) = given.next()?;
                 given.next().is_none().then_some(name)?
             }
+            #[cfg(feature = "resolvers")]
+            Source::Arguments(arguments) => return arguments.only(),
             _ => return None,
         };
         Some(name.as_str())
@@ -303,13 +322,17 @@ impl<'a> Supplied<'a> {
     #[inline]
     pub(crate) fn get(&mut self) -> &Value {
         static NULL: Value = Value::Null;
-        if let Source::WrittenList(..) | Source::WrittenObject(..) = self.from {
+        let is_written = matches!(
+            self.from,
+            Source::WrittenList(..) | Source::WrittenObject(..)
+        );
+        if is_written || self.is_arguments() {
             self.copy_written();
         }
         match &self.from {
             Source::Lent(value) => value,
             Source::Owned(value) => value,
-            Source::Absent | Source::WrittenList(..) | Source::WrittenObject(..) => &NULL,
+            _ => &NULL,
         }
     }
 
@@ -343,6 +366,8 @@ impl<'a> Supplied<'a> {
             Source::WrittenObject(fields, env) => {
                 find_field(fields, name).map_or(Source::Absent, |value| Source::written(value, env))
             }
+            #[cfg(feature = "resolvers")]
+            Source::Arguments(arguments) => return arguments.find(name, self.values),
             _ => Source::Absent,
         };
         self.part(from)

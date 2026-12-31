@@ -5,7 +5,9 @@ use std::borrow::Cow;
 
 use mime::Mime;
 
-use super::{MultipartOptions, MultipartResponseOptions, Shutdown, json_values::MAX_JSON_VALUES};
+use super::{
+    MultipartOptions, MultipartResponseOptions, Shutdown, Statuses, json_values::MAX_JSON_VALUES,
+};
 use crate::ParseRequestError;
 
 static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
@@ -40,6 +42,8 @@ pub struct RequestOptions {
     pub(super) preflight_headers: Cow<'static, [Cow<'static, str>]>,
     pub(super) accept_check: bool,
     pub(super) legacy_status: bool,
+    pub(super) statuses: Statuses,
+    pub(super) allow_head: bool,
     pub(crate) conditional_get: bool,
     pub(crate) credential_headers: Cow<'static, [Cow<'static, str>]>,
     pub(crate) etag_seed: Option<EtagSeed>,
@@ -59,6 +63,8 @@ impl Default for RequestOptions {
             preflight_headers: Cow::Borrowed(&PREFLIGHT_HEADERS),
             accept_check: true,
             legacy_status: false,
+            statuses: Statuses::default(),
+            allow_head: false,
             conditional_get: false,
             credential_headers: Cow::Borrowed(&CREDENTIAL_HEADERS),
             etag_seed: None,
@@ -230,6 +236,52 @@ impl RequestOptions {
             legacy_status,
             ..self
         }
+    }
+
+    /// Set whether a response with both `data` and `errors` has the status
+    /// `294 Partial Success` if it is `application/graphql-response+json`. It has 200 by
+    /// default, and always has as `application/json`.
+    ///
+    /// The [specification](https://http-spec.graphql.org/September2026/#sec-Status-Codes)
+    /// recommends 294 for these, also if `data` is `null`, so that what reads no body, as a
+    /// log or a proxy, sees that something failed. The status is not registered: whatever is
+    /// between the server and its clients has to pass it on, and to take it for a success.
+    ///
+    /// A list of requests has 200, and so has a response in parts.
+    #[must_use]
+    pub fn partial_success_status(mut self, partial_success: bool) -> Self {
+        self.statuses.partial_success = partial_success;
+        self
+    }
+
+    /// Set whether [`PersistedQueryNotFound`](crate::ErrorCode::PersistedQueryNotFound) and
+    /// [`PersistedQueryNotSupported`](crate::ErrorCode::PersistedQueryNotSupported) have the
+    /// status 422. They have 200 by default.
+    ///
+    /// The [specification](https://http-spec.graphql.org/September2026/#sec-Status-Codes)
+    /// wants a status from 400 to 599 for each response without `data`. But these two are no
+    /// failure: they tell the client to send the request again with its query. Turn this on
+    /// only if the clients read the body of a response with such a status, and if no proxy
+    /// puts another body in its place.
+    ///
+    /// With [`legacy_status`](Self::legacy_status) they still have 200 as `application/json`.
+    #[must_use]
+    pub fn persisted_query_status(mut self, persisted_query: bool) -> Self {
+        self.statuses.persisted_query = persisted_query;
+        self
+    }
+
+    /// Set whether a request with the method `HEAD` is taken as one with `GET`. It is refused
+    /// with 405 by default.
+    ///
+    /// The query is executed as with `GET`, so that the status and the headers are the same,
+    /// and it has to pass the same checks. The response has its body here, as its length is a
+    /// header: the server does not send it, as
+    /// [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#name-head) says. Those of axum
+    /// and actix-web do that.
+    #[must_use]
+    pub fn allow_head(self, allow_head: bool) -> Self {
+        Self { allow_head, ..self }
     }
 
     /// Set whether the response to a `GET` request has an `ETag`, and is
@@ -429,7 +481,8 @@ fn check(
 
     let is_preflighted = preflight_header || !opts.preflight_check;
     match method {
-        "GET" => match BodyType::parse(content_type) {
+        "HEAD" if !opts.allow_head => Err(ParseRequestError::UnsupportedMethod),
+        "GET" | "HEAD" => match BodyType::parse(content_type) {
             Ok(BodyType::Json) => Ok(RequestSource::QueryString),
             _ if is_preflighted => Ok(RequestSource::QueryString),
             _ => Err(ParseRequestError::MissingPreflightHeader),
@@ -701,6 +754,21 @@ mod tests {
         let quoted = source("multipart/form-data; boundary=\"a b\"").unwrap();
         let boundary = "a b".to_owned();
         assert_eq!(quoted, RequestSource::Multipart { boundary });
+    }
+
+    #[test]
+    fn head_is_as_get_if_it_is_allowed() {
+        let head = |content_type, header, opts: &RequestOptions| {
+            check("HEAD", content_type, header, opts).map(|source| {
+                assert_eq!(source, RequestSource::QueryString);
+            })
+        };
+        let options = RequestOptions::default().allow_head(true);
+        assert_eq!(head(Some("application/json"), "", &options), Ok(()));
+        assert_eq!(head(None, "x-graphql-turbo-preflight", &options), Ok(()));
+        assert_eq!(head(None, "", &options), Err(400));
+        let refused = RequestOptions::default();
+        assert_eq!(head(Some("application/json"), "", &refused), Err(405));
     }
 
     #[test]

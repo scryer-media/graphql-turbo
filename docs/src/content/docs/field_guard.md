@@ -4,7 +4,7 @@ title: Field Guard
 
 Use a guard to decide whether a resolver may run. If the guard returns an error, the resolver never runs and GraphQL applies the usual [null propagation rules](error_handling.md). Hiding a field from [introspection](visibility.md) alone still allows clients to query it.
 
-`guard` works on the fields of `Object`, `SimpleObject`, `ComplexObject` and `Subscription`, and on such a type as a whole, where it is for each of its fields, [in addition to the guard of the field](#the-guard-of-a-type-and-of-its-field).
+`guard` works on the fields of `Object`, `SimpleObject`, `ComplexObject` and `Subscription`, and on such a type as a whole, where it is for each of its fields, [in addition to the guard of the field](#the-guard-of-a-type-and-of-its-field). It also works on [the fields of an input object](#the-fields-of-an-input-object).
 
 ```rust
 # extern crate graphql_turbo;
@@ -162,6 +162,61 @@ impl Query {
     }
 }
 ```
+
+## The fields of an input object
+
+A field of an `InputObject` and a variant of a `OneofObject` can have a guard as well. It is asked if the request gives this field, before the resolver that takes the argument runs. If it refuses, that is the error of the field with the argument:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+struct Admin;
+
+fn admin(ctx: &Context<'_>) -> Result<()> {
+    match ctx.data_opt::<Admin>() {
+        Some(_) => Ok(()),
+        None => Err("Admins only.".into()),
+    }
+}
+
+#[derive(InputObject)]
+struct UserFilter {
+    name: Option<String>,
+    #[graphql(guard = "admin", default)]
+    deleted: bool,
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn users(&self, filter: UserFilter) -> Option<i32> {
+        Some(if filter.deleted { 1 } else { 5 })
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute(r#"{ users(filter: { name: "Ada" }) }"#).await;
+assert_eq!(response.data, value!({ "users": 5 }));
+
+let query = "{ users(filter: { deleted: true }) }";
+let response = schema.execute(query).await;
+assert_eq!(response.errors[0].message, "Admins only.");
+
+let response = schema.execute(Request::new(query).data(Admin)).await;
+assert_eq!(response.data, value!({ "users": 1 }));
+# }
+```
+
+- It does not matter where the input object is: inside others, in a list or in a variable. `null` and the default of a variable are given too. A field that is left out asks nothing, also if it has a default.
+- These guards are asked after that of the type and before that of the field, each once for a field however often the request gives what it guards.
+- For an argument of a custom directive they are asked before the directive and all other guards of the field. For a subscription they are asked when it starts, and not for each event.
+- The expression cannot use the value or other fields. For that there are [validators](input_value_validators.md) and the guard of the field, which [has the arguments](#with-the-arguments).
+- On a struct with `SimpleObject` and `InputObject`, the guard is for the field of the output and that of the input.
+- With `flatten`, put the guard on the fields of the flattened input object.
+- In a dynamic schema this is `InputValue::guard`.
 
 ## A function as a guard
 

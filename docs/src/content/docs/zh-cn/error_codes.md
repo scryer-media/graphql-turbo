@@ -117,8 +117,8 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 
 | 错误码 | 状态 | 原因 |
 | --- | --- | --- |
-| `PERSISTED_QUERY_NOT_FOUND` | 200 | 哈希未知。客户端把文本和它一起发送。 |
-| `PERSISTED_QUERY_NOT_SUPPORTED` | 200 | 服务端没有持久化查询，并且请求中没有文本。 |
+| `PERSISTED_QUERY_NOT_FOUND` | 200 | 哈希未知。客户端把文本和它一起发送。使用 `RequestOptions::persisted_query_status(true)` 时状态是 422。 |
+| `PERSISTED_QUERY_NOT_SUPPORTED` | 200 | 服务端没有持久化查询，并且请求中没有文本。同一选项使它为 422。 |
 | `PERSISTED_QUERY_HASH_MISMATCH` | 400 | 哈希不是该文本的哈希。 |
 | `PERSISTED_QUERY_INVALID` | 400 | 请求中关于持久化查询的内容格式有误。 |
 | `PERSISTED_QUERY_NOT_IN_LIST` | 422 | 查询不在服务端的列表中。 |

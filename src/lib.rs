@@ -418,7 +418,7 @@ pub use error::MultipartError;
 pub use error::ParseRequestError;
 pub use error::{
     Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult, PathSegment,
-    Result, ResultExt, ServerError, ServerResult,
+    Result, ResultExt, ServerError, ServerResult, StdError,
 };
 pub use error_code::{ErrorCode, LimitKind};
 #[cfg(feature = "resolvers")]
@@ -444,7 +444,7 @@ pub use int_width::IntWidth;
 pub use look_ahead::Lookahead;
 #[doc(no_inline)]
 pub use parser::{Pos, Positioned};
-pub use registry::{CacheControl, SDLExportOptions, SchemaError};
+pub use registry::{CacheControl, FederationVersion, SDLExportOptions, SchemaError};
 #[cfg(feature = "resolvers")]
 pub use request::{BatchRequest, Request};
 #[doc(no_inline)]

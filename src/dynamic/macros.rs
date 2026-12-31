@@ -101,6 +101,81 @@ macro_rules! impl_set_requires_scopes {
     };
 }
 
+macro_rules! impl_set_authenticated_and_policy {
+    ($($parts:ident)?) => {
+        /// Only a request that is authenticated gets it, which the router checks when using
+        /// Apollo Federation.
+        ///
+        /// Reference: <https://www.apollographql.com/docs/graphos/reference/federation/directives#authenticated>
+        #[inline]
+        pub fn authenticated(mut self) -> Self {
+            $crate::registry::FederationDirective::Authenticated
+                .add_to(&mut self.$($parts.)?federation);
+            self
+        }
+
+        /// Set the policies that the router asks for it when using Apollo Federation. Each
+        /// item is a set of policies with spaces between them, all of which have to
+        /// agree. One of the sets is enough.
+        ///
+        /// Reference: <https://www.apollographql.com/docs/graphos/reference/federation/directives#policy>
+        #[inline]
+        pub fn policy<I: IntoIterator<Item = T>, T: Into<String>>(mut self, policies: I) -> Self {
+            let sets = policies.into_iter().map(|set| $crate::registry::Text::Owned(set.into()));
+            $crate::registry::FederationDirective::Policy(sets.collect())
+                .add_to(&mut self.$($parts.)?federation);
+            self
+        }
+    };
+}
+
+macro_rules! impl_set_cost {
+    ($($parts:ident)?) => {
+        /// Set what the router counts for it in the cost of an operation when using Apollo
+        /// Federation.
+        ///
+        /// Reference: <https://www.apollographql.com/docs/graphos/reference/federation/directives#cost>
+        #[inline]
+        pub fn cost(mut self, weight: i32) -> Self {
+            $crate::registry::FederationDirective::Cost(weight)
+                .add_to(&mut self.$($parts.)?federation);
+            self
+        }
+    };
+}
+
+macro_rules! impl_set_cache_tag {
+    ($($parts:ident)?) => {
+        /// Add a tag to what the router caches of it when using Apollo Federation, such as
+        /// `user-{$key.id}` for an entity. There can be several.
+        ///
+        /// Reference: <https://www.apollographql.com/docs/graphos/reference/federation/directives#cachetag>
+        #[inline]
+        pub fn cache_tag(mut self, format: impl Into<String>) -> Self {
+            let format = $crate::registry::Text::Owned(format.into());
+            $crate::registry::FederationDirective::CacheTag(format)
+                .add_to(&mut self.$($parts.)?federation);
+            self
+        }
+    };
+}
+
+macro_rules! impl_set_context {
+    () => {
+        /// Add a name under which the arguments of the fields below it get values of it, with
+        /// [`from_context`](super::InputValue::from_context), when using Apollo Federation.
+        /// There can be several.
+        ///
+        /// Reference: <https://www.apollographql.com/docs/graphos/reference/federation/directives#context>
+        #[inline]
+        pub fn context(mut self, name: impl Into<String>) -> Self {
+            let name = $crate::registry::Text::Owned(name.into());
+            $crate::registry::FederationDirective::Context(name).add_to(&mut self.federation);
+            self
+        }
+    };
+}
+
 macro_rules! impl_set_external {
     ($($parts:ident)?) => {
         /// Mark a field as owned by another service. This allows service A to use
@@ -312,5 +387,6 @@ macro_rules! impl_federated_field_parts {
         impl_set_tags!(parts);
         impl_set_override_from!(parts);
         impl_set_requires_scopes!(parts);
+        impl_set_authenticated_and_policy!(parts);
     };
 }
