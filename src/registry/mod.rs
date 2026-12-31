@@ -535,7 +535,7 @@ pub struct Registry {
     pub(super) lent: HashMap<usize, Lent>,
     /// What the flattened objects of a type add to it, by the name of the type.
     #[cfg(feature = "resolvers")]
-    flattened: HashMap<Text, FlattenedFields>,
+    pub(super) flattened: HashMap<Text, FlattenedFields>,
     /// Once the types of introspection are there: those of their names that other types
     /// want.
     pub(super) wanted: Option<Vec<Text>>,
@@ -544,7 +544,7 @@ pub struct Registry {
 /// The fields that the flattened objects of a type add to it.
 #[cfg(feature = "resolvers")]
 #[derive(Default)]
-struct FlattenedFields {
+pub(super) struct FlattenedFields {
     /// How many flattened objects there are.
     count: usize,
     /// Which of them has the field, by its name.
