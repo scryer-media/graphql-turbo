@@ -398,6 +398,8 @@ fn where_the_other_macros_put_them() {
     #[derive(MergedObject)]
     #[graphql(
         authenticated,
+        requires_scopes = "read:body",
+        requires_scopes = "admin read:all",
         policy = "body",
         cost = 2,
         cache_tag = "body",
@@ -408,7 +410,7 @@ fn where_the_other_macros_put_them() {
 
     /// One that needs code.
     #[derive(MergedObject)]
-    #[graphql(name_type, cost = 3)]
+    #[graphql(name_type, requires_scopes = "read:other", cost = 3)]
     struct Other(Weight);
 
     impl TypeName for Other {
@@ -470,9 +472,10 @@ fn where_the_other_macros_put_them() {
     let sdl = federated(Query);
     for expected in [
         "scalar Meters @authenticated @policy(policies: [[\"meters\"]]) @cost(weight: 1)\n",
-        "type Body @authenticated @policy(policies: [[\"body\"]]) @cost(weight: 2) \
+        "type Body @requiresScopes(scopes: [[\"read:body\"], [\"admin\", \"read:all\"]]) \
+         @authenticated @policy(policies: [[\"body\"]]) @cost(weight: 2) \
          @cacheTag(format: \"body\") @cacheTag(format: \"size\") @context(name: \"body\") {\n",
-        "type OtherAtRunTime @cost(weight: 3) {\n",
+        "type OtherAtRunTime @requiresScopes(scopes: [[\"read:other\"]]) @cost(weight: 3) {\n",
         "interface Walker {\n\twalks(first: Int @cost(weight: 4), \
          of: ID @fromContext(field: \"$body { id }\")): Int!\n",
         "directive @marked(by: Int! @cost(weight: 5)) on OBJECT\n",

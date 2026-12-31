@@ -713,7 +713,7 @@ extend schema @link(
 | `cost`, `list_size` | 2.9 | 1.53.0 |
 | `cache_tag` | 2.12 | 2.8.0 |
 
-除 `requires_scopes` 外，`MergedObject` 具有与其他对象相同的这些属性。有名称的 `NewType` 具有 `authenticated`、`policy` 和 `cost`。它们都不能用于被展平的字段，也不能用于订阅及其字段。
+`MergedObject` 具有与其他对象相同的这些属性。有名称的 `NewType` 具有 `authenticated`、`policy` 和 `cost`。它们都不能用于被展平的字段，也不能用于订阅及其字段。
 
 路由器至少要是表中的版本，组合超图所用的版本也是如此。
 

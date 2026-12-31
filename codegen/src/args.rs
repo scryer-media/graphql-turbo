@@ -1064,6 +1064,7 @@ attributes! {
     many {
         tags("tag"): String,
         directives("directive"): Expr,
+        requires_scopes: String,
         policy: String,
         cache_tag: String,
         context: String,

@@ -968,6 +968,15 @@ fn arguments_of_federation_directives() {
         }
     }
 
+    let merged = |attributes: &str| {
+        let item = format!("#[graphql({attributes})] struct A(B);");
+        errors(MacroKind::MergedObject, "", &item)
+    };
+    let all = "authenticated, requires_scopes = \"a\", requires_scopes = \"b c\", \
+               policy = \"a\", cost = 1, cache_tag = \"a\", context = \"a\"";
+    assert_eq!(merged(all), [""; 0]);
+    assert_eq!(merged("requires_scopes = 1"), ["Unexpected type `int`"]);
+
     // What no router reads there.
     for (kind, item) in [
         (MacroKind::Union, "#[graphql(cost = 1)] enum A { B(B) }"),
