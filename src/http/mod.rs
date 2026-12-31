@@ -61,6 +61,7 @@ pub use exchange::{
     Exchange, IncomingRequest, RequestBody, RequestHead, RequestHeaders, ResponseBody,
 };
 pub use format::ResponseFormat;
+pub(crate) use format::Statuses;
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
 #[cfg(feature = "incremental-delivery")]
