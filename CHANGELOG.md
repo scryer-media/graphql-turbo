@@ -13,17 +13,111 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### Federation
 
+- The `@key` of an entity has the fields of an input object in a list, and of one that may be
+  `null`: `key: Vec<Key>` and `key: Option<Key>` write `@key(fields: "key { a b }")`, where it
+  was `@key(fields: "key")`, which composition refuses.
+- The SDL for federation has no description before `extend type` and `extend interface`. The
+  grammar of GraphQL has none there, so a parser refused the text. The description of a type
+  with `extends` is still in introspection and in the SDL without `federation`.
+
 #### Execution
+
+- A field that comes from an object with `#[graphql(flatten)]` asks only the guard of the
+  resolver that returns this object, and calls only this resolver. With several of them in
+  one `#[Object]`, `#[ComplexObject]` or `SimpleObject`, those before it were asked and
+  called as well, so a guard that refuses, or an error of a resolver, ended the request for
+  a field that it is not for. **Such a field is answered now.** If you relied on the guard
+  of one flattened object for the fields of the ones after it, give each of them that guard,
+  or give it to the type with `#[Object(guard = "...")]` or `#[ComplexObject(guard = "...")]`.
+  The guard of the object that has the field is asked as before, and so is that of the type.
+- A resolver of a dynamic schema that reports an error with `ctx.add_error` and returns
+  `null` for a field that may not be `null` has one error in the response, its own. The
+  library added `internal: non-null types require a return value` for the same place. It
+  still does if the resolver reported nothing, or an error without the path of the field.
 
 ### Added
 
 #### GraphQL specification
 
+- A selection set may be empty, as the September 2026 edition of the specification has it.
+  `{ human {} }` resolves the object, and the answer is `{"human":{}}`; so do lists,
+  interfaces and unions, and `{}` may be what an operation or a fragment has. It was a syntax
+  error. A field of a scalar or an enum must still have no selection set, so `name {}` is an
+  error, and a field of an object must still have one. A subscription without a root field is
+  the error `Subscription "A" must select one root field.`
+- `SelectionSet::is_given` and `SelectionSet::empty` of `graphql-turbo-parser` tell `{}` from
+  the selection set that a field does not have, and make one. Both have no `items`. With the
+  feature `serde` a document with `{}` is written as one with `{ ... {} }`, which means the
+  same to a version that does not know it, and is read again as `{}`.
+- The documentation refers to the September 2026 edition of the specification throughout.
+
 #### Requests over HTTP and WebSockets
+
+- `RequestOptions::partial_success_status(true)` answers with status `294` where a response
+  that is `application/graphql-response+json` has both `data` and `errors`, as the September
+  2026 edition of GraphQL over HTTP recommends. Without it, and as `application/json`, the
+  status is 200 as before.
+- `RequestOptions::persisted_query_status(true)` answers with status 422 for
+  `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED`, which have 200 without it.
+- `RequestOptions::allow_head(true)` takes a request with the method `HEAD` as one with `GET`:
+  the same status and headers, and no body. It is refused with 405 without it.
+- `http::WebSocketHandle` ends WebSocket connections, for a token that expires or a user who
+  logs out. Put one into the data that `on_connection_init` returns, or into that of the HTTP
+  request. `close_after` sets the time that the connection has left, again if needed, and
+  `close` ends it at once. Its operations end then, and it is closed with the code 4403.
+- `GraphiQLSource::assets_url` has the page of GraphiQL load its scripts, styles and workers from
+  another server than `https://esm.sh`, and `GraphiQLSource::nonce` sets the nonce that a
+  `Content-Security-Policy` asks for. The page is the same as before without them.
+
+#### Limits
+
+- `SchemaBuilder::exempt_introspection`, also of dynamic schemas, lets introspection queries past
+  `limit_depth` and `limit_complexity`: what is selected below `__schema` and `__type` at the
+  root counts for neither. **This weakens these two limits**, for a schema whose limits are lower
+  than the depth of 15 and the complexity of 220 that the query of GraphiQL has. All other fields
+  count in full, and `limit_introspection_depth`, `limit_selections` and `limit_response_bytes`
+  hold for introspection as before. Without it nothing changes.
 
 #### Federation directives
 
+- `authenticated` and `policy = "a b"` for `@authenticated` and `@policy`, in the places that
+  `requires_scopes` has: an object, an interface, an enum, a scalar and a field.
+- `override_label` beside `override_from`, for `@override(from:, label:)`.
+- `cost = 5` for `@cost`, on an object, an enum, a scalar, a field, an argument and a field of
+  an input object. `list_size(..)` for `@listSize` on a field, with `assumed_size`,
+  `slicing_arguments("first", "last")`, `sized_fields("edges")` and
+  `require_one_slicing_argument`.
+- `cache_tag = "product-{$key.id}"` for `@cacheTag`, on an object and a field. There can be
+  several.
+- `context = "user"` for `@context`, on an object, an interface and a union, and
+  `from_context = "$user { id }"` for `@fromContext` on an argument.
+- `MergedObject` has those of an object, a `NewType` with a name those of a scalar, and the
+  arguments of a field of an interface `cost` and `from_context`. One on something that is
+  not in the schema itself, such as a flattened field, is a compile error.
+- The builders of a dynamic schema have setters with the same names, and
+  `dynamic::ListSize` for `list_size`.
+- The SDL for federation links the first version that has all directives that the schema
+  uses, and imports these. It is 2.5, and the same text as before, for a schema that uses
+  none of the new ones. `SDLExportOptions::federation_version` asks for a higher one, with
+  the new enum `FederationVersion`.
+- A schema that has a directive of its own named as one of these is as it was. One that uses
+  the attribute of that name too gets `SchemaError::Duplicate` from `finish`.
+- `#[graphql(entity, batch)]`: one call of an entity resolver for all representations of a
+  request that it can take. Each argument is a `Vec` of keys, and it returns a `Vec` with a
+  value for each. An entity that is not found, or that has an error, is `null` on its own.
+
 #### Subscriptions and dynamic schemas
+
+- `subscription_events_at_once` of both schema builders: up to so many events of a
+  subscription are resolved at the same time, and their responses are sent in the order of
+  the stream. The default is 1, as it was. It can be 256 at most, and for more, or for 0,
+  `finish` returns the new `SchemaError::EventsAtOnce`. The idea is that of upstream pull
+  request 1833.
+- `executable_directive` of the builder of a dynamic schema: a directive that operations can
+  use, with a `DirectiveDefinition` that is made while the program runs and a function that
+  makes the `CustomDirective` from its arguments. It is checked, listed in introspection and
+  the SDL, and run around the resolvers as one of `#[Directive]` is. This is upstream issue
+  1740.
 
 #### Macros and tests
 

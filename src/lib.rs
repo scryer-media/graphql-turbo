@@ -440,7 +440,7 @@ pub use int_width::IntWidth;
 pub use look_ahead::Lookahead;
 #[doc(no_inline)]
 pub use parser::{Pos, Positioned};
-pub use registry::{CacheControl, SDLExportOptions, SchemaError};
+pub use registry::{CacheControl, FederationVersion, SDLExportOptions, SchemaError};
 #[cfg(feature = "resolvers")]
 pub use request::{BatchRequest, Request};
 #[doc(no_inline)]

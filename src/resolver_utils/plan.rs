@@ -25,7 +25,9 @@ use crate::{
     },
     registry::{MetaField, MetaType, MetaTypeName, Text},
     resolver_utils::{
-        container::{Form, Found, Located, ObjectRef, Places, RustObject, locate},
+        container::{
+            Form, Found, Located, ObjectRef, Places, RustObject, flattened_number, locate,
+        },
         layout::Shape,
     },
     validation::{Limits, UniqueNames},
@@ -791,6 +793,10 @@ impl<'p, 'a: 'p> Planner<'p, 'a> {
             planned.guards = Guards::NONE;
         }
         let name = &planned.field.node.name.node;
+        if planned.source == Source::Flattened {
+            let number = flattened_number(self.object, registry, name);
+            planned.parts = number.into_iter().collect();
+        }
         let field = self.known.and_then(|(_, ty)| ty.field_by_name(name));
         planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
         planned.takes = field.is_none_or(MetaField::has_args);

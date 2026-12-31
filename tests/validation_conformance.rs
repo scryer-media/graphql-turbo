@@ -440,6 +440,24 @@ fn field_selection_merging() {
             "{ pet { ... on Dog { v: owner { n: name } } ... on Cat { v: friend { n: meowVolume } } } }",
             conflict,
         ),
+        // One that selects nothing has a shape too.
+        (
+            "{ pet { ... on Dog { v: owner {} } ... on Cat { v: friend { name } } } }",
+            None,
+        ),
+        (
+            "{ pet { ... on Dog { v: owner {} } ... on Cat { v: friends {} } } }",
+            conflict,
+        ),
+        (
+            "{ pet { ... on Dog { v: owner {} } ... on Cat { v: nickname } } }",
+            conflict,
+        ),
+        ("{ dog { owner {} owner { name } } }", None),
+        (
+            "{ dog { owner {} owner { n: name } owner { n: __typename } } }",
+            conflict,
+        ),
         // What is in the fields that are merged is merged.
         (
             "{ dog { owner { n: name } } dog { owner { n: __typename pets { name } } } }",
@@ -458,12 +476,18 @@ fn leaf_field_selections() {
             "{ dog { barkVolume { sinceWhen } } }",
             Some("must not have a selection"),
         ),
-        ("{ dog { barkVolume {} } }", Some("syntax error")),
+        (
+            "{ dog { barkVolume {} } }",
+            Some("must not have a selection"),
+        ),
         ("{ human }", missing),
         ("{ pet }", missing),
         ("{ catOrDog }", missing),
         ("{ human { name } }", None),
-        ("{ human {} }", Some("syntax error")),
+        ("{ human {} }", None),
+        ("{ pet {} catOrDog {} }", None),
+        ("{}", None),
+        ("{ dog { ... on Dog {} ...F } } fragment F on Dog {}", None),
     ]);
 }
 

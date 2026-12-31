@@ -2,7 +2,7 @@
 title: 错误扩展
 ---
 
-每个 GraphQL 错误都有 `message`。根据出错位置，错误还可能包含文档中的 `locations` 和响应中的 `path`。把供程序读取的详情放进 [`extensions`](https://spec.graphql.org/September2025/#sec-Errors.Extensions)，这样即使消息措辞改变，客户端也能根据稳定的错误码处理。
+每个 GraphQL 错误都有 `message`。根据出错位置，错误还可能包含文档中的 `locations` 和响应中的 `path`。把供程序读取的详情放进 [`extensions`](https://spec.graphql.org/September2026/#sec-Errors)，这样即使消息措辞改变，客户端也能根据稳定的错误码处理。
 
 `Error::extend_with` 设置它们：
 

@@ -12,6 +12,8 @@ The [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md
 | Multipart `POST` | Form parts | `multipart/form-data`, the `multipart` feature and a preflight header |
 | `GET` | URL parameters | Query operations only. Supply a preflight header or a JSON content type. |
 
+`HEAD` returns 405, unless `RequestOptions::default().allow_head(true)` takes it as `GET`: the query is executed, and the answer has the same status and headers without the body. With axum, `get` routes have it too. In actix-web, a route needs `web::head()`, or the handler is on the resource with `to`.
+
 For `GET`, percent-encode the parameters you use. Pass `query` and `operationName` as strings and encode `variables` and `extensions` as JSON. A mutation over `GET` returns 405. An unsupported request content type returns 415.
 
 A cross-origin HTML form can submit a request with the user's cookies when browser policy permits. It cannot set a custom header. Requiring one helps prevent [cross-site request forgery](https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF) because a browser needs CORS permission to send it across origins. Allow only trusted origins to send credentialed requests.
@@ -52,13 +54,13 @@ A completed operation returns 200 even if some fields failed. Check `errors` in 
 
 When either integration rejects a request, the response body is still a GraphQL error response. Read `errors[].extensions.code` even on a non-200 status. [Error codes](error_codes.md) lists the status for each library error.
 
-`PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` have status 200 as well: they are no failure, but tell the client to send the query.
+`PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` have status 200 as well: they are no failure, but tell the client to send the query. The [specification of GraphQL over HTTP](https://http-spec.graphql.org/September2026/#sec-Status-Codes) wants a status from 400 to 599 for every response without `data`. `persisted_query_status(true)` answers with 422, for clients that read the body of such a response.
 
 The header `Accept` decides on the content type. A client that names `application/graphql-response+json` gets that type if it does not prefer `application/json`, which is what every other client gets for a response with status 200. An error is sent as `application/graphql-response+json` to every client that accepts it, also with `*/*` or without the header, and as `application/json` only to the others.
 
 A client that accepts neither type is refused with status 406 before anything is executed. `accept_check(false)` is for a handler that answers with something else, such as `text/event-stream`.
 
-Status 200 for a response with both `data` and `errors` is deliberate: the draft of GraphQL over HTTP also names 294 for these, but that status is not registered, and the draft itself has examples with 200.
+A response with both `data` and `errors` has status 200. The September 2026 edition of GraphQL over HTTP recommends `294 Partial Success` for it, but the status is not registered, and an example of the same edition has 200. `partial_success_status(true)` answers with 294 if the response is `application/graphql-response+json`, so that a log or a proxy sees that something failed without reading the body. First check that everything between the server and its clients takes 294 for a success. Batches and responses in parts keep 200.
 
 Some clients take any status but 200 for a failure of the network, and do not show the errors in the body. For these, `RequestOptions::default().legacy_status(true)` answers every GraphQL request that could be read with status 200 if the response is `application/json`.
 

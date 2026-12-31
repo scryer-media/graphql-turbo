@@ -118,7 +118,7 @@ mod websocket {
     use axum::{Router, extract::State, routing::get};
     use graphql_turbo::{
         Value,
-        http::{OriginPolicy, RequestOptions, WebSocketOptions},
+        http::{OriginPolicy, RequestOptions, WebSocketHandle, WebSocketOptions},
     };
     use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
     use tokio::{
@@ -252,6 +252,29 @@ mod websocket {
                 text(r#"{"type":"next","id":"1","payload":{"data":{"who":"a 7"}}}"#),
             ]
         );
+    }
+
+    /// The client gets the code before the socket is closed.
+    #[tokio::test]
+    async fn a_connection_can_be_ended_from_outside() {
+        let handle = WebSocketHandle::default();
+        let of_connection = handle.clone();
+        let service = service().request_data(move |_, data| data.insert(of_connection.clone()));
+        let app = Router::new().route_service("/ws", service);
+        let (mut client, server, _) = open(app, &[]).await;
+        let init = br#"{"type":"connection_init"}"#;
+        let length = 0x80 | u8::try_from(init.len()).unwrap();
+        let frame = [&[TEXT, length, 0, 0, 0, 0], &init[..]].concat();
+        client.write_all(&frame).await.unwrap();
+        let ack = br#"{"type":"connection_ack"}"#.to_vec();
+        assert_eq!(receive(&mut client).await, (TEXT, ack));
+        handle.close();
+        let (kind, payload) = receive(&mut client).await;
+        assert_eq!(kind, CLOSE);
+        let (code, reason) = payload.split_at(2);
+        assert_eq!(code, 4403_u16.to_be_bytes());
+        assert_eq!(reason, b"The server has closed the connection");
+        server.abort();
     }
 
     /// The data of the handler and that of the service are both there.

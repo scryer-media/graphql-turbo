@@ -27,7 +27,7 @@ use crate::{
 /// could be left out or added.
 ///
 /// The rest is `FieldsInSetCanBeMerged` of the
-/// [specification](https://spec.graphql.org/September2025/#sec-Field-Selection-Merging),
+/// [specification](https://spec.graphql.org/September2026/#sec-Field-Selection-Merging),
 /// for all fields with one name at a time instead of for each pair of them.
 ///
 /// The fields of each selection set, and those that a fragment leads to, are
@@ -501,11 +501,19 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             let selection_set = &field.field.node.selection_set.node;
             let last = self.fields[start..end].last().copied();
             if let Some(last) = last.filter(|last| self.is_same(last, &field)) {
-                if let Some(part) = last.part
-                    && !selection_set.items.is_empty()
-                {
-                    self.selection_sets.push(selection_set);
-                    self.parts[part].selection_sets.end += 1;
+                if selection_set.items.is_empty() {
+                    continue;
+                }
+                match last.part {
+                    Some(part) => {
+                        self.selection_sets.push(selection_set);
+                        self.parts[part].selection_sets.end += 1;
+                    }
+                    // Those before it have `{}`.
+                    None => {
+                        let on_type = field.concrete_type(ctx);
+                        self.fields[end - 1].part = Some(self.add_part(selection_set, on_type));
+                    }
                 }
                 continue;
             }

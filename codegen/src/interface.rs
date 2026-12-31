@@ -109,7 +109,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         .into());
     }
 
-    for InterfaceField {
+    for field @ InterfaceField {
         name,
         method,
         desc,
@@ -126,6 +126,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         override_from,
         directives,
         requires_scopes,
+        ..
     } in &interface_args.fields
     {
         let (name, method_name) = if let Some(method) = method {
@@ -174,6 +175,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                 secret: arg.secret,
                 pattern: None,
                 guard: None,
+                federation: arg.federation(),
             };
             schema_args.push(value.register(
                 &crate_name,
@@ -238,6 +240,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             tags,
             override_from: override_from.as_deref(),
             requires_scopes,
+            federation: field.federation(),
         };
         schema_fields.push(entry.register(
             &crate_name,
@@ -269,6 +272,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             "requires_scopes",
             text_list(&interface_args.requires_scopes),
         ),
+        ("federation", interface_args.federation().value(&crate_name)),
     ]));
     let field_count = schema_fields.len();
     // Without resolvers no value is made or looked at.

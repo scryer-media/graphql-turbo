@@ -58,7 +58,7 @@ mod value_accessor;
 pub(crate) use checks::Guards as InputGuards;
 pub use directive::{Directive, DirectiveDefinition};
 pub use r#enum::{Enum, EnumItem};
-pub use field::{Field, FieldFuture, FieldValue, ResolverContext};
+pub use field::{Field, FieldFuture, FieldValue, ListSize, ResolverContext};
 pub use indexmap;
 pub use input_object::InputObject;
 pub use input_value::InputValue;

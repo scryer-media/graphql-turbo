@@ -13,7 +13,7 @@ use crate::{
     __private::map_for,
     CacheControl,
     hash::IndexMap,
-    registry::{Deprecation, MetaField, SchemaCoordinate, Text},
+    registry::{Deprecation, FederationDirective, MetaField, SchemaCoordinate, Text},
 };
 
 /// What the fields of objects, interfaces and subscriptions have in common. A setter that
@@ -37,6 +37,7 @@ pub(crate) struct FieldParts {
     pub(super) override_from: Option<Text>,
     pub(super) directives: Vec<Directive>,
     pub(super) requires_scopes: Vec<Text>,
+    pub(super) federation: Vec<FederationDirective>,
 }
 
 impl FieldParts {
@@ -58,6 +59,7 @@ impl FieldParts {
             override_from: None,
             directives: Vec::new(),
             requires_scopes: Vec::new(),
+            federation: Vec::new(),
         }
     }
 }
@@ -123,6 +125,7 @@ pub(super) fn register_fields<'a>(
         meta.set_tags(take(&mut parts.tags));
         meta.set_override_from(parts.override_from.take());
         meta.set_requires_scopes(take(&mut parts.requires_scopes));
+        meta.set_federation(take(&mut parts.federation).into());
         meta.set_complexity(compute_complexity(field.complexity, type_name, &name));
         meta.set_directive_invocations(to_meta_directive_invocation(take(&mut parts.directives)));
         metas.insert(name, meta);

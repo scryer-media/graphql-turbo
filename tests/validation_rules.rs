@@ -379,6 +379,11 @@ async fn leaf_field_selections() {
                 "1:16 Unknown field \"a\" on type \"String\".",
             ],
         ),
+        (
+            "{ dog { name {} } }",
+            &["1:9 Field \"name\" must not have a selection since type \"String\" has no subfields"],
+        ),
+        ("{ dog {} }", &[]),
         ("{ dog }", &["1:3 Field \"dog\" of type \"Dog\" must have a selection of subfields"]),
         ("{ pet }", &["1:3 Field \"pet\" of type \"Pet\" must have a selection of subfields"]),
         (

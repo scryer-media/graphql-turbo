@@ -26,7 +26,7 @@ use crate::registry::{
 /// # Ok::<_, graphql_turbo::registry::SchemaCoordinateError>(())
 /// ```
 ///
-/// [Reference](https://spec.graphql.org/draft/#sec-Schema-Coordinates).
+/// [Reference](https://spec.graphql.org/September2026/#sec-Schema-Coordinates).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SchemaCoordinate<'a> {
     /// `Type`

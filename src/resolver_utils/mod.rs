@@ -6,6 +6,7 @@
 mod container;
 #[cfg(feature = "incremental-delivery")]
 mod deferred;
+mod entities;
 mod r#enum;
 mod field_return;
 mod fields;
@@ -37,6 +38,7 @@ mod value;
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use container::{OBJECT_GUARD, finish};
 pub(crate) use container::{resolve_entity, resolve_event_with_hooks, resolve_output};
+pub(crate) use entities::{Batches, InBatch};
 pub(crate) use r#enum::enum_name_value;
 pub use r#enum::{EnumType, enum_value, parse_enum};
 pub(crate) use fields::{Root, resolve_object};
@@ -73,6 +75,7 @@ pub(crate) mod macros {
 
     pub use super::{
         container::{ContainerType, ObjectName, ObjectRef, ObjectTable},
+        entities::EntityBatch,
         r#enum::{EnumTable, EnumType, enum_name, enum_ref, enum_value},
         field_return::returns,
         input::{InputFieldValue, input_field, input_object, input_object_value},

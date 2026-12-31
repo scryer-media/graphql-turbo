@@ -10,6 +10,7 @@ use syn::{Expr, GenericParam, Generics, Ident, Lit, LitBool, LitStr, Meta, Path,
 use crate::{
     attrs::{Data, Error, Fields, FromMeta, Ignored, NestedMeta, Result, attributes, read_choice},
     case,
+    federation::{self, Federation, ListSize},
     item::{self, Docs, Item, Ty},
     utils::Text,
     validators::Validators,
@@ -207,12 +208,18 @@ attributes! {
         flatten: bool,
         secret: bool,
         complexity: Option<Expr>,
+        authenticated: bool,
+        override_label: Option<String>,
+        cost: Option<i32>,
+        list_size: Option<ListSize>,
     }
     many {
         tags("tag"): String,
         derived: DerivedField,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        cache_tag: String,
     }
 }
 
@@ -257,12 +264,17 @@ attributes! {
         input_name_suffix: Option<LitStr>,
         guard: Option<Expr>,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         concretes("concrete"): ConcreteType,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        cache_tag: String,
+        context: String,
     }
 }
 
@@ -353,6 +365,8 @@ attributes! {
         secret: bool,
         deprecation: Deprecation,
         flatten: bool,
+        cost: Option<i32>,
+        from_context: Option<String>,
     }
     many {
         tags("tag"): String,
@@ -380,6 +394,8 @@ impl Argument {
             ("tag", !self.tags.is_empty()),
             ("directive", !self.directives.is_empty()),
             ("flatten", self.flatten),
+            ("cost", self.cost.is_some()),
+            ("from_context", self.from_context.is_some()),
         ])
     }
 
@@ -439,12 +455,17 @@ attributes! {
         resolvability("unresolvable"): Resolvability,
         guard: Option<Expr>,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         concretes("concrete"): ConcreteType,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        cache_tag: String,
+        context: String,
     }
 }
 
@@ -471,12 +492,18 @@ attributes! {
         visible: Option<Visible>,
         complexity: Option<Expr>,
         flatten: bool,
+        authenticated: bool,
+        override_label: Option<String>,
+        cost: Option<i32>,
+        list_size: Option<ListSize>,
     }
     many {
         tags("tag"): String,
         derived: DerivedField,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        cache_tag: String,
     }
 }
 
@@ -507,6 +534,12 @@ impl ObjectField {
             ("tag", !self.tags.is_empty()),
             ("directive", !self.directives.is_empty()),
             ("requires_scopes", !self.requires_scopes.is_empty()),
+            ("authenticated", self.authenticated),
+            ("policy", !self.policy.is_empty()),
+            ("override_label", self.override_label.is_some()),
+            ("cost", self.cost.is_some()),
+            ("list_size", self.list_size.is_some()),
+            ("cache_tag", !self.cache_tag.is_empty()),
         ])
     }
 }
@@ -541,11 +574,14 @@ attributes! {
         visible: Option<Visible>,
         inaccessible: bool,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
     }
 }
 
@@ -590,6 +626,7 @@ attributes! {
         tags("tag"): String,
         concretes("concrete"): ConcreteType,
         directives("directive"): Expr,
+        context: String,
     }
 }
 
@@ -639,6 +676,7 @@ attributes! {
         secret: bool,
         shareable: bool,
         deprecation: Deprecation,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
@@ -707,6 +745,7 @@ attributes! {
         inaccessible: bool,
         secret: bool,
         deprecation: Deprecation,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
@@ -756,6 +795,8 @@ attributes! {
         secret: bool,
         deprecation: Deprecation,
         flatten: bool,
+        cost: Option<i32>,
+        from_context: Option<String>,
     }
     many {
         tags("tag"): String,
@@ -823,12 +864,14 @@ attributes! {
         inaccessible: bool,
         shareable: bool,
         override_from: Option<String>,
+        authenticated: bool,
     }
     many {
         args("arg"): InterfaceFieldArgument,
         tags("tag"): String,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
     }
 }
 
@@ -837,6 +880,8 @@ attributes! {
         ident: Ident = variant.ident,
     }
     body { fields: Fields<Ty> = variant.fields }
+    // The enum may be a `OneofObject` too.
+    refuses federation::NOT_OF_VARIANTS;
 }
 
 attributes! {
@@ -859,12 +904,15 @@ attributes! {
         input_name: Option<String>,
         input_name_suffix: Option<LitStr>,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
     }
     many {
         fields("field"): InterfaceField,
         tags("tag"): String,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        context: String,
     }
 }
 
@@ -892,11 +940,14 @@ attributes! {
         inaccessible: bool,
         specified_by_url: Option<String>,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         requires_scopes: String,
         directives("directive"): Expr,
+        policy: String,
     }
 }
 
@@ -942,6 +993,7 @@ attributes! {
         ident: Option<Ident> = field.ident,
         ty: Ty = field.ty,
     }
+    refuses federation::NAMES;
 }
 
 attributes! {
@@ -963,10 +1015,15 @@ attributes! {
         visible: Option<Visible>,
         serial: bool,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         directives("directive"): Expr,
+        policy: String,
+        cache_tag: String,
+        context: String,
     }
 }
 
@@ -975,6 +1032,7 @@ attributes! {
         ident: Option<Ident> = field.ident,
         ty: Ty = field.ty,
     }
+    refuses federation::NAMES;
 }
 
 attributes! {
@@ -1141,9 +1199,12 @@ attributes! {
         inaccessible: bool,
         specified_by_url: Option<String>,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
+        policy: String,
     }
 }
 
@@ -1237,4 +1298,48 @@ impl TypeDirectiveLocation {
     pub fn location_trait_identifier(&self) -> Ident {
         format_ident!("Directive_At_{}", self.to_string())
     }
+}
+
+/// What the attributes say of the directives of federation that few things have.
+macro_rules! federated {
+    ($($name:ident { $($part:ident: $value:ident,)* })*) => {$(
+        impl $name {
+            pub fn federation(&self) -> Federation<'_> {
+                Federation {
+                    $($part: federated!(@$value self $part),)*
+                    ..Federation::default()
+                }
+            }
+        }
+    )*};
+    (@copy $this:ident $part:ident) => { $this.$part };
+    (@list $this:ident $part:ident) => { &$this.$part };
+    (@text $this:ident $part:ident) => { $this.$part.as_deref() };
+    (@reference $this:ident $part:ident) => { $this.$part.as_ref() };
+}
+
+federated! {
+    SimpleObjectField {
+        authenticated: copy, policy: list, override_label: text, cost: copy,
+        list_size: reference, cache_tag: list,
+    }
+    ObjectField {
+        authenticated: copy, policy: list, override_label: text, cost: copy,
+        list_size: reference, cache_tag: list,
+    }
+    InterfaceField { authenticated: copy, policy: list, }
+    SimpleObject { authenticated: copy, policy: list, cost: copy, cache_tag: list, context: list, }
+    Object { authenticated: copy, policy: list, cost: copy, cache_tag: list, context: list, }
+    InterfaceFieldArgument { cost: copy, from_context: text, }
+    Interface { authenticated: copy, policy: list, context: list, }
+    MergedObject {
+        authenticated: copy, policy: list, cost: copy, cache_tag: list, context: list,
+    }
+    NewType { authenticated: copy, policy: list, cost: copy, }
+    Union { context: list, }
+    Enum { authenticated: copy, policy: list, cost: copy, }
+    Scalar { authenticated: copy, policy: list, cost: copy, }
+    Argument { cost: copy, from_context: text, }
+    InputObjectField { cost: copy, }
+    OneofObjectField { cost: copy, }
 }

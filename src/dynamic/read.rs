@@ -15,9 +15,9 @@ use super::{
     checks::{Part, Steps, Taken},
 };
 use crate::{
-    Context, Name, Number, Positioned, ServerResult, Value,
+    Context, ContextBase, ContextDirective, Name, Number, Pos, Positioned, ServerResult, Value,
     budget::{Charged, Values},
-    context::{Argument, QueryEnv},
+    context::{Argument, Arguments, QueryEnv},
     dynamic::ObjectAccessor,
     error::InputErrorParts,
     hash::IndexMap,
@@ -40,6 +40,26 @@ pub(super) fn read_arguments<'a>(
     ctx: &'a Context<'a>,
     definitions: &'a IndexMap<Text, InputValue>,
 ) -> ServerResult<ObjectAccessor<'a>> {
+    let given = (&*ctx.item.node.arguments, ctx.item.pos);
+    read_given(types, ctx, given, definitions)
+}
+
+/// The same for a directive in an operation.
+pub(super) fn read_directive_arguments<'a>(
+    ctx: &ContextDirective<'a>,
+    definitions: &'a IndexMap<Text, InputValue>,
+) -> ServerResult<ObjectAccessor<'a>> {
+    let given = (&*ctx.item.node.arguments, ctx.item.pos);
+    read_given(&ctx.schema_env.types, ctx, given, definitions)
+}
+
+/// Reads the arguments of what is at `pos` in the request.
+fn read_given<'a, T>(
+    types: &Types,
+    ctx: &ContextBase<'a, T>,
+    (arguments, pos): (&'a Arguments, Pos),
+    definitions: &'a IndexMap<Text, InputValue>,
+) -> ServerResult<ObjectAccessor<'a>> {
     let mut args = IndexMap::with_capacity_and_hasher(definitions.len(), Default::default());
     if definitions.is_empty() {
         return Ok(ObjectAccessor::arguments(args));
@@ -55,12 +75,12 @@ pub(super) fn read_arguments<'a>(
         rules,
         is_checked: ctx.query_env.is_checked(),
     };
-    let mut argument = Argument::new(ctx.item.pos);
+    let mut argument = Argument::new(pos);
     argument.enter(rules);
     for (name, definition) in definitions {
         let located = |err| ctx.set_error_path(err);
         let (from, charged) = ctx
-            .lend_argument(name, &mut argument)
+            .lend_argument((arguments, pos), name, &mut argument)
             .map_err(|err| located(*err))?;
         let value = reader
             .argument(definition, (from, charged), &values, Reader::given)

@@ -726,3 +726,62 @@ fn a_guard_of_an_input_field_is_one_function() {
     let text = text_in(Mode::SchemaOnly, MacroKind::InputObject, item);
     assert!(!text.contains("guard"), "{text}");
 }
+
+/// What has none of the newer directives of federation has nothing of them: neither a part
+/// of a table nor a call.
+#[test]
+fn only_what_has_a_federation_directive_mentions_them() {
+    let object = "struct A { a: i32, #[graphql(shareable)] b: i32 }";
+    let one = "struct A { a: i32, #[graphql(cost = 1)] b: i32 }";
+    let generic = "struct A<T: OutputType> { a: T, #[graphql(shareable)] b: i32 }";
+    for item in [object, generic, &simple_object()] {
+        let expansion = text(MacroKind::SimpleObject, item);
+        assert!(!expansion.contains("ederation"), "{expansion}");
+    }
+    let methods = text(MacroKind::Object, OBJECT);
+    assert!(!methods.contains("ederation"), "{methods}");
+    let input = text(MacroKind::InputObject, &input_object());
+    assert!(!input.contains("ederation"), "{input}");
+    let scalar = "impl ScalarType for A {}";
+    assert!(!text(MacroKind::Scalar, scalar).contains("ederation"));
+    for (kind, item) in [
+        (
+            MacroKind::MergedObject,
+            "#[graphql(tag = \"a\")] struct A(B, C);",
+        ),
+        (
+            MacroKind::NewType,
+            "#[graphql(name, tag = \"a\")] struct A(i32);",
+        ),
+        (
+            MacroKind::Interface,
+            "#[graphql(field(name = \"a\", ty = \"i32\", arg(name = \"b\", ty = \"i32\")))] enum A { B(B) }",
+        ),
+    ] {
+        let expansion = text(kind, item);
+        assert!(!expansion.contains("ederation"), "{expansion}");
+    }
+    // The one field that has it.
+    let expansion = text(MacroKind::SimpleObject, one);
+    assert_eq!(expansion.matches("FederationDirective").count(), 1);
+}
+
+/// What takes many representations at once is there only if a resolver does.
+#[test]
+fn only_a_batch_entity_resolver_takes_many() {
+    let one = "impl Query {
+        #[graphql(entity)]
+        async fn find(&self, id: ID) -> Item { Item }
+    }";
+    let many = "impl Query {
+        #[graphql(entity, batch)]
+        async fn find(&self, id: Vec<ID>) -> Vec<Item> { Vec::new() }
+    }";
+    let expansion = text(MacroKind::Object, one);
+    assert!(expansion.contains("fn find_entity"));
+    assert!(!expansion.contains("batch"), "{expansion}");
+    let expansion = text(MacroKind::Object, many);
+    assert!(expansion.contains("fn entity_batch"));
+    assert!(expansion.contains("fn batch_entities"));
+    assert!(!expansion.contains("fn find_entity"), "{expansion}");
+}

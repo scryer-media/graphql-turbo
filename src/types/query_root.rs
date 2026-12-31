@@ -13,7 +13,9 @@ use crate::{
     model::{__Schema, __Type},
     parser::__private::plan::QueryField,
     registry::SDLExportOptions,
-    resolver_utils::{ObjectRef, Told, find_entity_params, resolve_entity, resolve_output},
+    resolver_utils::{
+        Batches, InBatch, ObjectRef, Told, find_entity_params, resolve_entity, resolve_output,
+    },
     schema::IntrospectionMode,
 };
 
@@ -73,6 +75,16 @@ async fn find_entity(
     });
     ctx.add_error_for_null(ctx.complete_error_path(error))?;
     Ok(Value::Null)
+}
+
+/// The same for one that a resolver takes with others.
+async fn find_in_batch(entity: InBatch<'_, '_>, ctx: Context<'_>) -> ServerResult<Value> {
+    let result = entity.resolve(&ctx).await;
+    if let Err(error) = result {
+        ctx.add_error_for_null(ctx.complete_error_path(error))?;
+        return Ok(Value::Null);
+    }
+    result
 }
 
 /// Resolves `__schema`.
@@ -165,10 +177,18 @@ pub(crate) async fn resolve_query_field<'a>(
                 Ok(call) => return finish(call.wait(ctx).await?, ctx, told).await,
                 Err(representations) => representations,
             };
+            // The calls of the batches borrow it.
+            let contexts;
+            let batches = Batches::find(root, ctx, &representations);
+            contexts = batches.contexts(ctx);
             let find = &mut |at: usize| {
                 let Some(item) = representations.get(at) else {
                     return Ok(Child::Done(Value::Null));
                 };
+                if let Some(entity) = batches.entity(at, &contexts) {
+                    let entity = find_in_batch(entity, ctx.with_index(at));
+                    return Ok(Child::Waits(Box::pin(entity)));
+                }
                 let entity = find_entity(root, ctx.with_index(at), &item.0);
                 Ok(Child::Waits(Box::pin(entity)))
             };

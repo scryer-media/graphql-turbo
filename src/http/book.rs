@@ -23,6 +23,8 @@ fn of_requests() -> Vec<(&'static str, Stated)> {
         preflight_headers: _,
         accept_check: _,
         legacy_status: _,
+        statuses: _,
+        allow_head: _,
         conditional_get: _,
         credential_headers: _,
         etag_seed: _,

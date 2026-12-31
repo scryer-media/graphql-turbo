@@ -102,6 +102,25 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
+## Introspection
+
+The introspection query that GraphiQL sends has a depth of 15 and a complexity of 220, so lower limits refuse it. `exempt_introspection` lets it past both:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_depth(5)
+    .limit_complexity(50)
+    .exempt_introspection()
+    .finish().unwrap();
+```
+
+`__schema` and `__type` then cost 1 each, whatever is selected in them. All other fields of the operation count in full, and so do these two if they are not at the root. This weakens the two limits for anyone who may send introspection queries, which `limit_introspection_depth`, `limit_selections` and `limit_response_bytes` still bound.
+
 ## The complexity of a field
 
 Set `complexity` to a fixed cost or an expression that returns `usize`. A custom expression replaces the default cost for the whole field. Include `child_complexity` to count the selected subfields.

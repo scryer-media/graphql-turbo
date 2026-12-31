@@ -42,9 +42,36 @@ Set a list if your pages are on another host or port than the server, or if a pr
 
 Wait for `connection_ack` before subscribing. The server sends a `next` message for each result. When the stream ends, `complete` ends that operation. The connection can carry other operations, each with its own ID. A client can send `complete` to stop an operation early.
 
-`on_connection_init` receives the client's initialization payload. Resolvers can read the returned connection data through `Context::data`. An initialization error ends the connection. The server does not recheck the token on each event. If access depends on that token, end the resolver's stream when the token expires.
+`on_connection_init` receives the client's initialization payload. Resolvers can read the returned connection data through `Context::data`. An initialization error ends the connection. The server does not recheck the token on each event. If access depends on that token, [end the connection](#connections-that-expire) when the token expires.
 
 `on_ping` is called when a client sends a `ping` message, with either protocol, and what it returns is the payload of the `pong`. If it returns an error, the connection ends.
+
+## Connections that expire
+
+A `WebSocketHandle` in the data of a connection ends it. `close_after` sets the time that it has left, such as that of its token:
+
+```rust
+# extern crate graphql_turbo;
+use std::time::Duration;
+
+use graphql_turbo::{
+    Data, Result, Value,
+    http::{WebSocketHandle, WebSocketOptions},
+};
+
+# async fn time_left(_: &Value) -> Result<Duration> { Ok(Duration::from_secs(60)) }
+let options = WebSocketOptions::default().on_connection_init(|payload| async move {
+    let handle = WebSocketHandle::default();
+    handle.close_after(time_left(&payload).await?);
+    let mut data = Data::default();
+    data.insert(handle);
+    Ok(data)
+});
+```
+
+When the time is over, all operations of the connection end, and it is closed with the code 4403. A copy of the handle is for the same connections. Keep one to call `close` when a user logs out, or `close_after` with another time when the client sends a new token, as in a mutation that finds the handle with `Context::data`. One handle can also be in the data of all connections of a user. What an operation has not sent yet is lost, so a mutation that ends its own connection uses `close_after` with a short time.
+
+A client that takes nothing of what it is sent does not hold this up: its connection ends without a code.
 
 ## Clients that are gone
 
@@ -203,6 +230,7 @@ A client sends a message as one frame or as several. **A message that is sent as
 | 4400 | 1002 | The message is not one of the protocol, or the `id` in it is too long. |
 | 4401 | 1011 | An operation came before the connection was accepted. |
 | 4403 | `connection_error` | `on_connection_init` returned an error. |
+| 4403 | 4403 | The time of the connection [is over](#connections-that-expire), or the server ended it. |
 | 4408 | `connection_error` | No `connection_init` came in time. |
 | 4409 | — | There is an operation of this `id` already. |
 | 4429 | `connection_error` | `connection_init` came twice. |

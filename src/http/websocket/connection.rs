@@ -12,7 +12,8 @@ use std::{
 use futures_util::{FutureExt, future::BoxFuture};
 
 use super::{
-    Protocols, WebSocketOptions, WsCloseCode, WsMessage,
+    Protocols, WebSocketHandle, WebSocketOptions, WsCloseCode, WsMessage,
+    handle::{Ended, Ending},
     limits::ConnectionLimit,
     message::{ClientMessage, Received, ServerMessage},
 };
@@ -57,6 +58,10 @@ pub(super) struct Connection {
     /// Whether the next message is the first one that keeps the connection
     /// alive.
     keepalive_due: bool,
+    /// There from `start` on.
+    timer: Option<Arc<dyn RtTimer>>,
+    /// There once the connection is open, if its data has a [`WebSocketHandle`].
+    pub(super) ending: Option<Box<Ending>>,
     /// Whether the server stops. The connection is closed then once it has no operations.
     pub(super) is_closing: bool,
 }
@@ -104,6 +109,8 @@ impl Connection {
             keepalive_timer: None,
             silent: 0,
             keepalive_due: false,
+            timer: None,
+            ending: None,
             is_closing: false,
         }
     }
@@ -353,6 +360,7 @@ impl Connection {
 
     /// Starts the timers of the options.
     pub(super) fn start(&mut self, timer: Arc<dyn RtTimer>) {
+        self.timer = Some(timer.clone());
         let settings = self.options.settings();
         if let Phase::Waiting(init_timer) = &mut self.phase {
             *init_timer = (settings.connection_init_timeout).map(|timeout| timer.delay(timeout));
@@ -405,6 +413,12 @@ impl Connection {
             Ok(data) => {
                 let mut all = std::mem::take(&mut self.connection_data);
                 all.merge(data);
+                if let Some(handle) = all.get(&TypeId::of::<WebSocketHandle>())
+                    && let Some(handle) = handle.downcast_ref::<WebSocketHandle>()
+                    && let Some(timer) = &self.timer
+                {
+                    self.ending = Some(Box::new(handle.watch(timer.clone())));
+                }
                 self.phase = Phase::Open(Arc::new(all));
                 if self.protocol == Protocols::GraphqlWs
                     && let Some(keepalive_timer) = &mut self.keepalive_timer
@@ -433,6 +447,13 @@ impl Connection {
     /// Ends the connection as the server stops.
     pub(super) fn go_away(&mut self) -> WsMessage {
         self.close(WsCloseCode::GoingAway, SHUTTING_DOWN)
+    }
+
+    /// Ends the connection by its [`WebSocketHandle`]. Its operations end now, however long
+    /// the client takes for what it is sent last.
+    pub(super) fn expire(&mut self, ended: Ended) -> WsMessage {
+        self.operations = Operations::new();
+        self.close(WsCloseCode::Forbidden, ended.reason())
     }
 
     fn close(&mut self, code: WsCloseCode, reason: &str) -> WsMessage {

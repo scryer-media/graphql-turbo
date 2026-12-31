@@ -86,6 +86,8 @@ Resolver 返回 `FieldValue`：
 - 如果字段的类型是接口或联合，在上述值上调用 `with_type("Book")`。
 - `null` 用 `None`。
 
+如果字段不能为 `null`，而其 resolver 返回 `null`，就是错误。要说明原因，请返回 `Err`。如果 resolver 用 `ctx.add_error` 报告错误并返回 `null`，并且该错误带有字段的路径，响应中就只有这一个错误。
+
 `ctx.args` 包含参数，其中已经填入默认值。`ResolverContext` 也是 [`Context`](context.md)，所以可以使用 `ctx.data` 和 `ctx.look_ahead`。
 
 ## 守卫

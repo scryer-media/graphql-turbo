@@ -136,13 +136,16 @@ fn expand(
         }
         if !field.flatten {
             names.add(&name, ident)?;
-        } else if let Some(guard) = &field.guard {
-            return Err(Error::new_spanned(
-                guard,
-                "A flattened field is not in the schema, so no request gives it: put the guard \
+        } else {
+            if let Some(guard) = &field.guard {
+                return Err(Error::new_spanned(
+                    guard,
+                    "A flattened field is not in the schema, so no request gives it: put the guard \
                  on the fields of its input object.",
-            )
-            .into());
+                )
+                .into());
+            }
+            field.federation().refuse(ident, "A flattened field")?;
         }
 
         let input_value = |ty: &Ty| -> GeneratorResult<_> {
@@ -161,6 +164,7 @@ fn expand(
                 secret: field.secret,
                 pattern: crate::validators::pattern(&field.validator),
                 guard: field.guard.as_ref().filter(|_| mode == Mode::Full),
+                federation: field.federation(),
             })
         };
         if only_table {

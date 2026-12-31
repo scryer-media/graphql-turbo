@@ -115,8 +115,8 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 
 | Code | Status | Cause |
 | --- | --- | --- |
-| `PERSISTED_QUERY_NOT_FOUND` | 200 | The hash is unknown. The client sends the text with it. |
-| `PERSISTED_QUERY_NOT_SUPPORTED` | 200 | The server has no persisted queries, and there is no text. |
+| `PERSISTED_QUERY_NOT_FOUND` | 200 | The hash is unknown. The client sends the text with it. The status is 422 with `RequestOptions::persisted_query_status(true)`. |
+| `PERSISTED_QUERY_NOT_SUPPORTED` | 200 | The server has no persisted queries, and there is no text. The same option makes it 422. |
 | `PERSISTED_QUERY_HASH_MISMATCH` | 400 | The hash is not the one of the text. |
 | `PERSISTED_QUERY_INVALID` | 400 | What the request says about its persisted query is malformed. |
 | `PERSISTED_QUERY_NOT_IN_LIST` | 422 | The query is not in the list of the server. |

@@ -25,7 +25,10 @@ use actix_web::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     Context, Data, EmptyMutation, EmptySubscription, Object, Schema, Subscription, Value,
-    http::{DEFAULT_WRITE_TIMEOUT, OriginPolicy, RequestOptions, Shutdown, WebSocketOptions},
+    http::{
+        DEFAULT_WRITE_TIMEOUT, OriginPolicy, RequestOptions, Shutdown, WebSocketHandle,
+        WebSocketOptions,
+    },
 };
 use graphql_turbo_actix_web::GraphQLSubscription;
 
@@ -356,6 +359,33 @@ async fn a_server_that_stops_closes_its_connections() {
     let payload = Payload::from_request(&request, &mut payload).await.unwrap();
     let refused = handler.start(&request, payload).unwrap_err();
     assert_eq!(refused.error_response().status().as_u16(), 503);
+}
+
+#[actix_rt::test]
+async fn a_connection_ends_when_its_time_is_over() {
+    const TIME: Duration = Duration::from_secs(10);
+    // Time only passes here when nothing else is left to do.
+    tokio::time::pause();
+    let running = Arc::new(AtomicUsize::new(0));
+    let schema = Schema::new(Query, EmptyMutation, Texts(running.clone())).unwrap();
+    let handler = GraphQLSubscription::new(schema);
+    let init = frame(LAST | TEXT, br#"{"type":"connection_init"}"#);
+    let ask = br#"{"type":"subscribe","id":"1","payload":{"query":"subscription { silent }"}}"#;
+    let asked = [init, frame(LAST | TEXT, ask)].concat();
+    let handle = WebSocketHandle::default();
+    handle.close_after(TIME);
+    let mut data = Data::default();
+    data.insert(handle);
+    let mut client = connect(RequestOptions::default(), &handler, data, asked).await;
+    let ack = r#"{"type":"connection_ack"}"#;
+    assert_eq!(client.next().await.unwrap(), (TEXT, ack.to_owned()));
+    tokio::time::sleep(TIME / 2).await;
+    assert_eq!(running.load(Ordering::Relaxed), 1);
+    let close = [&4403_u16.to_be_bytes()[..], b"The connection has expired"].concat();
+    let close = (CLOSE, String::from_utf8_lossy(&close).into_owned());
+    assert_eq!(client.next().await.unwrap(), close);
+    assert_eq!(running.load(Ordering::Relaxed), 0);
+    assert!(client.next().await.is_none());
 }
 
 /// A connection counts from when its request was answered.

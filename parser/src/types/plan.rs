@@ -422,7 +422,8 @@ pub struct PlannedField {
     /// How to get its value.
     pub source: Source,
     /// Which part of the object has the field, when it is in one: the number of
-    /// a part, then of a part in that one, and so on.
+    /// a part, then of a part in that one, and so on. Of a [`Source::Flattened`] it is the
+    /// number of the resolver that returns what has the field, if that is known.
     pub parts: Box<[u16]>,
     /// Whether that is not where the field before it is, or for the first field not
     /// the object itself. Who writes one after the other goes to a part once then.

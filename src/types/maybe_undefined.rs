@@ -12,7 +12,7 @@ use crate::{
 
 /// Similar to `Option`, but it has three states, `undefined`, `null` and `x`.
 ///
-/// **Reference:** <https://spec.graphql.org/October2021/#sec-Null-Value>
+/// **Reference:** <https://spec.graphql.org/September2026/#sec-Null-Value>
 ///
 /// # Examples
 ///

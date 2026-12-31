@@ -19,7 +19,7 @@
 //! type's reference. Every other type keeps a function pointer to its own
 //! `create_type_info`.
 
-use std::{any::TypeId, fmt::Display, marker::PhantomData};
+use std::{any::TypeId, borrow::Cow, fmt::Display, marker::PhantomData};
 
 use crate::{
     InputType, OutputType,
@@ -30,8 +30,8 @@ use crate::{
 };
 
 use super::{
-    CacheControl, ComputeComplexityFn, Deprecation, EnumBuilder, EnumValueDef, Identity,
-    InputObjectBuilder, MetaEnumValue, MetaField, MetaInputValue, MetaType, MetaTypeId,
+    CacheControl, ComputeComplexityFn, Deprecation, EnumBuilder, EnumValueDef, FederationDirective,
+    Identity, InputObjectBuilder, MetaEnumValue, MetaField, MetaInputValue, MetaType, MetaTypeId,
     MetaTypeName, MetaVisibleFn, ObjectBuilder, Registry, SchemaError, Text, UnionBuilder,
     add_field, add_input_value, enum_value, enum_values, list_name,
 };
@@ -374,6 +374,7 @@ pub struct ObjectDesc {
     pub subscription: bool,
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
+    pub federation: &'static [FederationDirective],
 }
 
 impl ObjectDesc {
@@ -391,6 +392,7 @@ impl ObjectDesc {
         subscription: false,
         tags: &[],
         requires_scopes: &[],
+        federation: &[],
     };
 }
 
@@ -447,6 +449,7 @@ pub struct EnumDesc {
     pub inaccessible: bool,
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
+    pub federation: &'static [FederationDirective],
 }
 
 impl EnumDesc {
@@ -456,6 +459,7 @@ impl EnumDesc {
         inaccessible: false,
         tags: &[],
         requires_scopes: &[],
+        federation: &[],
     };
 }
 
@@ -466,6 +470,7 @@ pub struct UnionDesc {
     pub visible: Option<MetaVisibleFn>,
     pub inaccessible: bool,
     pub tags: &'static [&'static str],
+    pub federation: &'static [FederationDirective],
 }
 
 impl UnionDesc {
@@ -475,6 +480,7 @@ impl UnionDesc {
         visible: None,
         inaccessible: false,
         tags: &[],
+        federation: &[],
     };
 }
 
@@ -706,6 +712,7 @@ pub struct FieldExtra {
     pub override_from: Option<&'static str>,
     pub compute_complexity: Option<ComputeComplexityFn>,
     pub requires_scopes: &'static [&'static str],
+    pub federation: &'static [FederationDirective],
 }
 
 impl FieldExtra {
@@ -726,6 +733,7 @@ impl FieldExtra {
         override_from: None,
         compute_complexity: None,
         requires_scopes: &[],
+        federation: &[],
     };
 }
 
@@ -777,6 +785,7 @@ pub struct InputValueExtra {
     pub pattern: Option<&'static str>,
     #[cfg(feature = "resolvers")]
     pub guard: Option<InputGuardFn>,
+    pub federation: &'static [FederationDirective],
 }
 
 impl InputValueExtra {
@@ -790,6 +799,7 @@ impl InputValueExtra {
         pattern: None,
         #[cfg(feature = "resolvers")]
         guard: None,
+        federation: &[],
     };
 }
 
@@ -1237,6 +1247,7 @@ impl Registry {
                     .is_subscription(object.subscription)
                     .rust_typename(rust_typename)
                     .requires_scopes(strings(object.requires_scopes))
+                    .federation(Cow::Borrowed(object.federation))
                     .build()
             }
             TypeKind::InputObject(_, input) | TypeKind::InputObjectOf(_, input) => {
@@ -1266,6 +1277,7 @@ impl Registry {
                     .tags(strings(e.tags))
                     .rust_typename(rust_typename)
                     .requires_scopes(strings(e.requires_scopes))
+                    .federation(Cow::Borrowed(e.federation))
                     .build()
             }
             TypeKind::Union(union) => {
@@ -1275,6 +1287,7 @@ impl Registry {
                     .inaccessible(union.inaccessible)
                     .tags(strings(union.tags))
                     .rust_typename(rust_typename)
+                    .federation(Cow::Borrowed(union.federation))
                     .build()
             }
         }
@@ -1310,6 +1323,7 @@ impl Registry {
             field.set_override_from(extra.override_from.map(Text::Borrowed));
             field.set_compute_complexity(extra.compute_complexity);
             field.set_requires_scopes(strings(extra.requires_scopes));
+            field.set_federation(Cow::Borrowed(extra.federation));
         }
     }
 
@@ -1382,6 +1396,7 @@ impl Registry {
             if let Some(guard) = extra.guard {
                 value.set_guard(guard);
             }
+            value.set_federation(Cow::Borrowed(extra.federation));
         }
     }
 }

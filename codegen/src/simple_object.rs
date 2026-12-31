@@ -16,7 +16,7 @@ use crate::{
     assertion::{Also, Derived},
     code::code,
     entry::{Field, FieldCode, Object},
-    resolver::register_flattened,
+    resolver::{register_flattened, register_part},
     static_desc::{self, FieldTable},
     table::{FieldGuard, Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
@@ -140,6 +140,12 @@ fn expand(
         }
     }
 
+    // As `Table::part` tells them apart.
+    let is_guarded = |field: &args::SimpleObjectField| {
+        field.guard.is_some() || (object_args.guard.is_some() && !field.skip_object_guard)
+    };
+    let has_guarded_part = (s.fields.iter()).any(|field| field.flatten && is_guarded(field));
+
     let mut names = Names::of(Named::Field);
     for SimpleObjectFieldGenerator { field, derived } in &processed_fields {
         if (field.skip || field.skip_output) && derived.is_none() {
@@ -190,7 +196,14 @@ fn expand(
             tags: &field.tags,
             override_from: field.override_from.as_deref(),
             requires_scopes: &field.requires_scopes,
+            federation: field.federation(),
         };
+        entry
+            .federation
+            .check(field.ident.as_ref(), &field.override_from)?;
+        if field.flatten {
+            entry.federation.refuse(ident, "A flattened field")?;
+        }
         // What a field costs only matters to a query.
         let complexity = field.complexity.as_ref().filter(|_| mode == Mode::Full);
         let in_code = field.flatten || !field.directives.is_empty() || complexity.is_some();
@@ -233,7 +246,10 @@ fn expand(
 
         if !tabled {
             schema_fields.push(if field.flatten {
-                register_flattened(&crate_name, &quote!(#ty), false)
+                match has_guarded_part && !is_guarded(field) {
+                    true => register_part(&crate_name, &quote!(#ty)),
+                    false => register_flattened(&crate_name, &quote!(#ty), false),
+                }
             } else {
                 entry.register(
                     &crate_name,
@@ -374,6 +390,7 @@ fn expand(
         subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
+        federation: object_args.federation(),
     };
     let complex = object_args
         .complex

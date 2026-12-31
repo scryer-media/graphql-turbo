@@ -79,7 +79,7 @@ pub mod __private {
 
 /// A GraphQL name.
 ///
-/// [Reference](https://spec.graphql.org/June2018/#Name).
+/// [Reference](https://spec.graphql.org/September2026/#Name).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Name(Arc<str>);
 
@@ -190,7 +190,7 @@ impl<'de> Deserialize<'de> for Name {
 /// stands for. JSON has no binaries, so a `Binary` only equals another one, and not the
 /// list of numbers that it is written as.
 ///
-/// [Reference](https://spec.graphql.org/June2018/#Value).
+/// [Reference](https://spec.graphql.org/September2026/#Value).
 #[derive(Clone, Debug, Default, Eq)]
 pub enum ConstValue {
     /// `null`.
@@ -458,7 +458,7 @@ impl Display for ConstValue {
 /// Attempting to serialize `Upload` or `Variable` will fail, and `Enum`,
 /// `Upload` and `Variable` cannot be deserialized.
 ///
-/// [Reference](https://spec.graphql.org/June2018/#Value).
+/// [Reference](https://spec.graphql.org/September2026/#Value).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Value {
     /// A variable, without the `$`.

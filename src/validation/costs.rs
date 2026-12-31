@@ -121,6 +121,7 @@ pub(super) fn calculate<'a>(
     let place = Place {
         ty: ctx.root_type(operation.node.ty),
         is_entity: false,
+        may_exempt: limits.exempt_introspection,
     };
     let measure = walk.selection_set(&operation.node.selection_set, place, Level::default())?;
     if let Some(err) = walk.refused_directives {
@@ -181,6 +182,10 @@ struct Place<'a> {
     /// Whether it is in the field `_entities`, whose objects answer for how long
     /// it may be cached.
     is_entity: bool,
+    /// Whether what is below `__schema` and `__type` costs nothing here: only at the root, as
+    /// a field in between can be a list, and multiply it. Always `false` without
+    /// [`Limits::exempt_introspection`].
+    may_exempt: bool,
 }
 
 /// How many selection sets are in each other.
@@ -234,8 +239,13 @@ struct Measure {
     depth: usize,
 }
 
-/// A fragment, the type its fields are of, and [`Place::is_entity`].
-type FragmentKey = (*const FragmentDefinition, Option<*const MetaType>, bool);
+/// A fragment, the type its fields are of, [`Place::is_entity`] and [`Place::may_exempt`].
+type FragmentKey = (
+    *const FragmentDefinition,
+    Option<*const MetaType>,
+    bool,
+    bool,
+);
 
 struct Walk<'a, 'w> {
     ctx: &'w VisitorContext<'a>,
@@ -302,6 +312,13 @@ impl<'a> Walk<'a, '_> {
             return Err(too_many_nested_selections(self.limits, selection_set.pos));
         }
         self.cache_object(place);
+        if selection_set.node.items.is_empty()
+            && self.ctx.registry.uses_cache_control
+            && let Some(ty) = place.ty
+        {
+            // No field says what the objects do that an interface can be.
+            self.cache(self.ctx.registry.cache_control_of_objects(ty, "__typename"));
+        }
 
         let aliases_before = self.aliases;
         let selections_before = self.selections;
@@ -378,6 +395,7 @@ impl<'a> Walk<'a, '_> {
             std::ptr::from_ref(fragment),
             place.ty.map(std::ptr::from_ref),
             place.is_entity,
+            place.may_exempt,
         );
         if let Some(measure) = self.fragments.get(&key).copied() {
             let aliases = self.aliases.saturating_add(measure.aliases);
@@ -493,7 +511,7 @@ impl<'a> Walk<'a, '_> {
             self.aliases = self.aliases.saturating_add(1);
         }
 
-        let has_selections = !node.selection_set.node.items.is_empty();
+        let has_selections = node.selection_set.node.is_given();
         let is_typename = node.name.node == "__typename";
         let meta_field = place
             .ty
@@ -516,12 +534,18 @@ impl<'a> Walk<'a, '_> {
             let inside = Place {
                 ty,
                 is_entity: ty.is_some_and(MetaType::is_entity_union),
+                may_exempt: false,
             };
             measure =
                 with_stack!(self.selection_set(&node.selection_set, inside, level.in_field()))?;
             measure.inside = measure.inside.in_field();
             measure.introspection_lists =
                 self.introspection_lists(field, place, measure.introspection_lists)?;
+            // No other field has these types, as no name of a schema begins like this.
+            if place.may_exempt && ty.is_some_and(|ty| matches!(ty.name(), "__Schema" | "__Type")) {
+                measure.depth = 0;
+                measure.complexity = 0;
+            }
         }
         measure.directives = self.nested_directives(field, measure.directives);
         if is_typename {
@@ -778,6 +802,7 @@ mod tests {
         looked_at: u32::MAX,
         walk_least: usize::MAX,
         walk_per_entry: usize::MAX,
+        exempt_introspection: false,
         #[cfg(feature = "incremental-delivery")]
         label_bytes: usize::MAX,
         aliases: None,
@@ -845,6 +870,22 @@ mod tests {
             }"#,
             7 * 5 + 2,
         );
+    }
+
+    #[test]
+    fn an_empty_selection_set_is_a_level() {
+        check_complexity("{ obj {} }", 1);
+        check_complexity("{ simpleObjs(count: 7) {} }", 2);
+        check_complexity("{}", 0);
+        check_depth("{ obj { c {} } }", 2);
+        check_depth("{}", 0);
+        let limits = Limits {
+            recursive_depth: 1,
+            ..NO_LIMITS
+        };
+        assert!(costs_of("{ obj {} }", None, &limits).is_ok());
+        let err = costs_of("{ obj { c {} } }", None, &limits).err().unwrap();
+        assert_eq!(err.code, Some(ErrorCode::RecursionLimitExceeded));
     }
 
     #[test]

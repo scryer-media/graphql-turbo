@@ -6,10 +6,12 @@ use std::{fmt::Debug, ops::AsyncFnOnce, sync::Arc};
 use futures_util::{future::BoxFuture, stream::BoxStream};
 
 use crate::{
-    Context, CustomDirectiveFactory, Data, Executor, ID, InputValueError, Response, ServerError,
-    TypeDirective, Value,
+    Context, CustomDirective, CustomDirectiveFactory, Data, Executor, ID, InputValueError,
+    Response, ServerError, TypeDirective, Value,
     dynamic::{
-        DynamicRequest, FieldFuture, ResolverContext, Scalar, SchemaError, TypeRef, Union,
+        DirectiveDefinition, DynamicRequest, FieldFuture, ObjectAccessor, ResolverContext, Scalar,
+        SchemaError, TypeRef, Union,
+        directive::Executable,
         field::BoxResolverFn,
         scalar::{BuiltIn, NATIVE},
         seam::{EntityResolver, Types},
@@ -65,6 +67,74 @@ impl SchemaBuilder {
     #[must_use]
     pub fn type_directive(mut self, directive: impl TypeDirective + Send + Sync + 'static) -> Self {
         self.directives.push(Box::new(directive));
+        self
+    }
+
+    /// Register a directive that queries can use, which runs around the resolvers of the
+    /// fields that have it. Its definition is made while the program runs. One that is made
+    /// with `#[Directive]` is for [`directive`](Self::directive).
+    ///
+    /// `make` gets the arguments that a field has for it, as a resolver gets those of a
+    /// field: with the defaults, and once the validators have seen them. It returns what runs
+    /// for that field, or the error of the field.
+    ///
+    /// A directive runs on fields, so the definition needs the location
+    /// [`FIELD`](super::DirectiveLocation::FIELD). It can have others too. An operation can
+    /// have the directive there, and it is checked, but nothing runs for it: that is for an
+    /// extension which reads the document. With a location of the schema, a
+    /// [`Directive`](super::Directive) can use it as well.
+    ///
+    /// The schema can have only one of a name: [`finish`](Self::finish) returns
+    /// the error.
+    ///
+    /// ```
+    /// use graphql_turbo::{
+    ///     BoxFuture, Context, CustomDirective, ResolveFut, ServerResult, Value, dynamic::*, value,
+    /// };
+    ///
+    /// struct Prefix(String);
+    ///
+    /// impl CustomDirective for Prefix {
+    ///     fn resolve_field<'a>(
+    ///         &'a self,
+    ///         _ctx: &'a Context<'_>,
+    ///         resolve: ResolveFut<'a>,
+    ///     ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+    ///         Box::pin(async move {
+    ///             Ok(match resolve.await? {
+    ///                 Some(Value::String(text)) => Some(format!("{}{text}", self.0).into()),
+    ///                 value => value,
+    ///             })
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let prefix = DirectiveDefinition::new("prefix")
+    ///     .argument(InputValue::new("with", TypeRef::named_nn(TypeRef::STRING)))
+    ///     .location(DirectiveLocation::FIELD);
+    /// let name = Field::new("name", TypeRef::named(TypeRef::STRING), |_| {
+    ///     FieldFuture::from_value(Some("Ann".into()))
+    /// });
+    /// let schema = Schema::build("Query", None, None)
+    ///     .register(Object::new("Query").field(name))
+    ///     .executable_directive(prefix, |arguments| {
+    ///         let with = arguments.try_get("with")?;
+    ///         Ok(Prefix(with.string()?.to_owned()))
+    ///     })
+    ///     .finish()?;
+    /// let response = schema.execute(r#"{ name @prefix(with: "Dr. ") }"#).await;
+    /// assert_eq!(response.data, value!({ "name": "Dr. Ann" }));
+    /// # Ok::<_, SchemaError>(())
+    /// # }).unwrap();
+    /// ```
+    #[must_use]
+    pub fn executable_directive<F, D>(mut self, definition: DirectiveDefinition, make: F) -> Self
+    where
+        F: Fn(ObjectAccessor<'_>) -> crate::Result<D> + Send + Sync + 'static,
+        D: CustomDirective,
+    {
+        self.add_directive(Box::new(Executable { definition, make }));
         self
     }
 

@@ -633,6 +633,56 @@ fn skip_and_include() {
     check("{ node @include(if: false) { id } }", r#"{"data":{}}"#);
 }
 
+/// An object that is asked for with `{}` is resolved, and is an empty one.
+#[test]
+fn empty_selection_sets() {
+    for (query, expected) in [
+        ("{}", r#"{"data":{}}"#),
+        ("mutation {}", r#"{"data":{}}"#),
+        ("{ node {} }", r#"{"data":{"node":{}}}"#),
+        (
+            "{ node { nodes {} nodesOpt {} nested {} nodeOpt {} } }",
+            r#"{"data":{"node":{"nodes":[{},{}],"nodesOpt":[{},null,{}],"nested":[[{}],[{},{}]],"nodeOpt":{}}}}"#,
+        ),
+        (
+            "{ pets {} any {} }",
+            r#"{"data":{"pets":[{},{}],"any":[{},{}]}}"#,
+        ),
+        (
+            "{ __schema {} __type(name: \"Node\") {} }",
+            r#"{"data":{"__schema":{},"__type":{}}}"#,
+        ),
+        (
+            "{ node { ... {} ... on Node {} } }",
+            r#"{"data":{"node":{}}}"#,
+        ),
+        (
+            "{ node { ...F id } ...G } fragment F on Node {} fragment G on Query {}",
+            r#"{"data":{"node":{"id":1}}}"#,
+        ),
+        ("{ node {} node { id } }", r#"{"data":{"node":{"id":1}}}"#),
+        ("{ node { id } node {} }", r#"{"data":{"node":{"id":1}}}"#),
+        ("{ node @include(if: true) {} }", r#"{"data":{"node":{}}}"#),
+        ("{ node @skip(if: true) {} }", r#"{"data":{}}"#),
+        (
+            "{ node { ... @skip(if: true) {} a: nodeOpt @skip(if: false) {} } }",
+            r#"{"data":{"node":{"a":{}}}}"#,
+        ),
+    ] {
+        check(query, expected);
+    }
+    for (skip, expected) in [
+        (true, r#"{"data":{"pets":[{},{}]}}"#),
+        (false, r#"{"data":{"node":{},"pets":[{},{}]}}"#),
+    ] {
+        let request = Request::new("query($s: Boolean!) { node @skip(if: $s) {} pets {} }");
+        check(
+            request.variables(Variables::from_value(value!({ "s": skip }))),
+            expected,
+        );
+    }
+}
+
 #[test]
 fn typename() {
     check(

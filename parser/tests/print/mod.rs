@@ -95,13 +95,15 @@ fn type_condition(condition: &Positioned<TypeCondition>) -> String {
 
 fn selection_set(set: &Positioned<SelectionSet>) -> String {
     let items = join(set.node.items.iter().map(selection));
-    match items.is_empty() {
+    match (set.node.is_given(), items.is_empty()) {
         // The one of a field that has none.
-        true => {
+        (false, _) => {
             assert_eq!(set.pos, Default::default());
+            assert!(items.is_empty());
             items
         }
-        false => format!("{{@{} {items}}}", set.pos),
+        (true, true) => format!("{{@{}}}", set.pos),
+        (true, false) => format!("{{@{} {items}}}", set.pos),
     }
 }
 

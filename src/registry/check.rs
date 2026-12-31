@@ -33,7 +33,9 @@ pub enum SchemaError {
     },
     /// A type has two fields, or enum values, of one name, a field has two such
     /// arguments, or the schema two such directives. The fields of a type are also
-    /// those of its `ComplexObject` and what is flattened or merged into it.
+    /// those of its `ComplexObject` and what is flattened or merged into it. One of the
+    /// directives can be that which the SDL for federation imports for an attribute such
+    /// as `cost`.
     Duplicate {
         /// The second of them.
         at: String,
@@ -318,6 +320,13 @@ pub enum SchemaError {
         /// The most that it can be given.
         most: usize,
     },
+    /// The builder says that no event of a subscription is resolved at a time, or too many.
+    EventsAtOnce {
+        /// What `subscription_events_at_once` was given.
+        value: usize,
+        /// The most that it can be given.
+        most: usize,
+    },
 }
 
 // As the text says, since `unwrap` shows this. A derived one is `#[inline]`, so
@@ -512,6 +521,10 @@ impl Display for SchemaError {
                 "The limit {} is {value}, and can be {most} at most",
                 limit.as_str()
             ),
+            Self::EventsAtOnce { value, most } => write!(
+                f,
+                "The number of events of a subscription at once is {value}, and can be 1 to {most}"
+            ),
         }
     }
 }
@@ -558,6 +571,10 @@ impl Registry {
                 return Err(SchemaError::NoLocations { at: at.to_string() });
             }
             self.check_arguments(at, &directive.args)?;
+        }
+        if let Some(name) = self.imported_twice() {
+            let at = SchemaCoordinate::Directive(name).to_string();
+            return Err(SchemaError::Duplicate { at });
         }
         for (name, ty) in &self.types {
             if !is_of_introspection(name) {

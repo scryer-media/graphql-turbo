@@ -168,8 +168,19 @@ impl Cursor<'_> {
         list: impl Fn(&mut Lists) -> &mut Unfinished<T>,
         item: impl Fn(&mut Self) -> Result<T>,
     ) -> Result<C> {
-        let start = list(&mut self.lists).len();
         self.expect(open)?;
+        self.items_until(close, list, item)
+    }
+
+    /// The rest of such a list after what opens it: one item or more, and `close`.
+    #[inline]
+    fn items_until<T, C: FromIterator<T>>(
+        &mut self,
+        close: u8,
+        list: impl Fn(&mut Lists) -> &mut Unfinished<T>,
+        item: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<C> {
+        let start = list(&mut self.lists).len();
         loop {
             let counted = self.count_item()?;
             let item = item(self)?;

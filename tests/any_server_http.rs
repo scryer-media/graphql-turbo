@@ -44,6 +44,10 @@ impl Query {
         Err("no".into())
     }
 
+    async fn must_not_fail(&self) -> graphql_turbo::Result<i32> {
+        Err("no".into())
+    }
+
     async fn shares(&self, ctx: &Context<'_>) -> i32 {
         ctx.insert_http_header("cache-control", "public, max-age=60");
         1
@@ -461,6 +465,156 @@ fn a_server_can_keep_the_old_status() {
         (status, content_type.as_str()),
         (200, "application/json; charset=utf-8")
     );
+}
+
+/// The status, and whether there is `data` and `errors`.
+fn outcome(options: &RequestOptions, accept: &str, body: &str) -> (u16, bool, bool) {
+    let request = Request::post("/")
+        .header("content-type", JSON)
+        .header("accept", accept);
+    let (status, body) = read(server().options(options.clone()).answer(request, body));
+    let has = |name| body.contains(name);
+    (status, has(r#""data":"#), has(r#""errors":"#))
+}
+
+#[test]
+fn a_partial_success_can_have_a_status_of_its_own() {
+    const PREFERS_JSON: &str = "application/json, application/graphql-response+json;q=0.9";
+    let off = RequestOptions::default();
+    let on = RequestOptions::default().partial_success_status(true);
+    let with_legacy = on.clone().legacy_status(true);
+    let partial = r#"{"query":"{ value fails }"}"#;
+    let null = r#"{"query":"{ mustNotFail }"}"#;
+    for (options, accept, body, status) in [
+        (&on, ACCEPT_NEW, partial, 294),
+        // The specification has this status also if `data` is `null`.
+        (&on, ACCEPT_NEW, null, 294),
+        (&with_legacy, ACCEPT_NEW, partial, 294),
+        (&on, JSON, partial, 200),
+        (&on, "*/*", partial, 200),
+        (&on, PREFERS_JSON, partial, 200),
+        (&with_legacy, JSON, partial, 200),
+        (&off, ACCEPT_NEW, partial, 200),
+        (&off, ACCEPT_NEW, null, 200),
+    ] {
+        assert_eq!(
+            outcome(options, accept, body),
+            (status, true, true),
+            "{accept} {body}"
+        );
+    }
+    // Only one of the two is there.
+    let ok = outcome(&on, ACCEPT_NEW, r#"{"query":"{ value }"}"#);
+    assert_eq!(ok, (200, true, false));
+    let refused = outcome(&on, ACCEPT_NEW, r#"{"query":"{ no }"}"#);
+    assert_eq!(refused, (422, false, true));
+    // Each of a list has its own outcome.
+    let list = outcome(&on, ACCEPT_NEW, r#"[{"query":"{ fails }"}]"#);
+    assert_eq!(list, (200, true, true));
+
+    let get = |options, accept| {
+        let request = Request::get("/?query=%7Bfails%7D")
+            .header("accept", accept)
+            .header("x-graphql-turbo-preflight", "1");
+        server().options(options).answer(request, "")
+    };
+    let answer = get(on.clone(), ACCEPT_NEW);
+    assert_eq!(answer.status(), 294);
+    assert_eq!(answer.headers()["cache-control"], "no-store");
+    // The response is a part of the body here.
+    assert_eq!(get(on, MIXED).status(), 200);
+}
+
+#[test]
+fn a_persisted_query_that_is_missing_can_have_the_status_of_an_error() {
+    let hash = "0".repeat(64);
+    let body =
+        format!(r#"{{"extensions":{{"persistedQuery":{{"version":1,"sha256Hash":"{hash}"}}}}}}"#);
+    let off = RequestOptions::default();
+    let on = RequestOptions::default().persisted_query_status(true);
+    let with_legacy = on.clone().legacy_status(true);
+    #[cfg_attr(not(feature = "persisted-queries"), allow(unused_mut))]
+    let mut servers = vec![(server(), "PERSISTED_QUERY_NOT_SUPPORTED")];
+    #[cfg(feature = "persisted-queries")]
+    {
+        use graphql_turbo::persisted_queries::PersistedQueries;
+        let schema = Schema::build(Query, Mutation, Numbers)
+            .persisted_queries(PersistedQueries::Automatic { store: None })
+            .finish()
+            .unwrap();
+        servers.push((Server::new(schema), "PERSISTED_QUERY_NOT_FOUND"));
+    }
+    for (mut server, code) in servers {
+        for (options, accept, status, content_type) in [
+            (&off, ACCEPT_NEW, 200, ACCEPT_NEW),
+            (&off, JSON, 200, JSON),
+            (&off, "*/*", 200, JSON),
+            (&on, ACCEPT_NEW, 422, ACCEPT_NEW),
+            (&on, JSON, 422, JSON),
+            (&on, "*/*", 422, ACCEPT_NEW),
+            (&with_legacy, ACCEPT_NEW, 422, ACCEPT_NEW),
+            (&with_legacy, JSON, 200, JSON),
+        ] {
+            server.options = options.clone();
+            let request = Request::post("/")
+                .header("content-type", JSON)
+                .header("accept", accept);
+            let response = server.answer(request, &body);
+            assert_eq!(response.status(), status, "{code} {accept}");
+            let headers = response.headers();
+            let content_type = format!("{content_type}; charset=utf-8");
+            assert_eq!(headers["content-type"], content_type, "{code} {accept}");
+            // It is there once the client sent it.
+            assert_eq!(
+                headers["cache-control"],
+                "private, no-cache, must-revalidate"
+            );
+            assert!(response.body().contains(code), "{}", response.body());
+        }
+    }
+}
+
+/// The server does not send the body, but its length.
+#[test]
+fn head_has_the_answer_of_get() {
+    let options = RequestOptions::default()
+        .allow_head(true)
+        .conditional_get(true);
+    let answer = |options: &RequestOptions, method: &str, query: &str, tag: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("/?query={query}"))
+            .header("x-graphql-turbo-preflight", "1");
+        if let Some(tag) = tag {
+            request = request.header("if-none-match", tag);
+        }
+        server().options(options.clone()).answer(request, "")
+    };
+    for (query, status) in [
+        ("%7Bcached%7D", 200),
+        ("%7Bsets%7D", 200),
+        ("%7Bfails%7D", 200),
+        ("%7Bno%7D", 422),
+        ("%7B", 400),
+        ("mutation%7Bchange%7D", 405),
+    ] {
+        let get = answer(&options, "GET", query, None);
+        let head = answer(&options, "HEAD", query, None);
+        assert_eq!(head.status(), status, "{query}");
+        assert_eq!(head.status(), get.status(), "{query}");
+        assert_eq!(head.headers(), get.headers(), "{query}");
+        assert_eq!(head.body(), get.body(), "{query}");
+    }
+    let head = answer(&options, "HEAD", "%7Bcached%7D", None);
+    let tag = head.headers()["etag"].to_str().unwrap();
+    let again = answer(&options, "HEAD", "%7Bcached%7D", Some(tag));
+    assert_eq!(again.status(), 304);
+
+    let refused = answer(&RequestOptions::default(), "HEAD", "%7Bcached%7D", None);
+    assert_eq!(refused.status(), 405);
+    let request = Request::head("/?query=%7Bcached%7D");
+    let refused = server().options(options).answer(request, "");
+    assert_eq!(refused.status(), 400);
 }
 
 /// These are held to before there is a request that could have a mode.

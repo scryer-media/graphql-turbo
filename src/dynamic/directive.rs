@@ -3,21 +3,25 @@
 
 use std::borrow::Cow;
 
-use super::{InputValue, insert};
+use super::{InputValue, ObjectAccessor, insert, read::read_directive_arguments};
 use crate::hash::IndexMap;
 use crate::{
-    TypeDirective, Value,
+    ContextDirective, CustomDirective, CustomDirectiveFactory, ServerResult, TypeDirective, Value,
+    parser::types,
     registry::{
         __DirectiveLocation, Deprecation, MetaDirective, MetaDirectiveInvocation, Registry,
         SchemaCoordinate, SchemaError, Text,
     },
 };
 
-/// The definition of a directive that types, fields, values and so on can have.
+/// The definition of a directive that types, fields, values and so on can have, or the
+/// fields of an operation.
 ///
-/// Register it with [`SchemaBuilder::type_directive`](super::SchemaBuilder::type_directive),
-/// which also takes one that is made with `#[TypeDirective]`. A [`Directive`] uses
-/// it.
+/// Register one for the schema with
+/// [`SchemaBuilder::type_directive`](super::SchemaBuilder::type_directive), which also takes
+/// one that is made with `#[TypeDirective]`. A [`Directive`] uses it. Register one for
+/// operations with
+/// [`SchemaBuilder::executable_directive`](super::SchemaBuilder::executable_directive).
 ///
 /// # Examples
 ///
@@ -134,6 +138,38 @@ impl TypeDirective for DirectiveDefinition {
             visible: self.visible,
             composable: self.composable.clone(),
         });
+    }
+}
+
+/// A directive that operations can use, and what makes the one that runs for a field.
+pub(super) struct Executable<F> {
+    pub definition: DirectiveDefinition,
+    pub make: F,
+}
+
+impl<F, D> CustomDirectiveFactory for Executable<F>
+where
+    F: Fn(ObjectAccessor<'_>) -> crate::Result<D> + Send + Sync + 'static,
+    D: CustomDirective,
+{
+    fn name(&self) -> Cow<'static, str> {
+        self.definition.name.clone()
+    }
+
+    fn register(&self, registry: &mut Registry) {
+        TypeDirective::register(&self.definition, registry);
+    }
+
+    fn create(
+        &self,
+        ctx: &ContextDirective<'_>,
+        _directive: &types::Directive,
+    ) -> ServerResult<Box<dyn CustomDirective>> {
+        let arguments = read_directive_arguments(ctx, &self.definition.arguments)?;
+        match (self.make)(arguments) {
+            Ok(directive) => Ok(Box::new(directive)),
+            Err(error) => Err(ctx.set_error_path(error.into_server_error(ctx.item.pos))),
+        }
     }
 }
 
