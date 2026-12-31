@@ -185,6 +185,11 @@ impl Query {
         Some(ran(ctx))
     }
 
+    async fn list(&self, ctx: &Context<'_>, _filter: Option<Filter>) -> Option<Vec<i32>> {
+        ran(ctx);
+        Some(vec![1, 2])
+    }
+
     async fn by(&self, ctx: &Context<'_>, _by: By) -> Option<i32> {
         Some(ran(ctx))
     }
@@ -920,9 +925,67 @@ async fn with_an_extension() {
     assert_eq!(told.0.load(Ordering::Relaxed), 1);
 }
 
+/// The error of a deferred field is in the part that has the field. A list that a guard
+/// refuses is never there, so nothing of it comes later.
+#[cfg(feature = "incremental-delivery")]
+#[tokio::test]
+async fn a_field_that_is_left_for_later() {
+    let literal = "{ __typename ... @defer { find(filter: { secret: true }) } }";
+    let variable = "query($it: Filter) { __typename ... @defer { find(filter: $it) } }";
+    let list = "{ list(filter: { secret: true }) @stream(initialCount: 1) }";
+    let told = r#"{"data":{"__typename":"Query"},"pending":[{"id":"0","path":[]}],"hasNext":true}"#;
+    let first = r#"{"data":{"list":[1]},"pending":[{"id":"0","path":["list"]}],"hasNext":true}"#;
+    let part = |rest: &str| {
+        format!(
+            r#"{{"incremental":[{{"id":"0",{rest}}}],"completed":[{{"id":"0"}}],"hasNext":false}}"#
+        )
+    };
+    let error = |query: &str, field: &str| {
+        let column = query.find(&format!("{field}(")).unwrap() + 1;
+        format!(
+            r#"[{{"message":"no secret","locations":[{{"line":1,"column":{column}}}],"path":["{field}"]}}]"#
+        )
+    };
+    let deferred = |query| {
+        let errors = error(query, "find");
+        let refused = part(&format!(r#""data":{{"find":null}},"errors":{errors}"#));
+        let answered = part(r#""data":{"find":1}"#);
+        (
+            vec![told.to_owned(), refused],
+            vec![told.to_owned(), answered],
+            &["ask type", "ask secret", "ask field", "resolve"][..],
+        )
+    };
+    let errors = error(list, "list");
+    let streamed = (
+        vec![format!(r#"{{"errors":{errors},"data":{{"list":null}}}}"#)],
+        vec![first.to_owned(), part(r#""items":[2]"#)],
+        &["ask type", "ask secret", "resolve"][..],
+    );
+    let schema = schema();
+    for (query, (refused, answered, all)) in [
+        (literal, deferred(literal)),
+        (variable, deferred(variable)),
+        (list, streamed),
+    ] {
+        for (refuses, expected, asked) in [("secret", refused, 2), ("", answered, all.len())] {
+            let log = Log::default();
+            let variables = value!({ "it": { "secret": true } });
+            let request = Request::new(query)
+                .variables(Variables::from_value(variables))
+                .data(log.clone())
+                .data(Refuses(refuses));
+            let responses = schema.execute_stream(request.accept_parts());
+            let json = responses.map(|response| serde_json::to_string(&response).unwrap());
+            assert_eq!(json.collect::<Vec<_>>().await, expected, "{query}");
+            assert_eq!(log.take(), all[..asked], "{query}");
+        }
+    }
+}
+
 #[cfg(feature = "dynamic-schema")]
 mod with_a_dynamic_schema {
-    use graphql_turbo::dynamic::*;
+    use graphql_turbo::{Variables, dynamic::*, value};
 
     use super::{Ask, Log, Refuses, StreamExt, ran, stream, strings};
 
@@ -1012,9 +1075,34 @@ mod with_a_dynamic_schema {
         assert_eq!(log.take(), strings(&["ask object", "resolve"]));
     }
 
+    /// These are asked in this order, and one that refuses is the last one. The resolver runs
+    /// if none does.
+    async fn check(query: &str, variables: graphql_turbo::Value, asked: &[&'static str]) {
+        let schema = schema();
+        let mut all: Vec<_> = asked.iter().map(|name| format!("ask {name}")).collect();
+        let request = |log: &Log, refuses| {
+            graphql_turbo::Request::new(query)
+                .variables(Variables::from_value(variables.clone()))
+                .data(log.clone())
+                .data(Refuses(refuses))
+        };
+        for (at, refuses) in asked.iter().enumerate() {
+            let log = Log::default();
+            let responses = schema.execute_stream(request(&log, refuses));
+            let responses: Vec<_> = responses.collect().await;
+            assert_eq!(log.take(), all[..=at], "{query}");
+            assert_eq!(responses.len(), 1);
+            assert_eq!(responses[0].errors[0].message, format!("no {refuses}"));
+        }
+        let log = Log::default();
+        let responses: Vec<_> = schema.execute_stream(request(&log, "")).collect().await;
+        assert_eq!(responses[0].errors, [], "{query}");
+        all.push("resolve".to_owned());
+        assert_eq!(log.take(), all, "{query}");
+    }
+
     #[tokio::test]
     async fn a_field_and_a_subscription() {
-        let schema = schema();
         for (query, asked) in [
             (r#"{ find(filter: { name: "a" }) }"#, &["type", "field"][..]),
             (
@@ -1027,23 +1115,44 @@ mod with_a_dynamic_schema {
                 &["type", "secret", "second", "field"],
             ),
         ] {
-            let mut all: Vec<_> = asked.iter().map(|name| format!("ask {name}")).collect();
-            for (at, refuses) in asked.iter().enumerate() {
-                let log = Log::default();
-                let request = graphql_turbo::Request::new(query);
-                let request = request.data(log.clone()).data(Refuses(refuses));
-                let responses: Vec<_> = schema.execute_stream(request).collect().await;
-                assert_eq!(log.take(), all[..=at], "{query}");
-                assert_eq!(responses.len(), 1);
-                assert_eq!(responses[0].errors[0].message, format!("no {refuses}"));
-            }
-            let log = Log::default();
-            let request = graphql_turbo::Request::new(query);
-            let request = request.data(log.clone()).data(Refuses(""));
-            let responses: Vec<_> = schema.execute_stream(request).collect().await;
-            assert_eq!(responses[0].errors, [], "{query}");
-            all.extend(strings(&["resolve"]));
-            assert_eq!(log.take(), all, "{query}");
+            check(query, value!({}), asked).await;
+        }
+    }
+
+    /// What a variable or its default has is as if it was written there. One that is left
+    /// out gives nothing.
+    #[tokio::test]
+    async fn variables() {
+        let whole = "query($it: Filter) { find(filter: $it) }";
+        let with_default = "query($it: Filter = { inner: { secret: 1 } }) { find(filter: $it) }";
+        let one = "query($it: Int) { find(filter: { secret: $it }) }";
+        let argument = "query($it: Int) { find(most: $it) }";
+        let argument_with_default = "query($it: Int = 5) { find(most: $it) }";
+        let event = "subscription($it: Filter) { events(filter: $it) }";
+        let open = &["type", "field"][..];
+        let guarded = &["type", "secret", "second", "field"][..];
+        let of_argument = &["type", "argument", "field"][..];
+        for (query, variables, asked) in [
+            (
+                whole,
+                value!({ "it": { "all": [{ "inner": { "secret": 1 } }] } }),
+                guarded,
+            ),
+            (whole, value!({ "it": { "all": [{ "name": "a" }] } }), open),
+            (whole, value!({ "it": null }), open),
+            (whole, value!({}), open),
+            (with_default, value!({}), guarded),
+            (with_default, value!({ "it": { "name": "a" } }), open),
+            (one, value!({ "it": 1 }), guarded),
+            (one, value!({ "it": null }), guarded),
+            (one, value!({}), open),
+            (argument, value!({ "it": 1 }), of_argument),
+            (argument, value!({}), open),
+            (argument_with_default, value!({}), of_argument),
+            (event, value!({ "it": { "secret": 1 } }), guarded),
+            (event, value!({}), open),
+        ] {
+            check(query, variables, asked).await;
         }
     }
 }
