@@ -44,6 +44,7 @@ use crate::{
     http::Room,
     int_width::InputRules,
     introspection::KnownSchema,
+    parser::__private::plan::Plan,
     parser::types::{
         Directive, Field, FragmentDefinition, FragmentSpread, Selection, SelectionSet,
         TypeCondition,
@@ -89,6 +90,8 @@ pub(crate) struct Seldom {
     pub(crate) introspection_mode: IntrospectionMode,
     /// See [`QueryEnvInner::has_many_fields`].
     pub(crate) has_many_fields: bool,
+    /// See [`QueryEnvInner::tracks_plans`].
+    pub(crate) tracks_plans: bool,
     /// Whether a resolver of a dynamic schema is called without all of the rules having
     /// looked at the values. They do not in the fast mode, and an extension may answer for
     /// them.
@@ -124,6 +127,23 @@ pub(crate) struct Found {
     /// The headers that the resolvers set.
     http_headers: Mutex<http::HeaderMap>,
     known_inputs: KnownInputs,
+    known_plans: Mutex<KnownPlans>,
+}
+
+/// The plans that a request counted, if it has to. It has the operation that these are part
+/// of, so each stays where it is.
+#[derive(Default)]
+pub(crate) struct KnownPlans(HashSet<usize>);
+
+impl KnownPlans {
+    /// Whether it was not counted before.
+    pub(crate) fn insert(&mut self, plan: &Plan) -> bool {
+        self.0.insert(std::ptr::from_ref(plan).addr())
+    }
+
+    pub(crate) fn remove(&mut self, plan: &Plan) {
+        self.0.remove(&std::ptr::from_ref(plan).addr());
+    }
 }
 
 #[derive(Clone)]
@@ -162,6 +182,16 @@ impl QueryEnvInner {
         self.seldom
             .as_deref()
             .is_some_and(|seldom| seldom.has_many_fields)
+    }
+
+    /// Whether it has to count the plans that other requests made. The operation has them
+    /// already, so a request with few selections for the types that there are cannot run too
+    /// many of them, and does not look.
+    #[inline]
+    pub(crate) fn tracks_plans(&self) -> bool {
+        self.seldom
+            .as_deref()
+            .is_some_and(|seldom| seldom.tracks_plans)
     }
 }
 
@@ -228,6 +258,13 @@ impl QueryEnv {
     /// Which guarded input fields there are in the variables that were looked into.
     pub(crate) fn known_inputs(&self) -> &KnownInputs {
         &self.found.get_or_init(Default::default).known_inputs
+    }
+
+    /// The plans that are counted already, also after a panic.
+    pub(crate) fn known_plans(&self) -> MutexGuard<'_, KnownPlans> {
+        let found = self.found.get_or_init(Default::default);
+        let plans = found.known_plans.lock();
+        plans.unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Starts the answer to an event. It is of the same request, but has neither the
@@ -367,13 +404,10 @@ impl QueryEnv {
             .add_error(self.counters(), &self.limits, error);
     }
 
-    /// Notes the error that ends a part of an answer, as there may be many parts. That of the
-    /// first response, or of an event, is the only one of its kind.
-    #[cfg(feature = "incremental-delivery")]
+    /// Notes the error that ends an answer or a part of one. It goes into the response like
+    /// that of a field, and a batch or an answer in parts can have many.
     pub(crate) fn note_failure(&self, error: &ServerError) {
-        if self.1.is_some() && self.is_in_parts() {
-            self.counters().note_error(error);
-        }
+        self.counters().note_last_error(error, &self.limits);
     }
 
     /// The response for what an operation came to, or a part of one, which has its own errors.
@@ -381,7 +415,6 @@ impl QueryEnv {
         let mut response = match result {
             Ok(value) => Response::new(value),
             Err(err) => {
-                #[cfg(feature = "incremental-delivery")]
                 self.note_failure(&err);
                 Response::from_errors(vec![err])
             }
@@ -415,6 +448,9 @@ impl QueryEnv {
     pub(crate) fn finish_event(&self, response: &mut Response, uncounted: usize) {
         let (limits, operation) = (&self.limits, &self.0.prepared);
         let event = self.answer();
+        for error in &response.errors {
+            event.counters.note_last_error(error, limits);
+        }
         event.finish(
             response,
             uncounted,
@@ -953,13 +989,17 @@ impl Argument {
         value: Result<Supplied<'_>, Box<ServerError>>,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
-        if self.is_absent
-            && let Some(default) = default
-        {
-            return Ok((self.pos, default()));
-        }
         match value {
             Ok(mut value) => {
+                if self.is_absent
+                    && let Some(default) = default
+                {
+                    // It takes as much room as one that is given.
+                    return match value.spend_room(size_of::<T>(), 1) {
+                        Some(err) => Err(*self.refused(err)),
+                        None => Ok((self.pos, default())),
+                    };
+                }
                 if let Some(err) = value.spend_argument(size_of::<T>()) {
                     return Err(*self.refused(err));
                 }
@@ -1013,6 +1053,21 @@ impl QueryEnv {
         let values = into.values();
         let variable = |name: &str, pos| self.var_value(values, name, pos);
         argument.find_into(value, Some(self), &variable, into)
+    }
+
+    /// Counts the default of an argument that the query leaves out, before it is made. It
+    /// has this `weight` if that is more than one. The error is at `pos`.
+    #[cfg(feature = "resolvers")]
+    #[inline]
+    fn spend_default(
+        values: &Values<'_>,
+        weight: Option<usize>,
+        pos: Pos,
+    ) -> Option<Box<ServerError>> {
+        match values.add(weight?) {
+            Some(_) => None,
+            None => Some(Box::new(values.error(Some(pos)))),
+        }
     }
 
     /// The value of a variable, without looking whether there is to be one.
@@ -1282,8 +1337,29 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         argument: &mut Argument,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
         let rules = self.input_rules();
-        self.query_env
-            .argument(values, &self.item.node.arguments, name, rules, argument)
+        let arguments = &self.item.node.arguments;
+        let value = self
+            .query_env
+            .argument(values, arguments, name, rules, argument)?;
+        if argument.is_absent()
+            && let Some(err) = self.spend_default(values, name)
+        {
+            return Err(err);
+        }
+        Ok(value)
+    }
+
+    /// Counts the default of an argument that is left out. There is an error if there may not
+    /// be as many values. One that has no default counts for nothing here.
+    #[inline]
+    pub(crate) fn spend_default(
+        &self,
+        values: &Values<'_>,
+        name: &str,
+    ) -> Option<Box<ServerError>> {
+        let field = self.item.node.name.node.as_str();
+        let weight = self.schema_env.defaults.of_field(field, name);
+        QueryEnv::spend_default(values, weight, self.item.pos)
     }
 
     /// The same, but the value is put into one that is absent. The `argument` has entered
@@ -1435,8 +1511,18 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
         argument: &mut Argument,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
         let rules = self.input_rules();
-        self.query_env
-            .argument(values, &self.item.node.arguments, name, rules, argument)
+        let arguments = &self.item.node.arguments;
+        let value = self
+            .query_env
+            .argument(values, arguments, name, rules, argument)?;
+        if argument.is_absent() {
+            let directive = self.item.node.name.node.as_str();
+            let weight = self.schema_env.defaults.of_directive(directive, name);
+            if let Some(err) = QueryEnv::spend_default(values, weight, self.item.pos) {
+                return Err(err);
+            }
+        }
+        Ok(value)
     }
 
     /// Whether the request has a value for an argument, which may be `null`. One that names

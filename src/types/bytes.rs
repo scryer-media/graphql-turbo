@@ -6,6 +6,8 @@ use std::fmt;
 #[cfg(feature = "resolvers")]
 use base64_simd::{Base64, STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 
+use graphql_turbo_value::__private::take_room;
+
 use super::native::{NativeScalar, native_error, native_scalar, native_text, parse_text};
 #[cfg(not(feature = "resolvers"))]
 use crate::schema_only::base64::{Base64, STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -124,14 +126,25 @@ impl Bytes {
     }
 }
 
-/// The text of the bytes.
+/// How long the text is with its quotes.
+const fn text_len(bytes: &[u8]) -> usize {
+    bytes.len().div_ceil(3).saturating_mul(4).saturating_add(2)
+}
+
+/// The text of the bytes. There is none if it is longer than a response may be.
 pub(crate) fn encode(bytes: &[u8]) -> String {
+    if !take_room(text_len(bytes)) {
+        return String::new();
+    }
     STANDARD.encode_to_string(bytes)
 }
 
-/// Appends the text with its quotes.
+/// Appends the text with its quotes, or nothing if it is longer than a response may be.
 #[cfg(feature = "resolvers")]
 pub(crate) fn write(bytes: &[u8], out: &mut JsonWriter) {
+    if !take_room(text_len(bytes)) {
+        return;
+    }
     let out = out.text_mut();
     out.push(b'"');
     STANDARD.encode_append(bytes, out);

@@ -260,23 +260,25 @@ fn read_error(err: &engine::Error, json: &[u8]) -> Error {
 /// When the value has something in it that JSON has not, such as a float that is
 /// infinite or not a number.
 pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
-    check_finite(value)?;
+    check_writable(value)?;
     engine::to_vec(value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
-/// The libraries write `null` for a float that JSON has no text for.
-fn check_finite<T: Serialize + ?Sized>(value: &T) -> Result<()> {
-    if crate::finite::is_finite(value) {
+/// The libraries write `null` for a float that JSON has no text for, and all that there is
+/// also if there is no room for it.
+fn check_writable<T: Serialize + ?Sized>(value: &T) -> Result<()> {
+    if crate::finite::can_be_written(value) {
         Ok(())
     } else {
         Err(Error::new(ErrorKind::Unwritable))
     }
 }
 
-/// Appends the JSON of any value. After an error there may be a part of it.
+/// Appends the JSON of any value. After an error there may be a part of it, but nothing if
+/// there is no room for it: that is known before any of it is written.
 #[doc(hidden)]
 pub fn append<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> {
-    check_finite(value)?;
+    check_writable(value)?;
     engine::to_writer(out, value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
@@ -287,7 +289,7 @@ pub fn append<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()>
 /// When the value has something in it that JSON has not, such as a float that is
 /// infinite or not a number.
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
-    check_finite(value)?;
+    check_writable(value)?;
     engine::to_string(value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
@@ -295,6 +297,20 @@ pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
 #[doc(hidden)]
 pub fn write_str(out: &mut Vec<u8>, value: &str) {
     escape::write_string(out, value);
+}
+
+/// How long a string is with its quotes and escapes.
+#[doc(hidden)]
+#[must_use]
+pub fn str_len(value: &str) -> usize {
+    escape::string_len(value)
+}
+
+/// How long an integer is.
+#[doc(hidden)]
+#[must_use]
+pub fn uint_len(value: u64) -> usize {
+    value.checked_ilog10().map_or(1, |tens| tens as usize + 1)
 }
 
 /// Writes JSON as it is.
@@ -392,6 +408,67 @@ mod tests {
     #[derive(Debug, PartialEq, Deserialize, Serialize)]
     struct Point {
         x: i32,
+    }
+
+    #[test]
+    fn lengths_are_those_of_what_is_written() {
+        // Each character that is escaped, and some that are not, at any place.
+        let all: String = ('\0'..='\u{ff}').collect();
+        let mut texts = vec![all, "\0".repeat(900), "\"\\".repeat(40), "é€😀".repeat(9)];
+        for len in 0..=70 {
+            let mut text = "a".repeat(len);
+            texts.push(text.clone());
+            text.push('\n');
+            texts.push(text.clone() + "b\u{1}c");
+        }
+        for text in texts {
+            let mut out = Vec::new();
+            write_str(&mut out, &text);
+            assert_eq!(str_len(&text), out.len(), "{text:?}");
+            let value = ConstValue::Object([(Name::new("a"), text.into())].into_iter().collect());
+            assert_eq!(value.json_len(), to_string(&value).unwrap().len());
+        }
+        for number in [0, 9, 10, 99, 100, 999, 1000, u64::MAX] {
+            assert_eq!(uint_len(number), number.to_string().len());
+        }
+    }
+
+    /// Room is asked for before a value is made, and never for more than it takes.
+    #[test]
+    fn what_there_is_no_room_for_is_not_made() {
+        use crate::room::within;
+
+        #[derive(Serialize)]
+        enum Shape {
+            Unit,
+            Tuple(i32, bool),
+            Struct { a: &'static str },
+        }
+
+        #[derive(Serialize)]
+        struct Endless(#[serde(serialize_with = "endless")] ());
+
+        fn endless<S: serde::Serializer>(_: &(), serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(std::iter::repeat_n((), usize::MAX))
+        }
+
+        let value = (
+            [Shape::Unit, Shape::Tuple(1, true), Shape::Struct { a: "x" }],
+            BTreeMap::from([("1", "one"), ("2", "\n")]),
+            (Some(1.5), None::<()>, Point { x: 7 }, Vec::<i32>::new()),
+            Number::from(12345),
+        );
+        let mut json = Vec::new();
+        append(&mut json, &value).unwrap();
+        let written = within(json.len(), || append(&mut Vec::new(), &value).is_ok());
+        assert_eq!(written, Some(true));
+        let made = within(json.len(), || crate::to_value(&value).is_ok());
+        assert_eq!(made, Some(true));
+
+        let mut out = Vec::new();
+        assert!(within(1_000, || append(&mut out, &Endless(())).is_ok()).is_none());
+        assert_eq!(out, b"");
+        assert!(within(1_000, || crate::to_value(&Endless(())).is_ok()).is_none());
     }
 
     #[test]

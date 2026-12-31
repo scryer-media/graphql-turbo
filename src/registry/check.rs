@@ -339,7 +339,18 @@ pub enum SchemaError {
         /// The most that it can be given.
         most: usize,
     },
+    /// The type of a field has too many lists in each other. A request selects such a field
+    /// inside itself, and each of the lists takes some of the stack every time.
+    NestedLists {
+        /// The field.
+        at: String,
+        /// How many lists there can be in each other.
+        most: usize,
+    },
 }
+
+/// How many lists the type of a field may have in each other.
+const MOST_NESTED_LISTS: usize = 8;
 
 // As the text says, since `unwrap` shows this. A derived one is `#[inline]`, so
 // each crate that builds a schema would compile it.
@@ -545,6 +556,10 @@ impl Display for SchemaError {
             Self::EventsAtOnce { value, most } => write!(
                 f,
                 "The number of events of a subscription at once is {value}, and can be 1 to {most}"
+            ),
+            Self::NestedLists { at, most } => write!(
+                f,
+                "Field \"{at}\" returns more than {most} lists in each other"
             ),
         }
     }
@@ -770,6 +785,13 @@ impl Registry {
             return Err(SchemaError::NotOutputType {
                 at: at.to_string(),
                 ty: field.ty().to_string(),
+            });
+        }
+        let lists = field.ty().bytes().take_while(|byte| *byte == b'[');
+        if lists.count() > MOST_NESTED_LISTS {
+            return Err(SchemaError::NestedLists {
+                at: at.to_string(),
+                most: MOST_NESTED_LISTS,
             });
         }
         let location = __DirectiveLocation::FIELD_DEFINITION;

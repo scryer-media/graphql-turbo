@@ -14,7 +14,10 @@ use crate::{
     validation::Limits,
 };
 #[cfg(feature = "resolvers")]
-use crate::{extensions::ExtensionFactory, subscription::MOST_AT_ONCE};
+use crate::{
+    budget::Defaults, extensions::ExtensionFactory, hash::IndexSet, registry::MetaType,
+    subscription::MOST_AT_ONCE,
+};
 
 /// What both builders hold.
 pub(crate) struct Settings {
@@ -113,6 +116,10 @@ impl Settings {
         let custom_directives = self.custom_directives.into_iter();
         Ok(Finished {
             env: SchemaEnvInner {
+                #[cfg(feature = "resolvers")]
+                types_of_a_field: types_of_a_field(&registry),
+                #[cfg(feature = "resolvers")]
+                defaults: Defaults::of(&registry),
                 registry,
                 data: self.data,
                 custom_directives: custom_directives
@@ -130,6 +137,16 @@ impl Settings {
             error_mapper: self.error_mapper,
         })
     }
+}
+
+/// The most types of objects that a field may have, or no number if there is no telling.
+#[cfg(feature = "resolvers")]
+fn types_of_a_field(registry: &Registry) -> usize {
+    if !registry.ignore_name_conflicts.is_empty() {
+        return usize::MAX;
+    }
+    let types = registry.types.values().filter_map(MetaType::possible_types);
+    types.map(IndexSet::len).max().unwrap_or(1).max(1)
 }
 
 /// What both kinds of schema have of their [`Settings`] and their registry.

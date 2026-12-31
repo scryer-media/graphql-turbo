@@ -1096,6 +1096,9 @@ pub(super) async fn prepare_request(
         used.costs = costs;
     }
     let has_many_fields = costs.selections > MANY_FIELDS;
+    // Whether plans that another request made could be more than this one may run.
+    let may_be_many =
+        schema_env.most_planned(costs.selections) > schema_env.limits_of(mode).selections;
     // Only of a document that is known to be the one of the text.
     let is_text = matches!(text, Text::OfRequest | Text::OfStream)
         && (known.is_some() || parsed.is_some() || extensions.is_empty());
@@ -1184,6 +1187,7 @@ pub(super) async fn prepare_request(
         }
     }
 
+    let tracks_plans = may_be_many && prepared.is_shared();
     let (answer, requested) = (Answer::default(), Requested::default());
     requested.set_own_values(own_items);
     #[cfg(feature = "dynamic-schema")]
@@ -1196,6 +1200,7 @@ pub(super) async fn prepare_request(
         || request.introspection_mode != IntrospectionMode::default()
         || has_many_fields
         || is_unchecked
+        || tracks_plans
         || used.is_some();
     #[cfg(feature = "incremental-delivery")]
     let has_seldom = has_seldom || later.is_some();
@@ -1205,6 +1210,7 @@ pub(super) async fn prepare_request(
             uploads: std::mem::take(&mut request.uploads),
             introspection_mode: request.introspection_mode,
             has_many_fields,
+            tracks_plans,
             #[cfg(feature = "dynamic-schema")]
             is_unchecked,
             limits_used: used,

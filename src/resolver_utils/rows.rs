@@ -346,7 +346,15 @@ fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>
     Staged::new(Box::pin(async move {
         let scope = place.scope();
         let count = place.paths.len();
+        // Items may take no memory, and here is some for each. They are a digit at least, or
+        // two brackets.
+        if !scope.has_room_for(count, 2) {
+            return Column::default();
+        }
         if may_batch(items, &scope, place.base.item) {
+            if !scope.has_room_for(count, 3) {
+                return Column::default();
+            }
             match find_objects(items, which, count) {
                 Found::Objects(objects, rows, picks) => {
                     return resolve_objects(
@@ -767,7 +775,12 @@ fn send_rows<'a>(
                 query_env: &env,
                 ..ctx.clone()
             };
-            let at: Vec<_> = (first as u32..items.len() as u32).collect();
+            // There may be too many to have a number for each.
+            let scope = WriteScope::new(&ctx);
+            let has_room = scope.has_room_for(items.len().saturating_sub(first), 2);
+            let mut failed = (!has_room).then(|| scope.check_over().err()).flatten();
+            let last = if has_room { items.len() } else { first };
+            let at: Vec<_> = (first as u32..last as u32).collect();
             let end = AtomicUsize::new(usize::MAX);
             let paths = Paths::Items {
                 list: ctx.path_node.as_ref(),
@@ -787,7 +800,6 @@ fn send_rows<'a>(
             let (mut column, rest) = rows.first(&env).await;
             let mut out = JsonWriter::with_capacity(column.out.len() + 2);
             out.raw("[");
-            let mut failed = None;
             let mut sent = 0;
             for row in 0..at.len() {
                 let mark = out.mark();
@@ -798,7 +810,7 @@ fn send_rows<'a>(
                 if let Err(err) = wrote.and_then(|()| scope.check(&mut out).map_err(|err| *err)) {
                     out.rollback(mark);
                     end.store(first + row, Ordering::Relaxed);
-                    failed = Some(err);
+                    failed = Some(Box::new(err));
                     break;
                 }
                 sent += 1;
@@ -814,7 +826,7 @@ fn send_rows<'a>(
             }
             let told = tell(rest, |run| due.within(run)).await;
             due.complete(match failed {
-                Some(err) => errors.at_end(err),
+                Some(err) => errors.at_end(*err),
                 None => Vec::new(),
             });
             if let Some(told) = told {
@@ -1498,7 +1510,6 @@ async fn resolve_objects<'a>(
         closed: false,
     };
     let serial = first.is_serial();
-    let distinct = Distinct::of(objects);
     let mut objects_at = InRows {
         paths: place.paths,
         rows: &rows,
@@ -1513,13 +1524,14 @@ async fn resolve_objects<'a>(
         .filter(|planned| !is_beside(planned, serial))
         .collect();
     // A column takes memory for each row. The keys of all the values are known to be in the
-    // response, so they are noted before there is any: this many cells are never made for a
-    // response that is too long with the keys alone.
+    // response, so they are noted before there is any, or a table of the objects: these are
+    // never made for a response that is too long with the keys alone.
     let keys: usize = others.iter().map(|planned| planned.key.json_len()).sum();
     let keys = keys.saturating_mul(objects.len());
     if scope.add_bytes(keys).is_err() {
         return Column::default();
     }
+    let distinct = Distinct::of(objects);
     let order = if serial {
         Order::InTurn
     } else {

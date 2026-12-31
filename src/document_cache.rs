@@ -17,7 +17,7 @@ use crate::{
     hash::{HashMap, HashSet, IndexMap},
     parser::types::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
-        Selection, SelectionSet, VariableDefinition,
+        OperationType, Selection, SelectionSet, VariableDefinition,
     },
     validation::{
         DefinitionIndex, Definitions, LimitMode, Measured, Misfits, PerMode, ValidationResult,
@@ -409,6 +409,12 @@ impl Prepared {
         }
     }
 
+    /// Whether other requests may have it as well.
+    #[cfg(feature = "resolvers")]
+    pub(crate) const fn is_shared(&self) -> bool {
+        self.known.is_some()
+    }
+
     /// The operation, if other requests may have it as well.
     #[cfg(feature = "resolvers")]
     pub(crate) fn shared(&self) -> Option<Weak<PreparedOperation>> {
@@ -576,6 +582,13 @@ impl PreparedOperation {
                 }
             }
         }
+        if operation.node.ty == OperationType::Subscription {
+            own_root(
+                &mut operation.node.selection_set.node,
+                &mut fragments,
+                &mut size,
+            );
+        }
         let variables = DefinitionIndex::new(&operation.node.variable_definitions);
         size += variables.size();
         #[cfg(feature = "incremental-delivery")]
@@ -691,6 +704,45 @@ impl PreparedOperation {
             later: None,
         }
     }
+}
+
+/// Copies the lists that the fields of a root are in. Each event runs the selections of such a
+/// field where they are, and what is planned for them is to go with this operation. It would
+/// stay with the document otherwise, which counts nothing for it.
+fn own_root(
+    root: &mut SelectionSet,
+    fragments: &mut IndexMap<Name, Positioned<FragmentDefinition>>,
+    size: &mut usize,
+) {
+    let mut spread = Vec::new();
+    own_list(root, &mut spread, size);
+    let mut found = HashSet::default();
+    while let Some(name) = spread.pop() {
+        if let Some(fragment) = fragments.get_mut(&name)
+            && found.insert(name)
+        {
+            own_list(&mut fragment.node.selection_set.node, &mut spread, size);
+        }
+    }
+}
+
+/// The same for one list and the inline fragments in it. Adds the names of the fragments that
+/// are spread there.
+fn own_list(selections: &mut SelectionSet, spread: &mut Vec<Name>, size: &mut usize) {
+    let mut items = selections.items.to_vec();
+    *size += size_of_val(items.as_slice());
+    for item in &mut items {
+        match &mut item.node {
+            Selection::Field(_) => {}
+            Selection::InlineFragment(fragment) => {
+                own_list(&mut fragment.node.selection_set.node, spread, size);
+            }
+            Selection::FragmentSpread(fragment) => {
+                spread.push(fragment.node.fragment_name.node.clone());
+            }
+        }
+    }
+    selections.items = items.into();
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

@@ -52,7 +52,11 @@ fn given<'a, const FIRST: bool>(ctx: &Context<'a>, name: &str) -> Given<'a> {
         if FIRST {
             ctx.query_env.begin_values();
         }
-        Given::Nothing
+        // A `Cow` may own its default.
+        match ctx.spend_default(&ctx.values(), name) {
+            None => Given::Nothing,
+            Some(_) => Given::Other,
+        }
     };
     match argument.map(|(_, value)| &value.node) {
         None => nothing(),
@@ -79,6 +83,11 @@ fn given<'a, const FIRST: bool>(ctx: &Context<'a>, name: &str) -> Given<'a> {
 fn refused(ctx: &Context<'_>, name: &str, is_first: bool) -> Box<ServerError> {
     if is_first {
         ctx.query_env.begin_values();
+    }
+    if !ctx.is_given(name)
+        && let Some(err) = ctx.spend_default(&ctx.values(), name)
+    {
+        return err;
     }
     // It is counted once more, so what was refused for that is refused again.
     some_args::<(String,)>(ctx, &[name])

@@ -34,7 +34,8 @@ const KEY_DEPTH: Key = Key::from_static_str("graphql.depth");
 ///
 /// A request has the span `request` or `subscribe`, and in it `parse`, `validation`
 /// with `graphql.complexity` and `graphql.depth`, `execute`, and one with the path of
-/// each field that is not a scalar or an enum. Each error of the response is an event
+/// each field that is not a scalar or an enum, of which a name has at most the first 512
+/// bytes. Each error of the response is an event
 /// `error` of the span of the request, with `graphql.error.code` and
 /// `graphql.error.path`. An error of a field with a span is one of that span too.
 ///
@@ -276,7 +277,7 @@ where
         ];
         let span = self
             .tracer
-            .span_builder(info.path_node.to_string())
+            .span_builder(info.path_node.shortened().to_string())
             .with_kind(SpanKind::Server)
             .with_attributes(attributes)
             .start(&*self.tracer);

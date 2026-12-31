@@ -23,6 +23,7 @@ use crate::{
 };
 #[cfg(feature = "resolvers")]
 use crate::{
+    budget::Defaults,
     document_cache::{DocumentCache, LiveDocuments},
     extensions::ExtensionFactory,
     introspection::LastIntrospection,
@@ -222,6 +223,12 @@ pub struct SchemaEnvInner {
     pub(crate) events_at_once: usize,
     #[cfg(feature = "resolvers")]
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
+    /// See [`Self::most_planned`].
+    #[cfg(feature = "resolvers")]
+    types_of_a_field: usize,
+    /// What the defaults of arguments count for.
+    #[cfg(feature = "resolvers")]
+    pub(crate) defaults: Defaults,
     /// Only to be had for a mode, so that nothing goes by those of another request.
     limits: PerMode<Arc<Limits>>,
 }
@@ -231,6 +238,16 @@ impl SchemaEnvInner {
     #[inline]
     pub(crate) fn limits_of(&self, mode: LimitMode) -> &Arc<Limits> {
         self.limits.of(mode)
+    }
+
+    /// What the plans for so many selections count as at most, if there is an object of each
+    /// type in each field. With `@defer` a selection counts for what asks for it as well.
+    #[cfg(feature = "resolvers")]
+    pub(crate) const fn most_planned(&self, selections: usize) -> usize {
+        const EACH: usize = 4;
+        selections
+            .saturating_mul(self.types_of_a_field)
+            .saturating_mul(EACH)
     }
 
     #[cfg(test)]

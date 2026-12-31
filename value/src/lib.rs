@@ -33,6 +33,7 @@ mod macros;
 mod number;
 #[cfg(feature = "json")]
 mod rendered;
+mod room;
 #[cfg(feature = "serde_json")]
 mod serde_json_compat;
 mod serializer;
@@ -74,6 +75,7 @@ pub mod __private {
     pub use crate::{
         hash::private::{map, map_for, seeded, set},
         key::Key,
+        room::{take as take_room, within as within_room},
     };
 }
 

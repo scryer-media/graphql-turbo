@@ -1401,6 +1401,30 @@ fn what_the_client_is_told_counts_for_the_limit() {
     }
 }
 
+/// What a label is escaped as counts, and each digit of an index.
+#[test]
+fn what_is_escaped_in_a_label_counts_for_the_limit() {
+    let label = "\\u0000".repeat(1_000);
+    let query =
+        format!("{{ nodes(count: 200) {{ id ... @defer(label: \"{label}\") {{ slow }} }} }}");
+    let of = |max_bytes| {
+        let gates = Gates::default();
+        let schema = Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription)
+            .limit_response_bytes(max_bytes)
+            .finish()
+            .unwrap();
+        let request = Request::new(query.as_str()).accept_parts();
+        Run::new(&gates, schema.execute_stream(request))
+    };
+    what_is_told_is_too_long(of(1_200_000));
+    let first = of(1_300_000).next().unwrap();
+    assert!(
+        (1_200_000..1_300_000).contains(&first.len()),
+        "{}",
+        first.len()
+    );
+}
+
 /// No more parts are begun at once than may wait, and all of them come in the end. Those of
 /// the items of a list count as the items do.
 #[test]

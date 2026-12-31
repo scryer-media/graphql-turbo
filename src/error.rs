@@ -400,6 +400,38 @@ impl ServerError {
         out.push(b'}');
     }
 
+    /// How long [`write_json`](Self::write_json) makes it.
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn json_len(&self) -> usize {
+        // With a comma after each item, which the last one has not.
+        const LOCATION: usize = r#"{"line":,"column":},"#.len();
+        let mut len = r#"{"message":}"#.len() + json::str_len(&self.message);
+        if !self.locations().is_empty() {
+            let digits = |pos: &Pos| {
+                json::uint_len(pos.line as u64) + json::uint_len(pos.column as u64) + LOCATION
+            };
+            let locations = self.locations().iter().map(digits);
+            len += r#","locations":[]"#.len() - 1 + locations.sum::<usize>();
+        }
+        if !self.path().is_empty() {
+            let path = self.path().iter().map(|segment| match segment {
+                PathSegment::Field(name) => json::str_len(name) + 1,
+                PathSegment::Index(idx) => json::uint_len(*idx as u64) + 1,
+            });
+            len += r#","path":[]"#.len() - 1 + path.sum::<usize>();
+        }
+        if has_extensions(self.code, self.extensions()) {
+            // With a colon as well.
+            let code = self.code;
+            let code = code.filter(|_| !self.extensions().0.contains_key("code"));
+            let code = code.map_or(0, |code| r#""code":,"#.len() + json::str_len(code.as_str()));
+            let others = self.extensions().iter();
+            let others = others.map(|(name, value)| json::str_len(name) + value.json_len() + 2);
+            len += r#","extensions":{}"#.len() - 1 + code + others.sum::<usize>();
+        }
+        len
+    }
+
     /// Create a new server error with the message, and without a code.
     pub fn new(message: impl Into<String>, pos: Option<Pos>) -> Self {
         let mut details = Details::default();
@@ -1480,6 +1512,29 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "resolvers")]
+    #[test]
+    fn the_length_of_an_error_is_that_of_its_json() {
+        let pos = |line, column| Pos { line, column };
+        let plain = || ServerError::new("message", None);
+        let coded = || ServerError::coded(ErrorCode::ResponseTooLarge, "a\"\0\n", Some(pos(1, 1)));
+        let index = |idx| PathSegment::Index(idx);
+        for error in [
+            plain(),
+            coded(),
+            coded().with_extension("code", "\u{1}OWN"),
+            coded().with_extension("other\"", Value::from(vec![1, 2])),
+            plain().with_extension("code", 7).with_extension("b", "\\"),
+            plain().with_locations(vec![pos(9, 10), pos(99, 100), pos(12345, 1)]),
+            coded().with_path(vec![PathSegment::Field("a\0b".into())]),
+            plain().with_path([0, 9, 10, 99, 100, 999, 1000].map(index).to_vec()),
+        ] {
+            let mut json = Vec::new();
+            error.write_json(&mut json);
+            assert_eq!(error.json_len(), json.len(), "{error:?}");
+        }
+    }
 
     #[test]
     fn an_error_has_no_more_memory_than_its_places() {

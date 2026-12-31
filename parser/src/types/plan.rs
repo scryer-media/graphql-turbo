@@ -30,12 +30,22 @@ pub struct Plans {
 struct Node {
     /// [`Plan::table`], to pass by the others without a look at them.
     table: usize,
+    counted: Counted,
     entry: Entry,
     next: OnceLock<Box<Node>>,
 }
 
 // Each field and each fragment of a query has one of these, with a plan or without.
 const _: () = assert!(size_of::<Plans>() == size_of::<OnceLock<Box<Node>>>());
+
+/// What a plan was counted as by the request that made it, for the others that run it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    /// The fields that are planned.
+    pub fields: u32,
+    /// The selections that were copied to make one selection set of several.
+    pub merged: u32,
+}
 
 enum Entry {
     Plan(Made),
@@ -47,9 +57,10 @@ enum Entry {
 }
 
 impl Node {
-    fn new(table: usize, entry: Entry) -> Box<Self> {
+    fn new(table: usize, counted: Counted, entry: Entry) -> Box<Self> {
         Box::new(Self {
             table,
+            counted,
             entry,
             next: OnceLock::new(),
         })
@@ -67,7 +78,7 @@ impl Node {
     #[cfg(feature = "incremental-delivery")]
     fn of_origins(origins: Arc<Origins>) -> Box<Self> {
         // No table is there.
-        Self::new(0, Entry::Origins(origins))
+        Self::new(0, Counted::default(), Entry::Origins(origins))
     }
 }
 
@@ -187,8 +198,12 @@ pub struct Later {
     /// How many of the groups are in each other at most.
     pub depth: usize,
     /// See [`Later::with_room`]: for no room, and for each that is less than all.
-    with_less: OnceLock<Box<[OnceLock<Box<Plan>>; Self::MOST_IN_EACH_OTHER]>>,
+    with_less: OnceLock<Box<Places>>,
 }
+
+/// A plan for each room that is less than all, with what it was counted as.
+#[cfg(feature = "incremental-delivery")]
+type Places = [OnceLock<Box<(Plan, Counted)>>; Later::MOST_IN_EACH_OTHER];
 
 #[cfg(feature = "incremental-delivery")]
 impl Later {
@@ -201,7 +216,7 @@ impl Later {
     pub const MOST_IN_EACH_OTHER: usize = 16;
 
     /// The memory for the places of [`with_room`](Self::with_room).
-    pub const PLACES: usize = size_of::<[OnceLock<Box<Plan>>; Self::MOST_IN_EACH_OTHER]>();
+    pub const PLACES: usize = size_of::<Places>();
 
     /// With the plans of the groups.
     #[must_use]
@@ -230,8 +245,8 @@ impl Later {
     pub fn with_room<E>(
         &self,
         room: usize,
-        build: impl FnOnce() -> Result<Plan, E>,
-    ) -> Result<&Plan, E> {
+        build: impl FnOnce() -> Result<(Plan, Counted), E>,
+    ) -> Result<&(Plan, Counted), E> {
         let plans = self.with_less.get_or_init(Box::default);
         let place = &plans[room.min(Self::MOST_IN_EACH_OTHER - 1)];
         if let Some(plan) = place.get() {
@@ -240,7 +255,7 @@ impl Later {
         #[cfg_attr(not(feature = "grow-stack"), allow(unused_mut))]
         let mut plan = build()?;
         #[cfg(feature = "grow-stack")]
-        plan.find_nests();
+        plan.0.find_nests();
         Ok(place.get_or_init(|| Box::new(plan)))
     }
 }
@@ -830,6 +845,16 @@ impl Plans {
         }
     }
 
+    /// What the plan made for a table was counted as.
+    #[must_use]
+    pub fn counted(&self, table: usize) -> Counted {
+        let nodes = std::iter::successors(self.first.get(), |node| node.next.get());
+        let mut nodes = nodes.filter(|node| node.table == table && node.plan().is_some());
+        nodes
+            .next()
+            .map_or_else(Counted::default, |node| node.counted)
+    }
+
     /// The plan for objects of a type, made with `build` the first time. It has to be a
     /// plan with that `table`.
     ///
@@ -839,7 +864,7 @@ impl Plans {
     pub fn get_or_build<E>(
         &self,
         table: usize,
-        build: impl FnOnce() -> Result<Made, E>,
+        build: impl FnOnce() -> Result<(Made, Counted), E>,
     ) -> Result<&Made, E> {
         let mut slot = &self.first;
         let mut build = Some(build);
@@ -856,10 +881,10 @@ impl Plans {
                 continue;
             }
             if let Some(build) = build.take() {
-                let plan = build()?;
+                let (plan, counted) = build()?;
                 #[cfg(feature = "grow-stack")]
                 let plan = plan.with_nests();
-                made = Some(Node::new(table, Entry::Plan(plan)));
+                made = Some(Node::new(table, counted, Entry::Plan(plan)));
             }
             // Another request may have been faster, with this type or another
             // one: then go on from what it put here.
@@ -916,8 +941,8 @@ mod tests {
         })
     }
 
-    fn here(plan: Result<Plan, ()>) -> Result<Made, ()> {
-        plan.map(Made::Here)
+    fn here(plan: Result<Plan, ()>) -> Result<(Made, Counted), ()> {
+        plan.map(|plan| (Made::Here(plan), Counted::default()))
     }
 
     #[test]
@@ -1125,7 +1150,7 @@ mod tests {
         let plans = Plans::at_once();
         assert!(plans.of_table(0).is_none());
         for table in 0..3 {
-            let built = plans.get_or_build(table, || plan("A", table).map(Made::Here));
+            let built = plans.get_or_build(table, || here(plan("A", table)));
             assert_eq!(built.map(|plan| plan.table), Ok(table));
         }
         let found = [0, 1, 2, 3].map(|table| plans.of_table(table).map(|plan| plan.table));

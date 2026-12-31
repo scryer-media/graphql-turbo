@@ -10,7 +10,7 @@ use futures_util::lock::Mutex;
 use serde_core::{Serialize, Serializer, ser::SerializeMap};
 
 use crate::{
-    DateTime, Response, ServerResult, Value,
+    DateTime, QueryPathNode, QueryPathSegment, Response, ServerResult, Value,
     extensions::{
         BoxFuture, EventSharing, Extension, ExtensionContext, ExtensionFactory, NextExecute,
         NextResolve, ResolveInfo,
@@ -59,8 +59,9 @@ fn now() -> Option<DateTime> {
 /// supported by `Apollo Engine`, and we're excited to see what other kinds of
 /// integrations people can build on top of this format.
 ///
-/// It has the first 10,000 resolvers of each response. The rest run without being
-/// measured, as each one takes about 3 KB until the response is written.
+/// It has the first 10,000 resolvers of each response, or fewer if the names in their paths
+/// are longer than 4 MiB together. The rest run without being measured, as each one takes
+/// about 3 KB until the response is written.
 ///
 /// With the feature `incremental-delivery`, an operation with `@defer` or `@stream` has the
 /// resolvers of its first response there. Those of the later ones are not measured.
@@ -74,6 +75,7 @@ impl ExtensionFactory for ApolloTracing {
                 start_time: now(),
                 start: Instant::now(),
                 started: 0,
+                names: 0,
                 resolves: Default::default(),
             }),
         })
@@ -88,6 +90,20 @@ impl ExtensionFactory for ApolloTracing {
 /// How many resolvers of a response are measured.
 const MAX_RESOLVERS: usize = 10_000;
 
+/// How long the names in the paths of all of them are. The client chooses these, and each
+/// resolver has a copy of those around it.
+const MAX_NAMES: usize = 4 * 1024 * 1024;
+
+fn names_len(path: &QueryPathNode<'_>) -> usize {
+    let mut len = path.field_name().len();
+    path.for_each(|segment| {
+        if let QueryPathSegment::Name(name) = segment {
+            len += name.len();
+        }
+    });
+    len
+}
+
 struct Inner {
     start_time: Option<DateTime>,
     /// The same time. What takes how long goes by it, as the clock of the machine may be
@@ -95,6 +111,8 @@ struct Inner {
     start: Instant,
     /// How many resolvers of this response there are so far, up to `MAX_RESOLVERS`.
     started: usize,
+    /// How long the names are that these have.
+    names: usize,
     resolves: Vec<ResolveState>,
 }
 
@@ -115,6 +133,7 @@ impl Extension for ApolloTracingExtension {
                 inner.start_time = now();
                 inner.start = Instant::now();
                 inner.started = 0;
+                inner.names = 0;
                 inner.resolves.clear();
             }
             let resp = next.run(ctx, operation_name).await;
@@ -150,8 +169,17 @@ impl Extension for ApolloTracingExtension {
         Box::pin(async move {
             let started = {
                 let mut inner = self.inner.lock().await;
-                let measured = inner.started < MAX_RESOLVERS;
-                inner.started += usize::from(measured);
+                let mut measured = inner.started < MAX_RESOLVERS;
+                if measured {
+                    inner.names += names_len(info.path_node);
+                    measured = inner.names <= MAX_NAMES;
+                    // It stops at the first that there is no room for.
+                    inner.started = if measured {
+                        inner.started + 1
+                    } else {
+                        MAX_RESOLVERS
+                    };
+                }
                 measured.then_some(inner.start)
             };
             let Some(started) = started else {

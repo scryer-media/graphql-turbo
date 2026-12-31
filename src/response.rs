@@ -794,7 +794,7 @@ impl Response {
     fn start_json(&self, out: &mut Vec<u8>, more: usize) {
         out.push(b'{');
         if !self.errors.is_empty() {
-            let errors: usize = self.errors.iter().map(room_for).sum();
+            let errors: usize = self.errors.iter().map(length_of).sum();
             out.reserve(errors + more + 64);
             out.extend_from_slice(b"\"errors\":");
             json::write_list(out, &self.errors, |out, error| error.write_json(out));
@@ -864,14 +864,6 @@ impl Response {
             Ok(self)
         }
     }
-}
-
-/// How much room to make for an error as JSON: the numbers in it may have a few digits. More
-/// is made if that is not enough.
-fn room_for(error: &ServerError) -> usize {
-    const CODE: usize = r#","extensions":{"code":""}"#.len();
-    let code = error.code.map_or(0, |code| CODE + code.as_str().len());
-    length_of(error) + code + 4 * (error.locations().len() + error.path().len())
 }
 
 /// Response for batchable queries

@@ -383,13 +383,6 @@ macro_rules! scalar_internal_output {
             fn view(&self) -> $crate::__private::View<'_> {
                 $crate::ScalarType::scalar_view(self)
             }
-
-            fn into_returned<'__a>(self) -> $crate::__private::Returned<'__a>
-            where
-                Self: '__a,
-            {
-                $crate::ScalarType::into_scalar_returned(self, ::std::option::Option::None)
-            }
         }
     };
 }

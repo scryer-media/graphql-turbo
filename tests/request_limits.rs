@@ -487,3 +487,70 @@ fn a_request_is_parsed_with_the_default_limit() {
         (ErrorCode::TooManyDocumentItems, 50_000)
     );
 }
+
+struct Kind<const N: usize>;
+
+#[Object(name = "Kind0")]
+impl Kind<0> {
+    async fn id(&self) -> i32 {
+        0
+    }
+}
+
+#[Object(name = "Kind1")]
+impl Kind<1> {
+    async fn id(&self) -> i32 {
+        1
+    }
+}
+
+#[Object(name = "Kind2")]
+impl Kind<2> {
+    async fn id(&self) -> i32 {
+        2
+    }
+}
+
+#[derive(Interface)]
+#[graphql(field(name = "id", ty = "i32"))]
+enum AnyKind {
+    Zero(Kind<0>),
+    One(Kind<1>),
+    Two(Kind<2>),
+}
+
+struct Kinds;
+
+#[Object]
+impl Kinds {
+    async fn kinds(&self, of: Vec<i32>) -> Vec<AnyKind> {
+        let kind = |of| match of {
+            0 => AnyKind::Zero(Kind),
+            1 => AnyKind::One(Kind),
+            _ => AnyKind::Two(Kind),
+        };
+        of.into_iter().map(kind).collect()
+    }
+}
+
+/// What a request selects for each type counts, whether it plans that or finds it planned.
+#[tokio::test]
+async fn plans_of_other_requests_count_for_the_one_that_runs_them() {
+    // The field and three for a type.
+    let schema = Schema::build(Kinds, EmptyMutation, EmptySubscription)
+        .limit_selections(8)
+        .finish()
+        .unwrap();
+    let run = |of: Vec<i32>| {
+        let query = "query($of: [Int!]!) { kinds(of: $of) { a: id b: id c: id } }";
+        let variables = Variables::from_value(value!({ "of": of }));
+        schema.execute(Request::new(query).variables(variables))
+    };
+    for _ in 0..2 {
+        for kinds in [vec![0], vec![1], vec![2], vec![0, 1, 0, 1], vec![2; 20]] {
+            assert_eq!(run(kinds).await.errors, []);
+        }
+        let refused = run(vec![0, 1, 2]).await;
+        assert_eq!(refusal(refused), (ErrorCode::TooManySelections, 8));
+    }
+}

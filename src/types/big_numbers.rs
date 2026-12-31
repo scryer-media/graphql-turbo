@@ -11,7 +11,7 @@ use super::native::{
     NativeScalar, native_error, native_scalar, native_text, parse_text, unreadable,
 };
 use crate::{
-    InputValueResult, JsonWriter, Number, ScalarType, Value,
+    InputValueError, InputValueResult, JsonWriter, Number, ScalarType, Value,
     int_width::InputRules,
     resolver_utils::{Returned, View},
     validators::Digits,
@@ -535,7 +535,7 @@ where
 }
 
 macro_rules! big_number {
-    ($ty:ident, $err:ident) => {
+    ($ty:ident, $err:ident $(, $($check:tt)+)?) => {
         impl Display for $ty {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 let (negative, digits) = split_sign(&self.0);
@@ -560,6 +560,8 @@ macro_rules! big_number {
                 parse_number(value, Self::parse_with_limit, $err::Inexact)
             }
 
+            $($($check)+)?
+
             fn to_value(&self) -> Value {
                 Value::String(self.0.to_string())
             }
@@ -583,4 +585,55 @@ macro_rules! big_number {
 }
 
 big_number!(BigInt, BigIntError);
-big_number!(BigDecimal, BigDecimalError);
+big_number!(
+    BigDecimal,
+    BigDecimalError,
+    /// A few digits with an exponent stand for thousands, which are only counted here.
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        let Value::String(text) = value else {
+            return Self::parse_ref(value).map(drop);
+        };
+        let size = Decimal::parse(text).and_then(|number| {
+            let size = number.size(InputRules::current().digits);
+            size.ok_or(BigDecimalError::TooManyDigits)
+        });
+        size.map(drop)
+            .map_err(|err| unreadable::<Self, Self>(&err, value))
+    }
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The check writes no digits, and refuses the same as what does.
+    #[test]
+    fn a_check_says_what_a_read_does() {
+        for (text, is_one) in [
+            ("1.50", true),
+            ("1e4095", true),
+            ("1e4096", false),
+            ("1e-4095", true),
+            ("1e-4096", false),
+            ("0e999999999999", true),
+            ("1e999999999999999999999999", false),
+            ("01", false),
+            ("1e", false),
+            ("", false),
+        ] {
+            let value = Value::from(text);
+            let read = BigDecimal::parse_ref(&value).map(drop);
+            let checked = BigDecimal::check(&value);
+            assert_eq!(checked.is_ok(), read.is_ok(), "{text}");
+            assert_eq!(checked.is_ok(), is_one, "{text}");
+            if let (Err(checked), Err(read)) = (checked, read) {
+                assert_eq!(
+                    checked.into_server_error(Default::default()),
+                    read.into_server_error(Default::default())
+                );
+            }
+        }
+        assert!(BigDecimal::check(&Value::from(7)).is_ok());
+        assert!(BigDecimal::check(&Value::from(true)).is_err());
+    }
+}
