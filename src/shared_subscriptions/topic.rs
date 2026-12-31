@@ -20,7 +20,7 @@ use std::{
 
 use super::{
     Lag,
-    answers::{Answers, Budget, Share},
+    answers::{Answers, Budget, Holder, Share},
     clients::{Charge, Client, Clients},
     delivery::{Answer as _, Distinct, Mode},
     drive::{Drive, Pacing, Wake},
@@ -369,9 +369,9 @@ impl After {
 }
 
 impl State {
-    fn new(settings: &Settings) -> Self {
+    fn new(settings: &Settings, topic: Weak<Topic>) -> Self {
         let mode = &settings.mode;
-        let answers = Answers::new(settings.max_bytes, settings.budget.clone());
+        let answers = Answers::new(settings.max_bytes, Share::new(&settings.budget, topic));
         let pacing = |interval| Box::new(Pacing::new(interval, mode.max_keys()));
         Self {
             life: Life::Open,
@@ -618,6 +618,15 @@ impl State {
     }
 }
 
+impl Holder for Topic {
+    fn let_go(&self, bytes: usize) {
+        let mut dropped = Dropped::default();
+        let mut state = self.state();
+        state.events.let_go(bytes, &mut dropped);
+        drop(state);
+    }
+}
+
 /// The events of a hub, or of one key, and who gets them.
 pub(crate) struct Topic {
     state: Mutex<State>,
@@ -666,12 +675,12 @@ impl<T: Send + Sync + 'static> Unsent for Option<T> {
 }
 
 impl Topic {
-    pub(super) fn new(settings: Settings, among: Option<Among>) -> Self {
-        Self {
-            state: Mutex::new(State::new(&settings)),
+    pub(super) fn new(settings: Settings, among: Option<Among>) -> Arc<Self> {
+        Arc::new_cyclic(|own: &Weak<Self>| Self {
+            state: Mutex::new(State::new(&settings, own.clone())),
             settings,
             among,
-        }
+        })
     }
 
     pub(super) const fn settings(&self) -> &Settings {
@@ -739,6 +748,7 @@ impl Topic {
         let mut state = self.state();
         state.events.resolved(number, group, outcome, &mut dropped);
         drop(state);
+        self.settings.budget.make_room();
     }
 
     /// Sends what is due, for the task that waits for it. `None` if nothing is held any more,
@@ -962,7 +972,7 @@ impl Member {
             distinct,
             ..
         } = &topic.settings;
-        distinct.then(|| Distinct::new(mode.max_keys(), Share::new(budget, *max_bytes)))
+        distinct.then(|| Distinct::new(mode.max_keys(), *max_bytes, budget))
     }
 
     /// What the member was not sent, if it is to be told. It is up to the caller to start anew
@@ -1438,7 +1448,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
             make_room: Box::new(move || Self::make_room(&all_topics)),
             clients: self.clients.clone(),
         };
-        let topic = Arc::new(Topic::new(self.settings.clone(), Some(among)));
+        let topic = Topic::new(self.settings.clone(), Some(among));
         let of_key = TopicOf {
             topic: topic.clone(),
             idle: None,

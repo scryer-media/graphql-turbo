@@ -8,7 +8,7 @@ use std::{
     fmt::Write,
     future::{Future, poll_fn},
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, atomic::AtomicUsize},
 };
 
 use super::{
@@ -30,7 +30,7 @@ use crate::{
     response_stream::send,
     shared_subscriptions::{
         self, AnyEvent, ConflationKey, DataFactory, Distinct, GroupKey, Member, Next, NotShared,
-        PerSubscriberCause, Remembered, Resolve, ScopeValue, Share, Skipped, Taken, Work,
+        PerSubscriberCause, Resolve, ScopeValue, Skipped, Taken, Work,
     },
     validation::Limits,
 };
@@ -41,9 +41,8 @@ pub(crate) struct Payload {
     data: Value,
     errors: Vec<ServerError>,
     counters: Counters,
-    /// The room that it has among the answers that subscribers remember. It is that of the first
-    /// one which has any.
-    remembered: OnceLock<Remembered>,
+    /// By how many subscribers, see [`Distinct`].
+    remembered: AtomicUsize,
 }
 
 impl shared_subscriptions::Answer for Payload {
@@ -55,14 +54,12 @@ impl shared_subscriptions::Answer for Payload {
         self.data.is_same_text(&other.data)
     }
 
-    fn remember(&self, share: &Arc<Share>) -> bool {
-        if self.remembered.get().is_some() {
-            return true;
-        }
-        let remembered = share.remember(self.data.json_len());
-        // If another one was faster, the room that is not needed is given back.
-        remembered
-            .is_some_and(|it| self.remembered.set(it).is_ok() || self.remembered.get().is_some())
+    fn len(&self) -> usize {
+        self.data.json_len()
+    }
+
+    fn remembered(&self) -> &AtomicUsize {
+        &self.remembered
     }
 }
 
@@ -309,7 +306,7 @@ impl<K: EventKind> GroupResolver<K> {
             data: response.data.share(),
             errors: response.errors,
             counters,
-            remembered: OnceLock::new(),
+            remembered: AtomicUsize::new(0),
         })
     }
 
@@ -420,7 +417,7 @@ impl ToldBefore<'_> {
                         data,
                         errors: Vec::new(),
                         counters: Counters::default(),
-                        remembered: OnceLock::new(),
+                        remembered: AtomicUsize::new(0),
                     })
                 });
                 if !distinct.changed(key, &payload) {

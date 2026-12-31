@@ -13,11 +13,14 @@ use std::{
     fmt::{self, Debug, Formatter},
     hash::Hash,
     marker::PhantomData,
-    sync::Arc,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use super::{
-    answers::{Remembered, Share},
+    answers::{Budget, Holder, Share},
     pace::{ConflationKey, KeyOf},
 };
 use crate::hash::{HashMap, HashSet};
@@ -242,15 +245,18 @@ impl Line {
 }
 
 /// What an event came to, as [`Distinct`] sees it.
-pub(crate) trait Answer {
+pub(crate) trait Answer: Send + Sync {
     /// Whether it has errors.
     fn has_errors(&self) -> bool;
 
     /// Whether a client gets the same text. This compares all of it if it is as long.
     fn is_same(&self, other: &Self) -> bool;
 
-    /// Takes room for it, once for all who remember it. `false` if there is none.
-    fn remember(&self, share: &Arc<Share>) -> bool;
+    /// How long that is.
+    fn len(&self) -> usize;
+
+    /// How many times it is remembered, which starts with 0 and is only for this module.
+    fn remembered(&self) -> &AtomicUsize;
 }
 
 /// The answers that a subscriber was sent last, so that it does not get the same again.
@@ -263,90 +269,168 @@ pub(crate) trait Answer {
 ///
 /// For [`Delivery::LatestByKey`] it knows the last answer of each key, for as many keys as may
 /// wait. If there are more, it forgets the one that was sent the longest ago, whose next answer
-/// is then sent in any case. So is the next one after an answer that the [`Share`] has no room
-/// for. That counts an answer once, for the first subscriber that remembers it, and what a key
-/// takes for each of them.
-pub(crate) struct Distinct<P> {
-    /// For the events without a key.
-    last: Option<Arc<P>>,
-    by_key: Option<Box<LastByKey<P>>>,
-    max_keys: usize,
-    share: Arc<Share>,
-}
+/// is then sent in any case.
+///
+/// So it does if they are too long together. For this bound, and for whether it has the most of
+/// all, each answer counts with all of its length: what others remember does not change what
+/// this one can. In the sum of the hub the text is there once, however many remember it. What a
+/// key takes counts for each of them.
+pub(crate) struct Distinct<P: Answer + 'static>(Arc<Memory<P>>);
 
 /// What a key takes, with its places in the two maps and what these have in reserve.
 const KEY: usize = 150;
 
+/// Only its subscriber adds something, but others may need the room.
+struct Memory<P: Answer> {
+    known: Mutex<Known<P>>,
+    max_keys: usize,
+    max_bytes: usize,
+    share: Share,
+}
+
+struct Known<P> {
+    /// For the events without a key.
+    last: Option<Arc<P>>,
+    by_key: Option<Box<LastByKey<P>>>,
+}
+
 struct LastByKey<P> {
-    sent: HashMap<ConflationKey, Sent<P>>,
-    /// The keys, by when an answer was sent.
-    by_time: BTreeMap<u64, ConflationKey>,
+    /// When its answer was sent.
+    sent: HashMap<ConflationKey, u64>,
+    by_time: BTreeMap<u64, (ConflationKey, Arc<P>)>,
     time: u64,
 }
 
-struct Sent<P> {
-    time: u64,
-    answer: Arc<P>,
-    _room: Remembered,
+/// What is not remembered any more. It is dropped when nothing is locked, as a key is of the
+/// application.
+type Forgotten<P> = (Option<ConflationKey>, Arc<P>);
+
+/// How much an answer has of what its subscriber may remember.
+fn room_of<P: Answer>(has_key: bool, answer: &P) -> usize {
+    let key = if has_key { KEY } else { 0 };
+    answer.len().saturating_add(key)
 }
 
-impl<P: Answer> Distinct<P> {
-    pub(super) const fn new(max_keys: usize, share: Arc<Share>) -> Self {
-        Self {
-            last: None,
-            by_key: None,
+impl<P: Answer + 'static> Distinct<P> {
+    pub(super) fn new(max_keys: usize, max_bytes: usize, budget: &Arc<Budget>) -> Self {
+        Self(Arc::new_cyclic(|own: &Weak<Memory<P>>| Memory {
+            known: Mutex::new(Known {
+                last: None,
+                by_key: None,
+            }),
             max_keys,
-            share,
-        }
+            max_bytes,
+            share: Share::new(budget, own.clone()),
+        }))
     }
 
     /// Whether the subscriber is to be sent this answer, which counts as sent then. One with
     /// errors always is, and so is the first one after it.
     pub(crate) fn changed(&mut self, key: Option<&ConflationKey>, answer: &Arc<P>) -> bool {
-        let last = match key {
-            None => self.last.as_ref(),
-            Some(key) => self.by_key.as_ref().and_then(|by_key| {
-                let sent = by_key.sent.get(key);
-                sent.map(|sent| &sent.answer)
-            }),
-        };
-        // One that is not sent does not make the last one any newer: the keys that get
-        // something are those to know.
-        if is_known(last, answer) {
-            return false;
+        let memory = &*self.0;
+        let budget = memory.share.budget();
+        let (_older, mut more);
+        {
+            let mut known = memory.known();
+            // One that is not sent does not make the last one any newer: the keys that get
+            // something are those to know.
+            if is_known(known.last(key), answer) {
+                return false;
+            }
+            let mut older = known.remove(key);
+            memory.let_go_of(older.as_ref());
+            if answer.has_errors() {
+                _older = older;
+                return true;
+            }
+            let room = room_of(key.is_some(), &**answer);
+            if room > memory.share.longest(memory.max_bytes) {
+                budget.refuse();
+                _older = older;
+                return true;
+            }
+            more = Vec::new();
+            loop {
+                let is_too_long = memory.share.bytes() > memory.max_bytes - room;
+                if !is_too_long && (key.is_none() || known.keys() < memory.max_keys) {
+                    break;
+                }
+                let Some(oldest) = known.pop() else {
+                    break;
+                };
+                memory.let_go_of(Some(&oldest));
+                if is_too_long {
+                    budget.refuse();
+                }
+                // Without room for others this is nearly always one.
+                match older {
+                    None => older = Some(oldest),
+                    Some(_) => more.push(oldest),
+                }
+            }
+            known.add(key, answer);
+            memory.hold(room, key.is_some(), answer);
+            _older = older;
         }
-        self.forget(key);
-        if answer.has_errors() || !answer.remember(&self.share) {
-            return true;
-        }
-        let Some(key) = key else {
-            self.last = Some(answer.clone());
-            return true;
-        };
-        let Some(room) = self.share.remember(KEY) else {
-            return true;
-        };
-        let by_key = self.by_key.get_or_insert_with(|| {
-            Box::new(LastByKey {
-                sent: HashMap::default(),
-                by_time: BTreeMap::new(),
-                time: 0,
-            })
-        });
-        by_key.add(key, answer, room, self.max_keys);
+        budget.make_room();
         true
     }
 
     /// The subscriber was sent something else, so the next answer is news in any case.
     pub(crate) fn forget(&mut self, key: Option<&ConflationKey>) {
-        let Some(key) = key else {
-            self.last = None;
+        let mut known = self.0.known();
+        let older = known.remove(key);
+        self.0.let_go_of(older.as_ref());
+        drop(known);
+    }
+}
+
+impl<P: Answer> Memory<P> {
+    fn known(&self) -> MutexGuard<'_, Known<P>> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hold(&self, room: usize, has_key: bool, answer: &P) {
+        self.share.hold(room);
+        let is_first = answer.remembered().fetch_add(1, Ordering::AcqRel) == 0;
+        let of_answer = if is_first { answer.len() } else { 0 };
+        self.share.count(of_answer + if has_key { KEY } else { 0 });
+    }
+
+    fn let_go_of(&self, forgotten: Option<&Forgotten<P>>) {
+        let Some((key, answer)) = forgotten else {
             return;
         };
-        if let Some(by_key) = &mut self.by_key
-            && let Some(older) = by_key.sent.remove(key)
-        {
-            by_key.by_time.remove(&older.time);
+        let is_last = answer.remembered().fetch_sub(1, Ordering::AcqRel) == 1;
+        let of_answer = if is_last { answer.len() } else { 0 };
+        self.share
+            .uncount(of_answer + if key.is_some() { KEY } else { 0 });
+        self.share.give_back(room_of(key.is_some(), &**answer));
+    }
+}
+
+impl<P: Answer> Holder for Memory<P> {
+    fn let_go(&self, bytes: usize) {
+        let mut known = self.known();
+        if self.share.bytes() < bytes || !self.share.budget().is_over() {
+            return;
+        }
+        let oldest = known.pop();
+        self.let_go_of(oldest.as_ref());
+        drop(known);
+        if oldest.is_some() {
+            self.share.budget().refuse();
+        }
+    }
+}
+
+impl<P: Answer> Drop for Memory<P> {
+    fn drop(&mut self) {
+        while let Some(oldest) = {
+            let mut known = self.known();
+            known.pop()
+        } {
+            self.let_go_of(Some(&oldest));
         }
     }
 }
@@ -356,31 +440,67 @@ fn is_known<P: Answer>(last: Option<&Arc<P>>, answer: &Arc<P>) -> bool {
         && last.is_some_and(|last| Arc::ptr_eq(last, answer) || last.is_same(answer))
 }
 
-impl<P> LastByKey<P> {
-    /// For a key that it does not know.
-    fn add(&mut self, key: &ConflationKey, answer: &Arc<P>, room: Remembered, max: usize) {
-        if self.sent.len() >= max
-            && let Some((_, oldest)) = self.by_time.pop_first()
-        {
-            self.sent.remove(&oldest);
-        }
-        // It does not come to its end.
-        self.time = self.time.wrapping_add(1);
-        let sent = Sent {
-            time: self.time,
-            answer: answer.clone(),
-            _room: room,
+/// What is called of a key can panic, so it comes before anything is changed.
+impl<P> Known<P> {
+    fn last(&self, key: Option<&ConflationKey>) -> Option<&Arc<P>> {
+        let Some(key) = key else {
+            return self.last.as_ref();
         };
-        self.by_time.insert(self.time, key.clone());
-        self.sent.insert(key.clone(), sent);
+        let by_key = self.by_key.as_ref()?;
+        let (_, answer) = by_key.by_time.get(by_key.sent.get(key)?)?;
+        Some(answer)
+    }
+
+    fn keys(&self) -> usize {
+        self.by_key.as_ref().map_or(0, |it| it.by_time.len())
+    }
+
+    fn remove(&mut self, key: Option<&ConflationKey>) -> Option<Forgotten<P>> {
+        let Some(key) = key else {
+            return self.last.take().map(|answer| (None, answer));
+        };
+        let by_key = self.by_key.as_mut()?;
+        let time = by_key.sent.remove(key)?;
+        let (key, answer) = by_key.by_time.remove(&time)?;
+        Some((Some(key), answer))
+    }
+
+    /// What was sent the longest ago.
+    fn pop(&mut self) -> Option<Forgotten<P>> {
+        let Some(by_key) = &mut self.by_key else {
+            return self.last.take().map(|answer| (None, answer));
+        };
+        let oldest = by_key.by_time.first_entry()?;
+        by_key.sent.remove(&oldest.get().0);
+        let (key, answer) = oldest.remove();
+        Some((Some(key), answer))
+    }
+
+    /// For a key that it does not know.
+    fn add(&mut self, key: Option<&ConflationKey>, answer: &Arc<P>) {
+        let Some(key) = key else {
+            self.last = Some(answer.clone());
+            return;
+        };
+        let by_key = self.by_key.get_or_insert_with(|| {
+            Box::new(LastByKey {
+                sent: HashMap::default(),
+                by_time: BTreeMap::new(),
+                time: 0,
+            })
+        });
+        // It does not come to its end.
+        by_key.time = by_key.time.wrapping_add(1);
+        by_key.sent.insert(key.clone(), by_key.time);
+        by_key
+            .by_time
+            .insert(by_key.time, (key.clone(), answer.clone()));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::OnceLock;
-
-    use super::{super::answers::Budget, *};
+    use super::*;
 
     fn take_all(line: &mut Line) -> Vec<u64> {
         std::iter::from_fn(|| line.take()).collect()
@@ -459,7 +579,7 @@ mod tests {
     struct Said {
         text: &'static str,
         is_error: bool,
-        remembered: OnceLock<Remembered>,
+        remembered: AtomicUsize,
     }
 
     impl Answer for Said {
@@ -471,12 +591,12 @@ mod tests {
             self.text == other.text
         }
 
-        fn remember(&self, share: &Arc<Share>) -> bool {
-            if self.remembered.get().is_some() {
-                return true;
-            }
-            let remembered = share.remember(self.text.len());
-            remembered.is_some_and(|it| self.remembered.set(it).is_ok())
+        fn len(&self) -> usize {
+            self.text.len()
+        }
+
+        fn remembered(&self) -> &AtomicUsize {
+            &self.remembered
         }
     }
 
@@ -484,12 +604,12 @@ mod tests {
         Arc::new(Said {
             text,
             is_error: text.starts_with('!'),
-            remembered: OnceLock::new(),
+            remembered: AtomicUsize::new(0),
         })
     }
 
     fn distinct(max_keys: usize) -> Distinct<Said> {
-        Distinct::new(max_keys, Share::new(&Budget::new(10_000), 5_000))
+        Distinct::new(max_keys, 5_000, &Budget::new(10_000))
     }
 
     #[test]
@@ -542,7 +662,8 @@ mod tests {
         let mut changed = |article: &str, text| {
             let key = ConflationKey::new(article.to_owned());
             let changed = distinct.changed(Some(&key), &said(text));
-            let by_key = distinct.by_key.as_ref().unwrap();
+            let known = distinct.0.known();
+            let by_key = known.by_key.as_ref().unwrap();
             assert!(by_key.sent.len() <= 3);
             assert_eq!(by_key.sent.len(), by_key.by_time.len());
             changed
@@ -562,44 +683,72 @@ mod tests {
         }
     }
 
-    /// An answer counts once, however many remember it, and for as long as one does.
+    /// For the hub an answer counts once, however many remember it, and for as long as one does.
+    /// For each of them it counts in full.
     #[test]
-    fn what_there_is_no_room_for_is_sent_again() {
+    fn who_remembers_an_answer_has_the_room_for_it() {
         let budget = Budget::new(1_000);
-        let mut all = [(); 2].map(|()| Distinct::new(1, Share::new(&budget, 5)));
+        let mut all = [(); 2].map(|()| Distinct::new(1, 5, &budget));
         let four = said("four");
         assert!(all.iter_mut().all(|one| one.changed(None, &four)));
         assert_eq!(budget.bytes(), 4);
         assert!(!all.iter_mut().any(|one| one.changed(None, &said("four"))));
         let [one, other] = &mut all;
-        // The first one is there for as long as the other one has it, so there is room for one
-        // more byte.
-        assert!(one.changed(None, &said("2+")));
-        assert!(one.changed(None, &said("2+")));
-        assert!(one.changed(None, &said("1")));
-        assert!(!one.changed(None, &said("1")));
-        drop(four);
-        // It costs the other one nothing.
-        assert!(other.changed(None, &said("3++++")));
-        assert!(!other.changed(None, &said("3++++")));
-        assert_eq!(budget.bytes(), 6);
+        // The other one still has it, which costs this one nothing.
+        for text in ["five5", "2+", "1"] {
+            assert!(one.changed(None, &said(text)));
+            assert!(!one.changed(None, &said(text)));
+            assert_eq!(budget.bytes(), 4 + text.len());
+        }
+        assert_eq!(budget.refused(), 0);
+        // One that is too long is sent each time.
+        assert!(other.changed(None, &said("sixsix")));
+        assert!(other.changed(None, &said("sixsix")));
+        assert_eq!((budget.bytes(), budget.refused()), (1, 2));
         drop(all);
         assert_eq!(budget.bytes(), 0);
+    }
+
+    /// The oldest go, and no more of them than there has to.
+    #[test]
+    fn the_keys_of_a_subscriber_share_its_room() {
+        let budget = Budget::new(5_000);
+        let mut one = Distinct::new(100, 2 * KEY + 10, &budget);
+        let mut changed = |key: u8, text| one.changed(Some(&ConflationKey::new(key)), &said(text));
+        assert!(changed(1, "five5"));
+        assert!(changed(2, "five5"));
+        // All of it is taken.
+        assert!(!changed(1, "five5"));
+        assert!(changed(3, "five5"));
+        assert_eq!(budget.bytes(), 2 * KEY + 10);
+        assert!(!changed(2, "five5"));
+        assert!(!changed(3, "five5"));
+        assert!(changed(1, "five5"));
         assert_eq!(budget.refused(), 2);
+        drop(one);
+        assert_eq!(budget.bytes(), 0);
+    }
 
-        // One that has no room for it leaves it to one that has.
-        let mut all = [1, 5].map(|max| Distinct::new(1, Share::new(&budget, max)));
-        let four = said("four");
-        assert!(all.iter_mut().all(|one| one.changed(None, &four)));
-        let same: Vec<_> = all.iter_mut().map(|one| one.changed(None, &four)).collect();
-        assert_eq!(same, [true, false]);
-
-        // The keys take some too.
-        let mut one = Distinct::new(100, Share::new(&budget, 2 * KEY + 10));
-        for (key, is_sent) in [(1, true), (2, true), (3, true), (2, false), (3, true)] {
-            let key = ConflationKey::new(key);
-            assert_eq!(one.changed(Some(&key), &said("same")), is_sent);
+    /// If there is too much in all, it is not the one that comes last that has no room.
+    #[test]
+    fn who_remembers_the_most_forgets_the_oldest() {
+        let budget = Budget::new(5 * KEY + 50);
+        let mut all = [(); 2].map(|()| Distinct::new(100, 5_000, &budget));
+        let key = ConflationKey::new::<u8>;
+        for number in 0..4 {
+            assert!(all[0].changed(Some(&key(number)), &said("1")));
         }
+        assert_eq!(budget.refused(), 0);
+        for number in 0..2 {
+            assert!(all[1].changed(Some(&key(number)), &said("2")));
+        }
+        assert_eq!(budget.refused(), 1);
+        assert!((0..2).all(|number| !all[1].changed(Some(&key(number)), &said("2"))));
+        assert!((1..4).all(|number| !all[0].changed(Some(&key(number)), &said("1"))));
+        assert!(all[0].changed(Some(&key(0)), &said("1")));
+        assert!(!budget.is_over());
+        drop(all);
+        assert_eq!(budget.bytes(), 0);
     }
 
     #[test]

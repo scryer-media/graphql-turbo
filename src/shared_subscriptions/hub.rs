@@ -147,10 +147,11 @@ impl<T> SharedOptions<T> {
     ///
     /// For this a subscriber keeps a link to the answer that it was sent last, which is there
     /// once for a group, and that of up to `max_keys` keys. These answers, and 150 bytes for each
-    /// key, count for [`max_total_bytes`](Self::max_total_bytes), and one subscriber has at most
-    /// [`max_bytes`](Self::max_bytes) of them. After an answer for which there is no room, the
-    /// next is sent in any case. What others remember does not change that for as long as there
-    /// is some left.
+    /// key, count for [`max_total_bytes`](Self::max_total_bytes), where the text of a group counts
+    /// once. One subscriber has at most [`max_bytes`](Self::max_bytes) of them, for which each
+    /// counts in full. If they are longer, it forgets the oldest, and the next answer in that place
+    /// is sent in any case. Whatever others remember, it forgets none while it has no more than an
+    /// equal part of `max_total_bytes`.
     ///
     /// **Each field that returns a stream of the hub needs `#[graphql(shared)]` with this**, or
     /// `SubscriptionField::shared` of a dynamic schema. It holds there also if the subscriber
@@ -219,10 +220,12 @@ impl<T> SharedOptions<T> {
     /// both counts twice. The default is four times [`max_bytes`](Self::max_bytes), so 256 MiB
     /// unless that is set. No memory is reserved.
     ///
-    /// No topic, and no subscriber with what it remembers, has more than what is left over. So
-    /// the one with the most has half of this at most, two have a third each, and there is
-    /// always some room for others. Who would have more lets go of its own answers, as with
-    /// [`max_bytes`](Self::max_bytes). [`SharedStats::answer_bytes`] says how much there is, and
+    /// The topics, and the subscribers with what they remember, share the room as the groups of a
+    /// topic share [`max_bytes`](Self::max_bytes). If there is too much, it is the one with the
+    /// most that loses its oldest answer, whoever has the new one. So with `n` of them, one that
+    /// has no more than an `n`th of the room loses none for the others, and nobody is without room
+    /// as others were there first. An answer that is longer than all of the room is not kept.
+    /// [`SharedStats::answer_bytes`] says how much there is, and
     /// [`SharedStats::answers_refused`] how often there was no room.
     ///
     /// An answer that is being sent, or that a subscriber waits for, does not count: that is
@@ -512,7 +515,7 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     {
         let (settings, _) = options.settings(Arc::new(spawner), Arc::new(timer));
         Self {
-            hub: Arc::new(Hub(Arc::new(Topic::new(settings, None)))),
+            hub: Arc::new(Hub(Topic::new(settings, None))),
             events: PhantomData,
         }
     }

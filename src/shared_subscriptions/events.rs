@@ -602,6 +602,15 @@ impl Events {
         }
     }
 
+    /// Lets go of an answer as there is too much in all, see [`Holder::let_go`].
+    ///
+    /// [`Holder::let_go`]: super::answers::Holder::let_go
+    pub(super) fn let_go(&mut self, bytes: usize, dropped: &mut Dropped) {
+        if let Some(answer) = self.answers.for_others(bytes) {
+            self.forget(answer, dropped);
+        }
+    }
+
     /// Lets go of an answer that is not counted any more.
     fn forget(&mut self, answer: AnswerOf, dropped: &mut Dropped) {
         let slot = self.get(answer.event);
@@ -825,7 +834,11 @@ impl Latest {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{answers::Budget, pace::KeyOf},
+        super::{
+            answers::{Budget, Share},
+            pace::KeyOf,
+            topic::Topic,
+        },
         *,
     };
 
@@ -841,7 +854,8 @@ mod tests {
             (seed >> 33) % below
         };
         for max_keys in [1, 2, 3, 4] {
-            let answers = Answers::new(0, Budget::new(0));
+            let share = Share::new(&Budget::new(0), std::sync::Weak::<Topic>::new());
+            let answers = Answers::new(0, share);
             let key_of = KeyOf::new(|key: &u64| *key);
             let mode = Mode::LatestByKey { max_keys, key_of };
             let mut events = Events::new(&mode, 1, answers, false);
