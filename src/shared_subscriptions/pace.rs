@@ -88,6 +88,28 @@
 //! An event that is held must not go out after one that is newer. So either each event goes
 //! through the [`Pace`], also while there are no subscribers, or the last one that leaves
 //! takes what is held with it, by [`Pace::flush`].
+//!
+//! # The latest events
+//!
+//! [`LatestEvents`] has the newest event of each key, for those who subscribe later. It takes
+//! what goes out of the [`Pace`], and not what goes in: else a new subscriber would get an
+//! event that is still held, and get it again when it is due.
+//!
+//! ## Who subscribes while an event is sent
+//!
+//! It gets the latest event of a key and then the next one, with none lost and none twice.
+//! The numbers of the events in the topic are what tells: a subscriber has the number of the
+//! first event that it takes from there. This is what makes it so:
+//!
+//! 1. The sender calls [`LatestEvents::record`] with the number of the event, and puts the
+//!    event into the topic after that.
+//! 2. The subscriber gets its number, and calls [`LatestEvents::before`] with it after that.
+//!
+//! An event with a lower number than the subscriber's was recorded before it was put there,
+//! so it is among the latest ones, or a newer one of its key is. One with that number or a
+//! higher one comes from the topic, and [`LatestEvents::before`] leaves it out. If both do
+//! this while the topic is locked, as they should, there is nothing between the steps. The
+//! number still has to go up without subscribers, when the topic keeps no event.
 
 // Without `resolvers` there is no hub.
 #![cfg(feature = "resolvers")]
@@ -431,6 +453,93 @@ impl Pace {
             self.queue.shrink_to(len * 2);
             self.turns.shrink_to(len * 2);
         }
+    }
+}
+
+/// The newest event of a key.
+#[derive(Clone)]
+pub(crate) struct Latest {
+    pub(crate) key: ConflationKey,
+    pub(crate) event: AnyEvent,
+    /// That of the event in its topic.
+    pub(crate) number: u64,
+}
+
+/// The newest event of each key, for those who subscribe later. See the [module](self).
+///
+/// At `max_keys`, the key that had no event for the longest time is forgotten for a new one.
+/// That differs from a [`Pace`], which refuses the new key. What a [`Pace`] holds was sent to
+/// nobody yet, and forgetting it would lose an event, or the interval of its key. What is
+/// forgotten here has gone out: a new subscriber does not see that key until its next event,
+/// and nobody else loses anything.
+///
+/// It keeps one event for each key, with about 90 bytes and the key itself. No memory is
+/// reserved.
+pub(crate) struct LatestEvents {
+    max_keys: usize,
+    /// By their numbers. So the first one is that of the key to forget.
+    by_number: BTreeMap<u64, Latest>,
+    numbers: HashMap<ConflationKey, u64>,
+}
+
+impl LatestEvents {
+    /// Keeps the events of up to `max_keys` keys. 0 is 1.
+    pub(crate) fn new(max_keys: usize) -> Self {
+        Self {
+            max_keys: max_keys.max(1),
+            by_number: BTreeMap::new(),
+            numbers: HashMap::default(),
+        }
+    }
+
+    /// Takes an event that goes out with this number, before it is put into the topic.
+    ///
+    /// Gives back what is not kept any more. That is the event itself if there is a newer
+    /// one of its key.
+    pub(crate) fn record(
+        &mut self,
+        number: u64,
+        key: &ConflationKey,
+        event: AnyEvent,
+    ) -> Option<Latest> {
+        let latest = Latest {
+            key: key.clone(),
+            event,
+            number,
+        };
+        let last = self.numbers.get(key).copied();
+        if last.is_some_and(|last| last >= number) || self.by_number.contains_key(&number) {
+            return Some(latest);
+        }
+        self.numbers.insert(key.clone(), number);
+        self.by_number.insert(number, latest);
+        if let Some(last) = last {
+            return self.by_number.remove(&last);
+        }
+        if self.by_number.len() <= self.max_keys {
+            return None;
+        }
+        let (_, oldest) = self.by_number.pop_first()?;
+        self.numbers.remove(&oldest.key);
+        Some(oldest)
+    }
+
+    /// The newest event of a key.
+    pub(crate) fn latest(&self, key: &ConflationKey) -> Option<&Latest> {
+        self.by_number.get(self.numbers.get(key)?)
+    }
+
+    /// The newest events of all keys, in the order in which they went out.
+    pub(crate) fn latest_all(&self) -> impl Iterator<Item = &Latest> {
+        self.by_number.values()
+    }
+
+    /// What a new subscriber gets first, in the order in which it went out. `next` is the
+    /// number of the first event that it takes from the topic, and is to be known before
+    /// this is called.
+    pub(crate) fn before(&self, next: u64) -> Vec<Latest> {
+        let events = self.by_number.range(..next);
+        events.map(|(_, latest)| latest.clone()).collect()
     }
 }
 
@@ -909,5 +1018,132 @@ mod tests {
             assert_eq!(counts[0] + counts[2] + counts[3] + held, events);
         }
         assert!(counts.iter().all(|count| *count > 100), "{counts:?}");
+    }
+
+    fn record(latest: &mut LatestEvents, number: u64, id: u32) -> Option<u32> {
+        let event = event(id);
+        let dropped = latest.record(number, &key_of(&event), event)?;
+        assert!(dropped.key == key_of(&dropped.event));
+        Some(id_of(&dropped.event))
+    }
+
+    fn latest_ids<'a>(events: impl IntoIterator<Item = &'a Latest>) -> Vec<(u64, u32)> {
+        let events = events.into_iter();
+        events.map(|it| (it.number, id_of(&it.event))).collect()
+    }
+
+    fn latest_of(latest: &LatestEvents, id: u32) -> Option<u32> {
+        let latest = latest.latest(&key_of(&event(id)))?;
+        Some(id_of(&latest.event))
+    }
+
+    #[test]
+    fn the_latest_event_of_a_key_is_kept() {
+        let mut latest = LatestEvents::new(2);
+        assert_eq!(latest_of(&latest, 100), None);
+        assert_eq!(record(&mut latest, 0, 100), None);
+        assert_eq!(record(&mut latest, 1, 200), None);
+        assert_eq!(record(&mut latest, 2, 101), Some(100));
+        assert_eq!(latest_of(&latest, 100), Some(101));
+        assert_eq!(latest_of(&latest, 200), Some(200));
+        assert_eq!(latest_of(&latest, 300), None);
+        assert_eq!(latest_ids(latest.latest_all()), [(1, 200), (2, 101)]);
+    }
+
+    #[test]
+    fn at_the_cap_the_key_without_an_event_for_longest_is_forgotten() {
+        let mut latest = LatestEvents::new(3);
+        for (number, id) in [(0, 100), (1, 200), (2, 300)] {
+            assert_eq!(record(&mut latest, number, id), None);
+        }
+        assert_eq!(record(&mut latest, 3, 101), Some(100));
+        assert_eq!(latest.latest_all().count(), 3);
+        // Not the key 1, which was there first but had an event since.
+        assert_eq!(record(&mut latest, 4, 400), Some(200));
+        assert_eq!(latest_of(&latest, 200), None);
+        assert_eq!(record(&mut latest, 5, 200), Some(300));
+        let kept = [(3, 101), (4, 400), (5, 200)];
+        assert_eq!(latest_ids(latest.latest_all()), kept);
+        assert_eq!(latest.numbers.len(), 3);
+
+        let mut one = LatestEvents::new(0);
+        assert_eq!(record(&mut one, 0, 100), None);
+        assert_eq!(record(&mut one, 1, 200), Some(100));
+        assert_eq!(latest_ids(one.latest_all()), [(1, 200)]);
+    }
+
+    #[test]
+    fn a_topic_without_keys_has_one_latest_event() {
+        let key = &KeyOf::WHOLE_TOPIC.of(&event(0));
+        let mut latest = LatestEvents::new(8);
+        assert!(latest.record(0, key, event(100)).is_none());
+        let dropped = latest.record(1, key, event(200)).unwrap();
+        assert_eq!(id_of(&dropped.event), 100);
+        assert_eq!(latest_ids(latest.latest_all()), [(1, 200)]);
+    }
+
+    #[test]
+    fn an_older_event_does_not_replace_a_newer_one() {
+        let mut latest = LatestEvents::new(8);
+        assert_eq!(record(&mut latest, 5, 105), None);
+        assert_eq!(record(&mut latest, 4, 104), Some(104));
+        assert_eq!(record(&mut latest, 5, 106), Some(106));
+        // No two events have one number.
+        assert_eq!(record(&mut latest, 5, 200), Some(200));
+        assert_eq!(record(&mut latest, 4, 201), None);
+        assert_eq!(latest_ids(latest.latest_all()), [(4, 201), (5, 105)]);
+        assert_eq!(latest.numbers.len(), 2);
+    }
+
+    #[test]
+    fn who_subscribes_while_an_event_is_sent_gets_it_once() {
+        #[derive(Clone, Copy)]
+        enum Step {
+            /// The sender, with the event 2.
+            Record,
+            Put,
+            /// The subscriber.
+            Number,
+            Before,
+        }
+        use Step::{Before, Number, Put, Record};
+
+        // All ways in which the two steps of each can come after one another, with what
+        // comes from the latest events and what from the topic.
+        type Numbered = Vec<(u64, u32)>;
+        type Way = ([Step; 4], (Numbered, Numbered));
+        let both = || (vec![(1, 200)], vec![(2, 101)]);
+        let ways: [Way; 6] = [
+            (
+                [Record, Put, Number, Before],
+                (vec![(1, 200), (2, 101)], vec![]),
+            ),
+            ([Record, Number, Put, Before], both()),
+            ([Record, Number, Before, Put], both()),
+            ([Number, Record, Put, Before], both()),
+            ([Number, Record, Before, Put], both()),
+            (
+                [Number, Before, Record, Put],
+                (vec![(0, 100), (1, 200)], vec![(2, 101)]),
+            ),
+        ];
+        for (at, (steps, expected)) in ways.into_iter().enumerate() {
+            let mut latest = LatestEvents::new(8);
+            let mut topic = vec![];
+            for (number, id) in [(0, 100), (1, 200)] {
+                assert_eq!(record(&mut latest, number, id), None);
+                topic.push((number, id));
+            }
+            let (mut next, mut first) = (0, vec![]);
+            for step in steps {
+                match step {
+                    Record => assert_eq!(record(&mut latest, 2, 101), Some(100)),
+                    Put => topic.push((2, 101)),
+                    Number => next = topic.len(),
+                    Before => first = latest_ids(&latest.before(next as u64)),
+                }
+            }
+            assert_eq!((first, topic.split_off(next)), expected, "way {at}");
+        }
     }
 }
