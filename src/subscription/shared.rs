@@ -394,7 +394,8 @@ pub(super) async fn run_shared<K: EventKind>(
                 skipped: member.skipped(),
             };
             if before.is_new(key.as_ref(), &payload) {
-                send_made(|| before.notice(payload.respond())).await;
+                drop(key);
+                send_made(payload, |payload| before.notice(payload.respond())).await;
             }
             continue;
         }

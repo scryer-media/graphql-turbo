@@ -10,7 +10,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    future::poll_fn,
     pin::Pin,
     task::{Context, Poll},
     thread::AccessError,
@@ -217,20 +216,28 @@ impl Future for Sending {
 }
 
 /// The same as [`send`] for a response that is made where the stream takes it from, so it is
-/// not moved there. It is made once.
-pub(crate) fn send_made(make: impl FnOnce() -> Response) -> impl Future<Output = ()> {
-    let mut make = Some(make);
-    poll_fn(move |cx| {
+/// not moved there. It is made once, and what it is made of is dropped then: who sends it may
+/// wait for long to be asked for the next one.
+#[cfg(feature = "shared-subscriptions")]
+pub(crate) fn send_made<T>(from: T, make: impl FnOnce(&T) -> Response) -> impl Future<Output = ()> {
+    let (mut from, mut make) = (Some(from), Some(make));
+    std::future::poll_fn(move |cx| {
         if make.is_none() {
             return Poll::Ready(());
         }
         with_sent(|sent| {
             sent.leave(cx, |response| {
-                if let Some(make) = make.take() {
-                    *response = Some(make());
+                if let Some(from) = &from
+                    && let Some(make) = make.take()
+                {
+                    *response = Some(make(from));
                 }
             });
         });
+        if make.is_none() {
+            // This may run code of the application, for which nothing is borrowed any more.
+            from = None;
+        }
         Poll::Pending
     })
 }
