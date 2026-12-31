@@ -14,7 +14,7 @@ use std::{
 
 use super::{
     SharedStream,
-    topic::{DataFactory, ScopeValue, Settings, Topic, Topics},
+    topic::{Closed, DataFactory, ScopeValue, Settings, Topic, Topics},
 };
 use crate::{Data, ServerError, hash::HashMap, registry::UnsharedBy};
 
@@ -32,17 +32,19 @@ pub enum Lag {
 }
 
 /// What a [`SharedEvents`] or a [`SharedTopics`] keeps to.
-#[derive(Clone)]
+///
+/// `T` is the type of the events, which the hub that takes the options says.
 #[must_use]
-pub struct SharedOptions {
+pub struct SharedOptions<T> {
     capacity: usize,
     lag: Lag,
     max_groups: usize,
     max_topics: usize,
     factories: HashMap<TypeId, DataFactory>,
+    events: PhantomData<fn(T)>,
 }
 
-impl SharedOptions {
+impl<T> SharedOptions<T> {
     /// Keeps up to `capacity` events of a topic that some subscriber has yet to take, and does
     /// as `lag` says with a subscriber that needs older ones. A capacity of 0 is 1. No memory
     /// is reserved.
@@ -56,6 +58,7 @@ impl SharedOptions {
             max_groups: 64,
             max_topics: 10_000,
             factories: HashMap::default(),
+            events: PhantomData,
         }
     }
 
@@ -114,7 +117,16 @@ impl SharedOptions {
     }
 }
 
-impl Debug for SharedOptions {
+impl<T> Clone for SharedOptions<T> {
+    fn clone(&self) -> Self {
+        Self {
+            factories: self.factories.clone(),
+            ..*self
+        }
+    }
+}
+
+impl<T> Debug for SharedOptions<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("SharedOptions")
             .field("capacity", &self.capacity)
@@ -125,10 +137,55 @@ impl Debug for SharedOptions {
     }
 }
 
+/// What became of an event that was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delivery {
+    subscribers: usize,
+}
+
+impl Delivery {
+    /// How many subscribers the event is for, which is how many there were. One that leaves,
+    /// or that is too far behind, does not get it after all.
+    #[must_use]
+    pub const fn subscribers(self) -> usize {
+        self.subscribers
+    }
+}
+
+/// The event was not sent, as the hub is closed.
+pub struct HubClosed<T> {
+    event: T,
+}
+
+impl<T> HubClosed<T> {
+    /// The event.
+    #[must_use]
+    pub fn into_event(self) -> T {
+        self.event
+    }
+}
+
+impl<T> Debug for HubClosed<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HubClosed").finish_non_exhaustive()
+    }
+}
+
+impl<T> Display for HubClosed<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("the hub is closed")
+    }
+}
+
+impl<T> Error for HubClosed<T> {}
+
 /// Events of one topic for any number of subscribers.
 ///
-/// Its clones are the same hub. When the last one is dropped, the streams of the subscribers
-/// end once they have what was sent. See the [module](super) for what is shared.
+/// Its clones are the same hub. The streams of the subscribers end, once they have what was
+/// sent, after [`close`](Self::close) or when the last clone is dropped. If a schema has a
+/// clone, as with a hub in its subscription root, that is not before the last subscriber is
+/// gone, as each of them has the schema: such a hub has to be closed. See the
+/// [module](super) for what is shared.
 pub struct SharedEvents<T> {
     hub: Arc<Hub>,
     events: PhantomData<fn(T)>,
@@ -153,7 +210,7 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
 
     /// The same with more options.
     #[must_use]
-    pub fn with_options(options: SharedOptions) -> Self {
+    pub fn with_options(options: SharedOptions<T>) -> Self {
         let (settings, _) = options.settings();
         Self {
             hub: Arc::new(Hub(Arc::new(Topic::new(settings, None)))),
@@ -161,10 +218,21 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
         }
     }
 
-    /// Sends an event to all who have subscribed so far. It waits for none of them, and
-    /// without subscribers it only drops the event.
-    pub fn send(&self, event: T) {
-        send(&self.hub.0, event);
+    /// Sends an event to all who have subscribed so far, and says how many these are. It waits
+    /// for none of them, and without subscribers it only drops the event.
+    ///
+    /// # Errors
+    ///
+    /// The hub is closed. The error has the event.
+    pub fn send(&self, event: T) -> Result<Delivery, HubClosed<T>> {
+        send(&self.hub.0, event)
+    }
+
+    /// Ends the streams of all subscribers, once they have what was sent so far. After this
+    /// nothing can be sent, and a subscription fails with the code
+    /// [`SubscriptionClosed`](crate::ErrorCode::SubscriptionClosed).
+    pub fn close(&self) {
+        self.hub.0.close();
     }
 
     /// Subscribes. All subscribers that ask for the same have their answers together.
@@ -182,9 +250,14 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     }
 }
 
-fn send<T: Send + Sync + 'static>(topic: &Topic, event: T) {
-    if !topic.is_empty() {
-        topic.send(Arc::new(event));
+fn send<T: Send + Sync + 'static>(topic: &Topic, event: T) -> Result<Delivery, HubClosed<T>> {
+    let mut event = Some(event);
+    let sent = topic.send(&mut || Some(Arc::new(event.take()?)));
+    match (sent, event) {
+        (None, Some(event)) => Err(HubClosed { event }),
+        (sent, _) => Ok(Delivery {
+            subscribers: sent.unwrap_or_default(),
+        }),
     }
 }
 
@@ -206,8 +279,9 @@ impl<T> Debug for SharedEvents<T> {
 /// Events of many topics, each of which has a key.
 ///
 /// There is something for a key only while it has subscribers. Its clones are the same
-/// topics. When the last one is dropped, the streams of the subscribers end once they have
-/// what was sent. See the [module](super) for what is shared.
+/// topics. The streams of the subscribers end as those of a [`SharedEvents`] do. Topics that a
+/// schema has a clone of have to be closed for that, with [`close`](Self::close), or one of
+/// them with [`close_topic`](Self::close_topic). See the [module](super) for what is shared.
 pub struct SharedTopics<K, T> {
     topics: Arc<Handle<K>>,
     events: PhantomData<fn(T)>,
@@ -229,7 +303,7 @@ where
 {
     /// Topics that each keep to these options.
     #[must_use]
-    pub fn new(options: SharedOptions) -> Self {
+    pub fn new(options: SharedOptions<T>) -> Self {
         let (settings, max_topics) = options.settings();
         Self {
             topics: Arc::new(Handle(Arc::new(Topics::new(settings, max_topics)))),
@@ -237,12 +311,34 @@ where
         }
     }
 
-    /// Sends an event to all who have subscribed to the key so far. It waits for none of them,
-    /// and without subscribers it only drops the event.
-    pub fn send(&self, key: &K, event: T) {
-        if let Some(topic) = self.topics.0.get(key) {
-            send(&topic, event);
+    /// Sends an event to all who have subscribed to the key so far, and says how many these
+    /// are. It waits for none of them, and without subscribers it only drops the event.
+    ///
+    /// # Errors
+    ///
+    /// All of the topics are closed. The error has the event.
+    pub fn send(&self, key: &K, event: T) -> Result<Delivery, HubClosed<T>> {
+        let nobody = Delivery { subscribers: 0 };
+        match self.topics.0.get(key) {
+            Err(Closed) => Err(HubClosed { event }),
+            Ok(None) => Ok(nobody),
+            // Only this topic can have been closed meanwhile, which nobody is subscribed to.
+            Ok(Some(topic)) => Ok(send(&topic, event).unwrap_or(nobody)),
         }
+    }
+
+    /// Ends the streams of all subscribers, once they have what was sent so far. After this
+    /// nothing can be sent, and a subscription fails with the code
+    /// [`SubscriptionClosed`](crate::ErrorCode::SubscriptionClosed).
+    pub fn close(&self) {
+        self.topics.0.close();
+    }
+
+    /// Ends the streams of those who have subscribed to the key, once they have what was sent
+    /// so far. The key can be used again: whoever subscribes to it next waits for new events.
+    /// Returns whether there were subscribers.
+    pub fn close_topic(&self, key: &K) -> bool {
+        self.topics.0.close_topic(key)
     }
 
     /// Subscribes to a key. All subscribers that ask for the same have their answers together.

@@ -184,7 +184,8 @@ schema.check_shared_subscription(query).await.unwrap();
 let mut responses = schema.execute_stream(Request::new(query).data(Tenant(1))).boxed();
 # assert!(futures_util::FutureExt::now_or_never(responses.next()).is_none());
 // Without a subscriber to this key, it would only drop the event.
-jobs.send(&7, Progress { percent: 40 });
+let delivery = jobs.send(&7, Progress { percent: 40 }).unwrap();
+assert_eq!(delivery.subscribers(), 1);
 let response = responses.next().await.unwrap();
 assert_eq!(response.data, value!({ "jobProgress": { "percent": 40 } }));
 # }
@@ -203,9 +204,11 @@ A subscriber resolves its events itself, with the data of its request beside tha
 - the topic has more groups than `SharedOptions::max_groups` allows, which is 64 by default;
 - it came with files, or an [extension](extensions.md) replaced its document.
 
-`Schema::check_shared_subscription` tells which of these it is, except for the number of groups. Use it in the tests of your application, as nothing else says that a query is no longer shared.
+`Schema::check_shared_subscription` tells which of these it is, except for the number of groups: `NotShared::PerSubscriber` has the field and the cause. Use it in the tests of your application, as nothing else says that a query is no longer shared.
 
 A hub keeps the events that some subscriber has yet to take, up to the capacity in its `SharedOptions`. `send` waits for nobody. `Lag` says what happens to a subscriber that is further behind: with `Lag::Skip` it goes on with the oldest event that is kept, and with `Lag::End` its subscription ends with the error `SUBSCRIPTION_LAGGED`. A `SharedTopics` has a topic for a key only while someone is subscribed to it, and at most `max_topics` of them. More are refused with `TOO_MANY_SUBSCRIPTION_TOPICS`.
+
+`send` returns how many subscribers the event is for, or `HubClosed` with the event after `close`. **Close a hub that a schema has, as in the example, when the application stops or has no more events.** Then the streams of the subscribers end once they have what was sent, and a new subscription fails with `SUBSCRIPTION_CLOSED`. To drop your own handle is not enough: a running subscription keeps its schema, and so the hub in it. `SharedTopics::close_topic` ends the subscriptions to one key, which can be used again.
 
 - A resolver with side effects runs once for all who share the event.
 - An [extension](extensions.md) has its `execute` called for each subscriber, around the shared answer. Its `resolve` is not called for a shared event, so do not share fields that an extension guards there.

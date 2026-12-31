@@ -195,6 +195,8 @@ wire_names! {
     /// A subscriber of shared events is so far behind that some that it has not got are no
     /// longer kept, and `Lag::End` ends its subscription.
     SubscriptionLagged = "SUBSCRIPTION_LAGGED",
+    /// A subscription to shared events after the application closed their hub.
+    SubscriptionClosed = "SUBSCRIPTION_CLOSED",
     /// The requests of the operations over one connection hold more bytes than
     /// `max_operations_size` of a WebSocket allows. The extensions have the `limit`.
     OperationsTooLarge = "OPERATIONS_TOO_LARGE",
@@ -342,6 +344,7 @@ macro_rules! limit_kinds {
                     | Self::TooManyOperations
                     | Self::TooManySubscriptionTopics
                     | Self::SubscriptionLagged
+                    | Self::SubscriptionClosed
                     | Self::OperationsTooLarge
                     | Self::BatchTooLarge
                     | Self::BatchNotSupported
@@ -467,6 +470,7 @@ impl ErrorCode {
             | Self::TooManyOperations
             | Self::TooManySubscriptionTopics
             | Self::SubscriptionLagged
+            | Self::SubscriptionClosed
             | Self::OperationsTooLarge
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded

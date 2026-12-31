@@ -303,7 +303,7 @@ impl Test {
         Self::with(SharedOptions::new(8, Lag::Skip), |schema| schema)
     }
 
-    fn with(options: SharedOptions, set: impl FnOnce(Builder) -> Builder) -> Self {
+    fn with(options: SharedOptions<Job>, set: impl FnOnce(Builder) -> Builder) -> Self {
         let hubs = Hubs {
             jobs: SharedEvents::with_options(options.clone()),
             topics: SharedTopics::new(options),
@@ -330,7 +330,8 @@ impl Test {
     }
 
     fn send(&self, number: i32) {
-        self.hubs.jobs.send(self.job(number));
+        let delivery = self.hubs.jobs.send(self.job(number));
+        delivery.unwrap();
     }
 
     /// One that has subscribed, and waits for the first event.
@@ -405,7 +406,7 @@ fn the_streams_end_with_the_hub() {
     let mut events = jobs.subscribe();
     let other = jobs.clone();
     drop(jobs);
-    other.send(1);
+    assert_eq!(other.send(1).unwrap().subscribers(), 1);
     drop(other);
     let first = events.next().now_or_never().unwrap();
     assert_eq!(*first.unwrap().unwrap(), 1);
@@ -413,12 +414,70 @@ fn the_streams_end_with_the_hub() {
 
     let topics = SharedTopics::new(SharedOptions::new(4, Lag::Skip));
     let mut events = topics.subscribe(&"a");
-    topics.send(&"a", 1);
-    topics.send(&"b", 2);
+    assert_eq!(topics.send(&"a", 1).unwrap().subscribers(), 1);
+    assert_eq!(topics.send(&"b", 2).unwrap().subscribers(), 0);
     drop(topics);
     let first = events.next().now_or_never().unwrap();
     assert_eq!(*first.unwrap().unwrap(), 1);
     assert!(events.next().now_or_never().unwrap().is_none());
+}
+
+/// A schema has the hub, and each subscriber has the schema. So nothing ends by itself.
+#[test]
+fn a_hub_of_a_schema_is_closed() {
+    let test = Test::new();
+    let mut all = test.subscribe_all(2, NUMBER);
+    all.push(test.subscribe("subscription { unshared { number } }"));
+    assert_eq!(test.hubs.jobs.send(test.job(1)).unwrap().subscribers(), 3);
+    test.hubs.jobs.close();
+    for (at, responses) in all.iter_mut().enumerate() {
+        let field = if at < 2 { "job" } else { "unshared" };
+        assert_eq!(data(responses), number(field, 1));
+        assert!(is_over(responses));
+    }
+    let closed = test.hubs.jobs.send(test.job(2)).unwrap_err();
+    assert_eq!(closed.to_string(), "the hub is closed");
+    assert_eq!(closed.into_event().number, 2);
+    let mut late = test.schema.execute_stream(NUMBER).boxed();
+    let response = poll(&mut late).unwrap();
+    assert_eq!(response.errors[0].code, Some(ErrorCode::SubscriptionClosed));
+    assert_eq!(
+        response.errors[0].path(),
+        [PathSegment::Field("job".into())]
+    );
+    assert!(is_over(&mut late));
+}
+
+#[test]
+fn one_topic_or_all_of_them_are_closed() {
+    let test = Test::new();
+    let topic = |id: i32| format!("subscription {{ topic(id: {id}) {{ number }} }}");
+    let send = |id: i32, number: i32| {
+        let sent = test.hubs.topics.send(&id, test.job(number));
+        sent.map(Delivery::subscribers)
+    };
+    let mut all = [1, 1, 2].map(|id| test.subscribe(topic(id)));
+    assert_eq!(send(1, 5).unwrap(), 2);
+    assert!(test.hubs.topics.close_topic(&1));
+    assert!(!test.hubs.topics.close_topic(&3));
+    for responses in &mut all[..2] {
+        assert_eq!(data(responses), number("topic", 5));
+        assert!(is_over(responses));
+    }
+    // The other one goes on, and the key can be used again, also while the old ones are there.
+    assert_eq!(send(1, 6).unwrap(), 0);
+    let mut again = test.subscribe(topic(1));
+    assert_eq!(send(1, 7).unwrap(), 1);
+    assert_eq!(data(&mut again), number("topic", 7));
+    assert_eq!(send(2, 8).unwrap(), 1);
+    assert_eq!(data(&mut all[2]), number("topic", 8));
+
+    test.hubs.topics.close();
+    assert!(is_over(&mut again) && is_over(&mut all[2]));
+    assert_eq!(send(1, 9).unwrap_err().into_event().number, 9);
+    let mut late = test.schema.execute_stream(topic(4)).boxed();
+    let response = poll(&mut late).unwrap();
+    assert_eq!(response.errors[0].code, Some(ErrorCode::SubscriptionClosed));
 }
 
 /// Without the attribute it is a stream as any other.
@@ -1023,8 +1082,8 @@ fn there_are_so_many_topics() {
     assert!(failed.is_err());
     assert!(stream.next().now_or_never().unwrap().is_none());
 
-    test.hubs.topics.send(&1, test.job(1));
-    test.hubs.topics.send(&3, test.job(3));
+    test.hubs.topics.send(&1, test.job(1)).unwrap();
+    test.hubs.topics.send(&3, test.job(3)).unwrap();
     assert_eq!(data(&mut all[0]), number("topic", 1));
     assert!(poll(&mut all[1]).is_none());
     assert_eq!(data(&mut all[2]), number("topic", 1));
@@ -1037,7 +1096,7 @@ fn there_are_so_many_topics() {
     drop(second);
     let mut other = test.subscribe(topic(3));
     assert!(is_refused(&test, &topic(4)));
-    test.hubs.topics.send(&3, test.job(4));
+    test.hubs.topics.send(&3, test.job(4)).unwrap();
     assert_eq!(data(&mut other), number("topic", 4));
     drop((third, other));
     drop(test.subscribe(topic(5)));

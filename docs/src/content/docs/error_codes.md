@@ -82,6 +82,7 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | `OPERATIONS_TOO_LARGE` | — | `max_operations_size` of the `WebSocketOptions` |
 | `TOO_MANY_SUBSCRIPTION_TOPICS` | — | `max_topics` of the `SharedOptions` |
 | `SUBSCRIPTION_LAGGED` | — | The capacity in the `SharedOptions`, with `Lag::End` |
+| `SUBSCRIPTION_CLOSED` | — | None. The application closed the hub of a [shared subscription](subscription.md#one-event-for-many-subscribers). |
 
 ## HTTP
 

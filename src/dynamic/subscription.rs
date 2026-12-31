@@ -145,7 +145,7 @@ impl SubscriptionField {
     ///     let events = hub.subscribe();
     ///     SharedFieldFuture::new(async move { Ok(events) })
     /// });
-    /// ticks.send(FieldValue::value(1));
+    /// ticks.send(FieldValue::value(1)).unwrap();
     /// # let _ = field;
     /// # }
     /// ```

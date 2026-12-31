@@ -70,6 +70,13 @@
 //! The resolver of the subscription field itself, its arguments and the guards of both belong
 //! to one subscriber as with any other subscription, and see its data.
 //!
+//! # The end of a hub
+//!
+//! A hub in the subscription root is there as long as the schema, and each running
+//! subscription keeps that. So an application that stops, or that has no more events, says so
+//! with [`SharedEvents::close`] or [`SharedTopics::close`]: then the streams end, and
+//! `send` returns [`HubClosed`]. To drop its own handle does not do this.
+//!
 //! # When an event is not shared
 //!
 //! A subscriber resolves each event itself, with its own data beside that of its scope, if
@@ -106,7 +113,10 @@ mod resolution;
 mod topic;
 
 #[cfg(feature = "resolvers")]
-pub use hub::{Lag, NotShared, PerSubscriberCause, SharedEvents, SharedOptions, SharedTopics};
+pub use hub::{
+    Delivery, HubClosed, Lag, NotShared, PerSubscriberCause, SharedEvents, SharedOptions,
+    SharedTopics,
+};
 #[cfg(feature = "resolvers")]
 pub(crate) use resolution::Work;
 #[cfg(feature = "resolvers")]
@@ -118,7 +128,7 @@ pub(crate) use topic::{AnyEvent, DataFactory, GroupKey, Member, Next, Resolve, S
 /// ask for the same. Without it this is a stream as any other.
 ///
 /// The error is that of a subscriber which gets no more events, see `Lag::End`. It is the last
-/// item. The stream ends when the hub is dropped, once the subscriber has all that was sent.
+/// item. The stream ends when the hub is closed, once the subscriber has all that was sent.
 ///
 /// A build without the feature `resolvers` has only this of the module, for the signatures of
 /// the resolvers.

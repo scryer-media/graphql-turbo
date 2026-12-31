@@ -1714,7 +1714,7 @@ fn shared(row: &Held) {
         };
         assert_eq!((0..subscribers).map(&mut run).sum::<usize>(), 0);
         measure(name, times, || {
-            hub.send(Waiting(row.clone()));
+            hub.send(Waiting(row.clone())).unwrap();
             for sender in &*senders.lock().unwrap() {
                 sender.unbounded_send(Waiting(row.clone())).unwrap();
             }

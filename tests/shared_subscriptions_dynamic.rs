@@ -118,7 +118,7 @@ fn an_event_is_resolved_once_for_all_who_ask_for_the_same() {
         ("subscription { own { number } }", "own", vec![3, 3]),
     ] {
         let mut all = [subscribe(&schema, query), subscribe(&schema, query)];
-        hub.send(FieldValue::owned_any(3));
+        hub.send(FieldValue::owned_any(3)).unwrap();
         for responses in &mut all {
             let response = poll(responses).unwrap();
             assert_eq!(response.errors, []);
@@ -165,7 +165,7 @@ fn what_is_not_the_same_for_all_is_not_shared() {
             (admin, subscribe(&schema, request("admin"))),
             (other, subscribe(&schema, request("other"))),
         ];
-        hub.send(FieldValue::owned_any(1));
+        hub.send(FieldValue::owned_any(1)).unwrap();
         for (expected, responses) in &mut all {
             let response = poll(responses).unwrap();
             let expected = value!({ "job": { "number": 1, "of": (expected.clone()) } });
@@ -197,8 +197,8 @@ fn an_error_of_the_resolver_or_the_hub_is_the_last_response() {
     let viewer = Request::new("subscription { job { viewer } }").data(Viewer("a"));
     for request in [Request::new(query), viewer] {
         let mut slow = subscribe(&schema, request);
-        hub.send(FieldValue::owned_any(1));
-        hub.send(FieldValue::owned_any(2));
+        hub.send(FieldValue::owned_any(1)).unwrap();
+        hub.send(FieldValue::owned_any(2)).unwrap();
         let response = poll(&mut slow).unwrap();
         assert_eq!(response.errors[0].code, Some(ErrorCode::SubscriptionLagged));
         assert!(slow.next().now_or_never().unwrap().is_none());

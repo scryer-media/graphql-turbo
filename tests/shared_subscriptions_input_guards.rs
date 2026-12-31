@@ -265,7 +265,7 @@ fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
         each_is_asked(
             &query,
             |request| schema.execute_stream(request).boxed(),
-            || hub.send(Job),
+            || drop(hub.send(Job)),
             &log,
             |it| value!({ "job": { "it": it } }),
         );
@@ -278,7 +278,7 @@ fn a_field_with_a_guarded_input_is_asked_for_each_subscriber() {
     each_is_asked(
         &query,
         |request| schema.execute_stream(request).boxed(),
-        || hub.send(Job),
+        || drop(hub.send(Job)),
         &log,
         |it| value!({ "job": { "node": { "it": it } } }),
     );
@@ -305,7 +305,7 @@ fn a_field_without_a_guarded_input_is_shared() {
             schema.execute_stream(request).boxed()
         });
         assert!(all.iter_mut().all(|one| poll(one).is_none()));
-        hub.send(Job);
+        hub.send(Job).unwrap();
         for responses in &mut all {
             let response = poll(responses).unwrap();
             assert_eq!(response.errors, [], "{field}");
@@ -345,7 +345,7 @@ fn a_shared_field_asks_the_guards_of_its_own_inputs_for_each_subscriber() {
         assert!(refused.next().now_or_never().unwrap().is_none());
         assert_eq!(log.take(), ["ask c"]);
 
-        hub.send(Job);
+        hub.send(Job).unwrap();
         for responses in &mut all {
             let response = poll(responses).unwrap();
             assert_eq!(response.errors, []);
@@ -428,7 +428,7 @@ mod with_a_dynamic_schema {
             each_is_asked(
                 &query,
                 |request| schema.execute_stream(request).boxed(),
-                || hub.send(FieldValue::value(1)),
+                || drop(hub.send(FieldValue::value(1))),
                 &log,
                 |it| value!({ "jobs": { "it": it } }),
             );
@@ -462,7 +462,7 @@ mod with_a_dynamic_schema {
             assert!(refused.next().now_or_never().unwrap().is_none());
             assert_eq!(log.take(), ["ask c"]);
 
-            hub.send(FieldValue::value(1));
+            hub.send(FieldValue::value(1)).unwrap();
             for responses in &mut all {
                 let response = poll(responses).unwrap();
                 assert_eq!(response.errors, []);

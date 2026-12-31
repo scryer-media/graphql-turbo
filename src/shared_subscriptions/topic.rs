@@ -270,17 +270,23 @@ impl Topic {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.state().members == 0
     }
 
-    /// Without members the event is only dropped.
-    pub(super) fn send(&self, event: AnyEvent) {
+    /// Sends what `take` gives, which is asked only if there is a member. Says how many get
+    /// it, or `None` if nothing is sent any more.
+    pub(super) fn send(&self, take: &mut dyn FnMut() -> Option<AnyEvent>) -> Option<usize> {
         let mut dropped = Dropped::default();
         let mut state = self.state();
-        if state.members == 0 || state.is_closed {
-            return;
+        if state.is_closed {
+            return None;
         }
+        let members = state.members;
+        if members == 0 {
+            return Some(0);
+        }
+        let event = take()?;
         if state.entries.len() >= self.settings.capacity {
             dropped._entries.extend(state.entries.pop_front());
             state.first += 1;
@@ -306,6 +312,7 @@ impl Topic {
         });
         drop(state);
         wakers.into_iter().for_each(Waker::wake);
+        Some(members)
     }
 
     /// Ends the streams of all members once they have what was sent so far.
@@ -320,6 +327,9 @@ impl Topic {
     /// One more member, which gets what is sent from here on.
     pub(super) fn subscribe(self: Arc<Self>, scope: Arc<dyn ScopeValue>) -> Member {
         let mut state = self.state();
+        if state.is_closed {
+            return Member::failed(closed());
+        }
         let place = Place {
             next: state.end(),
             group: None,
@@ -503,6 +513,13 @@ impl Joined {
     }
 }
 
+fn closed() -> Error {
+    Error::coded(
+        ErrorCode::SubscriptionClosed,
+        "There are no more events for this subscription.",
+    )
+}
+
 fn lagged() -> Error {
     Error::coded(
         ErrorCode::SubscriptionLagged,
@@ -560,38 +577,72 @@ impl Drop for Joined {
 /// members.
 pub(super) struct Topics<K> {
     /// Locked before a topic is.
-    by_key: Mutex<HashMap<K, Arc<Topic>>>,
+    all: Mutex<AllTopics<K>>,
     settings: Settings,
     max_topics: usize,
 }
 
+struct AllTopics<K> {
+    by_key: HashMap<K, Arc<Topic>>,
+    /// Nothing is sent any more.
+    is_closed: bool,
+}
+
+/// All of the topics are closed.
+pub(super) struct Closed;
+
 impl<K> Topics<K> {
     pub(super) fn new(settings: Settings, max_topics: usize) -> Self {
         Self {
-            by_key: Mutex::default(),
+            all: Mutex::new(AllTopics {
+                by_key: HashMap::default(),
+                is_closed: false,
+            }),
             settings,
             max_topics,
         }
     }
 
-    fn by_key(&self) -> MutexGuard<'_, HashMap<K, Arc<Topic>>> {
-        self.by_key.lock().unwrap_or_else(PoisonError::into_inner)
+    fn all(&self) -> MutexGuard<'_, AllTopics<K>> {
+        self.all.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ends the streams of all topics, and lets go of them.
+    /// Ends the streams of all topics, and lets go of them. There are none after this.
     pub(super) fn close(&self) {
-        let topics = take(&mut *self.by_key());
+        let topics = {
+            let mut all = self.all();
+            all.is_closed = true;
+            take(&mut all.by_key)
+        };
         topics.values().for_each(|topic| topic.close());
     }
 }
 
 impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
-    pub(super) fn get(&self, key: &K) -> Option<Arc<Topic>> {
-        self.by_key().get(key).cloned()
+    pub(super) fn get(&self, key: &K) -> Result<Option<Arc<Topic>>, Closed> {
+        let all = self.all();
+        match all.is_closed {
+            true => Err(Closed),
+            false => Ok(all.by_key.get(key).cloned()),
+        }
+    }
+
+    /// Ends the streams of one topic. Whoever subscribes to its key next has a new one.
+    /// Returns whether there was one.
+    pub(super) fn close_topic(&self, key: &K) -> bool {
+        let removed = self.all().by_key.remove_entry(key);
+        if let Some((_, topic)) = &removed {
+            topic.close();
+        }
+        removed.is_some()
     }
 
     pub(super) fn subscribe(self: &Arc<Self>, key: &K, scope: Arc<dyn ScopeValue>) -> Member {
-        let mut by_key = self.by_key();
+        let mut all = self.all();
+        if all.is_closed {
+            return Member::failed(closed());
+        }
+        let by_key = &mut all.by_key;
         if let Some(topic) = by_key.get(key) {
             // It stays, as nobody takes it out while this is locked.
             return topic.clone().subscribe(scope);
@@ -614,14 +665,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
         let Some(topics) = topics.upgrade() else {
             return;
         };
-        let mut by_key = topics.by_key();
+        let mut all = topics.all();
+        let by_key = &mut all.by_key;
         let is_empty = by_key.get(key).is_some_and(|topic| topic.is_empty());
         let removed = is_empty.then(|| by_key.remove_entry(key));
         // It has room for as many as there ever were.
         if by_key.is_empty() {
             *by_key = HashMap::default();
         }
-        drop(by_key);
+        drop(all);
         // The key may be code of the application.
         drop(removed);
     }
