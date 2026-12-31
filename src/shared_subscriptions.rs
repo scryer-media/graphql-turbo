@@ -126,7 +126,11 @@
 //! - its topic has as many groups as [`SharedOptions::max_groups`] allows;
 //! - its document is not one that others may have too, or it came with files.
 //!
-//! This is found once, when it subscribes. `Schema::check_shared_subscription` says it for a
+//! This is found once, when it subscribes. One event is not shared if the subscriber would be
+//! the first of its group to ask for it, and its WebSocket connection already has an event that
+//! is resolved for a group, see the limits below.
+//!
+//! `Schema::check_shared_subscription` says it for a
 //! document, which is for the tests of an application.
 //!
 //! # Extensions
@@ -141,6 +145,14 @@
 //!
 //! What an answer uses up is measured once, and counts for each member as if it had resolved
 //! the event itself.
+//!
+//! What a client can have resolved at once does not grow with the groups that it makes. The work
+//! for a group has the limits of the schema for one request, and does not count with the other
+//! operations of a WebSocket connection. So a connection starts one such work at a time: until
+//! that is done, the other events that it would be the first to ask for are resolved by its own
+//! operations, which share the limits of the connection. All in all, one connection has no more
+//! resolvers that wait, objects that are held and bytes of responses that are not finished than
+//! without a hub, and those of one more request.
 
 use std::marker::PhantomData;
 

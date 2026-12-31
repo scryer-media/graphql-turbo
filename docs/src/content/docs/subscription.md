@@ -214,6 +214,8 @@ A subscriber resolves its events itself, with the data of its request beside tha
 - the topic has more groups than `SharedOptions::max_groups` allows, which is 64 by default;
 - it came with files, or an [extension](extensions.md) replaced its document.
 
+One event is also not shared if the subscriber is the first to ask for it while its WebSocket connection already has another event that is being resolved for several subscribers. So the [limits of a connection](websockets.md#limits) hold for a client that makes many subscriptions.
+
 This happens in the task of the subscriber, as with any other subscription, whose task-locals and span the resolvers then see.
 
 `Schema::check_shared_subscription` tells which of these it is, except for the number of groups: `NotShared::PerSubscriber` has the field and the cause. Use it in the tests of your application, as nothing else says that a query is no longer shared.

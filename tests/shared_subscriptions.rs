@@ -127,6 +127,16 @@ impl Job {
         self.number + more
     }
 
+    /// As many that wait as its number.
+    async fn waiters(&self) -> Vec<Job> {
+        let waiter = |_| Job {
+            number: self.number,
+            seen: self.seen.clone(),
+            gate: self.gate.clone(),
+        };
+        (0..self.number).map(waiter).collect()
+    }
+
     async fn text(&self) -> String {
         self.seen.calls.lock().unwrap().push(self.number);
         "x".repeat(self.number as usize)
@@ -1392,6 +1402,49 @@ fn events_at_once_change_nothing_for_a_shared_field() {
         }
     }
     assert_eq!(test.seen.take_calls(), [1, 2, 3]);
+}
+
+/// How many resolvers wait for one connection with so many subscriptions, all of different
+/// groups, when an event has 100 fields that wait. All of them may have 4 that wait.
+fn waiting_of_a_connection(field: &str, subscriptions: usize) -> usize {
+    let options = SharedOptions::new(8, Lag::Skip);
+    let test = Test::with(options, |schema| schema.limit_waiting(4));
+    let init = serde_json::json!({ "type": "connection_init" });
+    let subscribe = (0..subscriptions).map(|id| {
+        let query = format!("subscription {{ a{id}: {field} {{ waiters {{ later }} }} }}");
+        let payload = serde_json::json!({ "query": query });
+        serde_json::json!({ "type": "subscribe", "id": id.to_string(), "payload": payload })
+    });
+    let messages: Vec<_> = [init].into_iter().chain(subscribe).collect();
+    let messages = messages.into_iter().map(|message| message.to_string());
+    let messages = stream::iter(messages).chain(stream::pending());
+    let protocol = WebSocketProtocols::GraphqlTransportWs;
+    let mut socket = Socket::new(test.schema.clone(), messages, protocol);
+    assert!(socket.next().now_or_never().is_some());
+    assert!(socket.next().now_or_never().is_none());
+    test.send(100);
+    assert!(socket.next().now_or_never().is_none());
+    Tasks::run();
+    assert!(socket.next().now_or_never().is_none());
+    let waiting = test.seen.waiting();
+    drop(socket);
+    Tasks::run();
+    assert_eq!(test.seen.waiting(), 0);
+    waiting
+}
+
+/// A connection does not have more at once for each group that it makes, but the limit for one
+/// request once more.
+#[test]
+fn a_connection_resolves_one_shared_event_at_a_time() {
+    for (subscriptions, unshared) in [(1, 4), (4, 7), (10, 13)] {
+        let waiting = waiting_of_a_connection("unshared", subscriptions);
+        assert_eq!(waiting, unshared, "{subscriptions}");
+    }
+    for (subscriptions, shared) in [(1, 4), (4, 10), (10, 16)] {
+        let waiting = waiting_of_a_connection("job", subscriptions);
+        assert_eq!(waiting, shared, "{subscriptions}");
+    }
 }
 
 /// The one of the library needs the feature `tokio`.

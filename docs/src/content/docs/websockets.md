@@ -207,6 +207,8 @@ The operations of a connection also share two limits of the schema while they ru
 - [`limit_waiting`](limits.md#the-schema), 2,048 by default, is for the fields and items of all of them that wait at once. An operation can always have 16 that wait, or `limit_waiting` divided by `max_operations` if that is less, whatever the others do. The 128 MiB that waiting objects take before others do with less are for all operations too.
 - [`limit_response_bytes`](limits.md#the-schema), 64 MiB by default, is for their responses that are not finished, together. Once these are as long, only the operation that got them there goes on until its response is sent or the client ends it. Then the others do.
 
+An event of a [shared subscription](subscription.md#one-event-for-many-subscribers) that is resolved for several subscribers has the limits of a request of its own, and no part in these. A connection starts one of them at a time. Meanwhile its operations resolve the other events that they are the first to ask for themselves, and share the limits as above. So with shared subscriptions a connection can have as much at once as these limits say, and one more request.
+
 An idle subscription has no part in either. What an operation has counted there is free again as soon as its response is there or it ends.
 
 ### Many subscriptions with the same query

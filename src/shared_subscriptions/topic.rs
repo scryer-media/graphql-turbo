@@ -19,8 +19,8 @@ use super::{
     resolution::{self, Spawner, Wait, Work},
 };
 use crate::{
-    Data, Error, ErrorCode, Name, document_cache::OperationIdentity, hash::HashMap, runtime::Timer,
-    subscription::Payload,
+    Data, Error, ErrorCode, Name, budget::connection::Connection,
+    document_cache::OperationIdentity, hash::HashMap, runtime::Timer, subscription::Payload,
 };
 
 /// An event, without its type.
@@ -161,20 +161,31 @@ impl Entry {
         None
     }
 
-    /// What it comes to for a group, which starts with the first member that asks.
+    /// What it comes to for a group, which starts with the first member that asks. `None` if
+    /// that is of a connection which already has an event resolved for a group.
     fn resolution(
         &mut self,
         group: u64,
         resolver: &Arc<dyn Resolve>,
         spawner: &Spawner,
+        connection: Option<&Arc<Connection>>,
     ) -> Option<Arc<Resolution>> {
         let slots = &mut self.slots;
         let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
-        let started = slots[at].resolution.get_or_insert_with(|| {
-            let work = resolver.clone().start(self.event.clone());
-            Resolution::new(work, spawner.clone())
+        let slot = &mut slots[at].resolution;
+        if let Some(started) = slot {
+            return Some(started.clone());
+        }
+        let resolves = match connection {
+            Some(connection) => Some(connection.resolve_shared()?),
+            None => None,
+        };
+        let work = resolver.clone().start(self.event.clone());
+        let work = Box::pin(async move {
+            let _resolves = resolves;
+            work.await
         });
-        Some(started.clone())
+        Some(slot.insert(Resolution::new(work, spawner.clone())).clone())
     }
 }
 
@@ -348,6 +359,7 @@ impl Topic {
             topic: self,
             number,
             scope,
+            connection: None,
         }))
     }
 }
@@ -367,6 +379,8 @@ struct Joined {
     topic: Arc<Topic>,
     number: usize,
     scope: Arc<dyn ScopeValue>,
+    /// The WebSocket connection it is of, if any.
+    connection: Option<Arc<Connection>>,
 }
 
 /// What a member gets.
@@ -378,7 +392,7 @@ pub(crate) enum Next {
 
 pub(crate) struct Taken {
     pub(crate) event: AnyEvent,
-    /// For a member of a group.
+    /// For a member of a group. `None` if it is to resolve the event itself.
     pub(crate) resolution: Option<Wait<Payload>>,
 }
 
@@ -411,6 +425,13 @@ impl Member {
         };
         let scope: &dyn Any = &**scope;
         topic.settings.factories.get(&scope.type_id()).cloned()
+    }
+
+    /// Says which WebSocket connection it is of.
+    pub(crate) fn set_connection(&mut self, connection: &Arc<Connection>) {
+        if let MemberState::In(joined) = &mut self.0 {
+            joined.connection = Some(connection.clone());
+        }
     }
 
     /// Makes it one of the group with this key, whose first member makes the resolver.
@@ -499,7 +520,8 @@ impl Joined {
             .and_then(|id| Some((id, state.groups.get(&id)?)));
         let resolution = group.and_then(|(id, group)| {
             let spawner = &self.topic.settings.spawner;
-            let resolution = entry.resolution(id, &group.resolver, spawner);
+            let connection = self.connection.as_ref();
+            let resolution = entry.resolution(id, &group.resolver, spawner, connection);
             dropped._resolutions.extend(entry.remove(id));
             resolution.map(Resolution::wait)
         });

@@ -318,6 +318,9 @@ pub(super) async fn run_shared<K: EventKind>(
     source: SharedSource<K>,
 ) {
     let SharedSource { mut member, view } = source;
+    if let Some(room) = env.room() {
+        member.set_connection(room.operation().connection());
+    }
     if may_share(ctx.schema_env, ctx.query_env, ctx.item).is_ok() {
         join::<K>(&member, view, ctx);
     }
