@@ -372,7 +372,8 @@ pub(super) struct After {
     group: Option<Group>,
     panicked: Vec<Panicked>,
     scope: Option<ScopeOf>,
-    client: Option<(Client, OfClient)>,
+    clients: Vec<Client>,
+    of_client: Option<OfClient>,
     waker: Option<Waker>,
     /// Of the members.
     wakers: Vec<(usize, Waker)>,
@@ -641,12 +642,16 @@ impl State {
 
     /// A member of a client leaves the topic, after it left its group.
     fn go(&mut self, client: Client, after: &mut After) {
-        if let hash_map::Entry::Occupied(mut of_client) = self.clients.entry(client) {
-            of_client.get_mut().members -= 1;
-            if of_client.get().members == 0 {
-                after.client = Some(of_client.remove_entry());
+        if let Some(of_client) = self.clients.get_mut(&client) {
+            of_client.members -= 1;
+            if of_client.members == 0
+                && let Some((client, of_client)) = self.clients.remove_entry(&client)
+            {
+                after.clients.push(client);
+                after.of_client = Some(of_client);
             }
         }
+        after.clients.push(client);
     }
 
     /// A member leaves its group, which goes with the last one.

@@ -122,7 +122,9 @@ impl Budget {
     /// Has the largest ones let go of answers until there is no more than there may be. It is
     /// for the one who added something, once nothing is locked any more.
     pub(super) fn make_room(&self) {
-        // Who is dropped just now gives back what it had, and nobody else has to.
+        // Who is dropped just now gives back what it had, and nobody else has to. If that is less
+        // than it seems, there is still too much after this. Then the last thing that it does is
+        // to make room itself.
         let mut leaving = 0_usize;
         while self.bytes().saturating_sub(leaving) > self.max {
             match self.largest() {
@@ -249,13 +251,16 @@ impl Share {
 }
 
 impl Drop for Share {
+    /// The hub has been given back what the holder had. Nothing is locked, see
+    /// [`Budget::make_room`].
     fn drop(&mut self) {
-        if self.has.noted.load(Ordering::SeqCst) == 0 {
-            return;
+        if self.has.noted.load(Ordering::SeqCst) > 0 {
+            let mut order = self.budget.order();
+            let noted = self.has.noted.swap(0, Ordering::SeqCst);
+            order.holders.remove(&(noted, self.has.id));
         }
-        let mut order = self.budget.order();
-        let noted = self.has.noted.swap(0, Ordering::SeqCst);
-        order.holders.remove(&(noted, self.has.id));
+        // Someone may have relied on more than that was.
+        self.budget.make_room();
     }
 }
 
@@ -504,6 +509,23 @@ mod tests {
         drop(topics);
         assert_eq!(budget.bytes(), 0);
         assert!(budget.order().holders.is_empty());
+    }
+
+    /// What a holder gives back can be less than it has, as others remember the same.
+    #[test]
+    fn who_leaves_makes_the_room_that_others_relied_on() {
+        let budget = Budget::new(1_000);
+        let topic = Topic::new(5_000, &budget);
+        assert!(topic.add(1, 600));
+        let leaving = Share::new(&budget, Weak::<Nobody>::new());
+        leaving.hold(5_000);
+        leaving.count(10);
+        assert!(topic.0.lock().unwrap().add(answer(1, 2), 500));
+        budget.make_room();
+        assert_eq!((budget.bytes(), topic.bytes()), (1_110, 1_100));
+        leaving.uncount(10);
+        drop(leaving);
+        assert_eq!((budget.bytes(), topic.bytes()), (500, 500));
     }
 
     /// There is no walk over those that have little.

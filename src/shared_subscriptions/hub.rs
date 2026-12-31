@@ -151,7 +151,9 @@ impl<T> SharedOptions<T> {
     /// once. One subscriber has at most [`max_bytes`](Self::max_bytes) of them, for which each
     /// counts in full. If they are longer, it forgets the oldest, and the next answer in that place
     /// is sent in any case. Whatever others remember, it forgets none while it has no more than an
-    /// equal part of `max_total_bytes`.
+    /// equal part of `max_total_bytes`. A text that a group remembers gives room only once all of
+    /// its members forgot it. So if it is they who have the most, one answer too many can have
+    /// each of them sent an answer that it had already.
     ///
     /// **Each field that returns a stream of the hub needs `#[graphql(shared)]` with this**, or
     /// `SubscriptionField::shared` of a dynamic schema. It holds there also if the subscriber
