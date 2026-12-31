@@ -296,8 +296,8 @@ pub enum NotShared {
     DocumentNotKept,
     /// The request came with files.
     HasUploads,
-    /// This field of the selection has a guard, or it or its type is marked with
-    /// `shared = false`.
+    /// This field of the selection has a guard or takes an input with one, or it or its type
+    /// is marked with `shared = false`.
     PerSubscriber {
         /// Such as `Type.field`.
         field: String,

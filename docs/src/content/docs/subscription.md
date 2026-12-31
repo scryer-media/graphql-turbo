@@ -192,11 +192,11 @@ assert_eq!(response.data, value!({ "jobProgress": { "percent": 40 } }));
 
 Subscribers of one topic share an event if they sent the same text, operation name and variables, and have the same scope. `subscribe` has one scope for everyone, and `subscribe_scoped` takes a value, such as a tenant or a role.
 
-The resolvers below the field see the data of the schema and the scope, as `ctx.data::<Tenant>()`. They never see the data of a request or a connection: asking for it is the usual error for data that does not exist. `SharedOptions::data` makes data for each resolution, such as a `DataLoader`. The subscription field itself, with its guard and its arguments, runs for each subscriber and has its data.
+The resolvers below the field see the data of the schema and the scope, as `ctx.data::<Tenant>()`. They never see the data of a request or a connection: asking for it is the usual error for data that does not exist. `SharedOptions::data` makes data for each resolution, such as a `DataLoader`. The subscription field itself, with its guard, its arguments and the guards of these, runs for each subscriber and has its data.
 
 A subscriber resolves its events itself, and gets the result that it would have had without any of this, if
 
-- its selection has a field with a [guard](field_guard.md), or a field or type with `shared = false`, also behind an interface;
+- its selection has a field with a [guard](field_guard.md), one that can take an [input with a guard](field_guard.md#the-fields-of-an-input-object), or a field or type with `shared = false`, also behind an interface;
 - its selection has a [custom directive](custom_directive.md);
 - the topic has more groups than `SharedOptions::max_groups` allows, which is 64 by default;
 - it came with files, or an [extension](extensions.md) replaced its document.

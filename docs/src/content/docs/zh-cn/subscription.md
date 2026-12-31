@@ -192,11 +192,11 @@ assert_eq!(response.data, value!({ "jobProgress": { "percent": 40 } }));
 
 同一主题的订阅者，如果发送的文本、操作名和变量相同，并且作用域相同，就共享事件。`subscribe` 对所有人使用一个作用域，`subscribe_scoped` 接受一个值，例如租户或角色。
 
-该字段之下的 resolver 可以看到模式的数据和作用域，例如 `ctx.data::<Tenant>()`。它们永远看不到请求或连接的数据：访问这些数据会得到数据不存在时的通常错误。`SharedOptions::data` 为每次解析创建数据，例如 `DataLoader`。订阅字段本身，包括它的守卫和参数，对每个订阅者分别运行，并且可以使用该订阅者的数据。
+该字段之下的 resolver 可以看到模式的数据和作用域，例如 `ctx.data::<Tenant>()`。它们永远看不到请求或连接的数据：访问这些数据会得到数据不存在时的通常错误。`SharedOptions::data` 为每次解析创建数据，例如 `DataLoader`。订阅字段本身，包括它的守卫、参数以及参数的守卫，对每个订阅者分别运行，并且可以使用该订阅者的数据。
 
 在以下情况下，订阅者自己解析事件，得到的结果与不共享时相同：
 
-- 其选择包含带有[守卫](field_guard.md)的字段，或者带有 `shared = false` 的字段或类型，在接口之后也一样；
+- 其选择包含带有[守卫](field_guard.md)的字段、可以接受[带守卫的输入](field_guard.md#输入对象的字段)的字段，或者带有 `shared = false` 的字段或类型，在接口之后也一样；
 - 其选择包含[自定义指令](custom_directive.md)；
 - 主题的组数超过 `SharedOptions::max_groups` 允许的数量，默认为 64；
 - 请求带有文件，或者[扩展](extensions.md)替换了它的文档。

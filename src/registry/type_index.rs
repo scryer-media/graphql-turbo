@@ -187,8 +187,7 @@ impl Registry {
         self.find_abstract_types();
         #[cfg(feature = "resolvers")]
         self.find_input_guards();
-        // The guards of inputs are among what it looks at.
-        #[cfg(feature = "shared-subscriptions")]
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
         self.inherit_unshared();
         Ok(())
     }

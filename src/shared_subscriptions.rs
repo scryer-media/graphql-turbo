@@ -58,8 +58,8 @@
 //! [`SharedOptions::data`] makes for each resolution. There is never any data of a request or
 //! of a connection: that is the same error as for data that nobody put there.
 //!
-//! The resolver of the subscription field itself, its arguments and its guard belong to one
-//! subscriber as with any other subscription, and see its data.
+//! The resolver of the subscription field itself, its arguments and the guards of both belong
+//! to one subscriber as with any other subscription, and see its data.
 //!
 //! # When an event is not shared
 //!
@@ -67,7 +67,7 @@
 //! without this module, if
 //!
 //! - its selection has a field or a type marked with `shared = false`, a field with a guard,
-//!   or a field with a directive other than `@skip` and `@include`;
+//!   one that can take an input with a guard, or a field with a directive other than `@skip` and `@include`;
 //! - its topic has as many groups as [`SharedOptions::max_groups`] allows;
 //! - its document is not one that others may have too, or it came with files.
 //!

@@ -169,7 +169,7 @@ fn may_share(
     };
 
     no_directive(&field.node)?;
-    // The guard of the field itself was asked for this subscriber.
+    // The guards of the field itself and of its arguments were asked for this subscriber.
     let root = registry.types.get(root_name(schema_env));
     let root = root.and_then(|root| root.field_by_name(&field.node.name.node));
     let ty = root.map_or("", |root| MetaTypeName::concrete_typename(root.ty()));

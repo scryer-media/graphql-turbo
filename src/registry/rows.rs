@@ -422,7 +422,7 @@ impl MetaField {
 
     /// Whether the field itself says that it is not the same for all who may ask for it. See
     /// [`Registry::is_unshared`](super::Registry::is_unshared).
-    #[cfg(feature = "shared-subscriptions")]
+    #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
     pub(super) fn is_unshared(&self) -> bool {
         self.more().unshared
     }

@@ -129,8 +129,8 @@ Nothing in this version asks an application on 2.0.0 for a change.
   field gives to `subscribe_scoped`. **All of them see what is shared**, so share only what is
   the same for all who may ask for it within a scope. `#[graphql(shared = false)]` on an object
   or a field of one says that it is not, and then each subscriber resolves the event itself. So
-  it does for a field with a guard or with a custom directive. The resolvers of a shared event
-  have no data of a request or a connection. The number of events that are kept, of groups and
+  it does for a field with a guard, one that takes an input with a guard, or one with a custom
+  directive. The resolvers of a shared event have no data of a request or a connection. The number of events that are kept, of groups and
   of topics is bounded, and `Lag` says what becomes of a subscriber that is too far behind.
   `Schema::check_shared_subscription` is for tests, and tells why a query is not shared. The
   new error codes are `TOO_MANY_SUBSCRIPTION_TOPICS` and `SUBSCRIPTION_LAGGED`.
