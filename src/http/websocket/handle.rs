@@ -28,6 +28,10 @@ use crate::runtime::Timer;
 /// closed with the code 4403, [`WsCloseCode::Forbidden`](crate::http::WsCloseCode::Forbidden).
 /// If the client does not take what it is sent, nothing waits for it: it gets no code then.
 ///
+/// Neither method waits, and to call one again is no error. A handle that is dropped ends
+/// nothing, and the time that it set still holds. A connection that ends for another reason
+/// leaves nothing behind in the handle.
+///
 /// ```
 /// use std::time::Duration;
 ///
