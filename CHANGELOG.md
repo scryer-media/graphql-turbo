@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.1.0]
 
-Two things can ask an application on 2.0.0 for a change. If you relied on the guard of one
+Three things can ask an application on 2.0.0 for a change. If you relied on the guard of one
 `#[graphql(flatten)]` field to cover the flattened fields after it, put that guard on those
-too, as they are answered without it now: see [Execution](#execution). And the names of the
-new federation attributes, such as `cost`, are compile errors where they would do nothing
-and 2.0.0 ignored them: see [Federation directives](#federation-directives).
+too, as they are answered without it now: see [Execution](#execution). The names of the new
+federation attributes, such as `cost`, are compile errors where they would do nothing and
+2.0.0 ignored them: see [Federation directives](#federation-directives). And a request whose
+resolvers read more than 10,000,000 input values in all has errors for the fields beyond
+that, unless the schema raises `limit_input_reads`: see [Limits](#limits).
 
 ### Fixed
 
@@ -86,11 +88,14 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
 - `SchemaBuilder::limit_input_reads`, also of dynamic schemas, is how many input values the
   resolvers of a request, or of a batch, may read in all. `limit_input_values` has only those
   that they hold at once, so a short query could have a list of a variable read again for each
-  of a lot of fields or objects. **The default is 100,000,000**, 400 times that of
+  of a lot of fields or objects. **The default is 10,000,000**, 40 times that of
   `limit_input_values`, and what the request brings itself comes on top. A field beyond it has
-  an error with the new code `TOO_MANY_INPUT_READS`. An argument that is a single value does not
-  count, unless it is a text of 64 bytes or more. `LimitMode::SafeMax` lifts the limit, and the
-  report of the limits does not have it.
+  an error with the new code `TOO_MANY_INPUT_READS`. **2.0.0 answered such a request**, for
+  example one whose 100 aliases take the same list of 260,000 items, or a field that takes
+  1,000 ids and is resolved for more than about 10,000 objects. If your clients need that,
+  raise the limit. An argument that is a single value does not count, unless it is a text of
+  64 bytes or more. `LimitMode::SafeMax` lifts the limit, and the report of the limits does
+  not have it.
 
 #### Federation directives
 

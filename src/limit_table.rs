@@ -746,19 +746,20 @@ macro_rules! limit_table {
                 //
                 // `input_values` is for the memory and this for the time: a resolver that
                 // returns gives its values back, and the next one reads the same variable
-                // again. With a list of 1,000 ids that is as many as 100,000 objects read, and
-                // 400 times what they may hold at once. A response of 64 MiB has some
-                // 10,000,000 fields at most, and each of these can read ten.
+                // again. It is 40 times what they may hold at once, and with a list of 1,000 ids
+                // it is what a field of 10,000 objects reads.
                 //
                 // In `SafeMax`: they take time and no memory.
-                input_reads = 100_000_000, safe usize::MAX => TooManyInputReads;
+                input_reads = 10_000_000, safe usize::MAX => TooManyInputReads;
                 /// Set how many input values the resolvers of a request may read in all.
-                /// (default: 100,000,000)
+                /// (default: 10,000,000)
                 ///
                 /// This is for time, as [`limit_input_values`](Self::limit_input_values) is for
                 /// memory. A list in a variable is read again by each field that takes it, and for
                 /// each object that has the field. If the resolvers return at once they never hold
                 /// much, but a short query can have one long list read tens of thousands of times.
+                /// The default is enough for a field that takes a list of 1,000 ids and is resolved
+                /// for nearly 10,000 objects. Raise it if your clients need more.
                 ///
                 /// The values count as they do there, and are not given back. What the request
                 /// brings itself comes on top of the limit, once. An argument that is a single
