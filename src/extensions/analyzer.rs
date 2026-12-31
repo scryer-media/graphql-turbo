@@ -8,8 +8,8 @@ use futures_util::{FutureExt, StreamExt, TryFutureExt, stream::BoxStream};
 use crate::{
     Response, ServerError, ValidationResult,
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextRequest, NextSubscribe,
-        NextValidation,
+        BoxFuture, EventSharing, Extension, ExtensionContext, ExtensionFactory, NextRequest,
+        NextSubscribe, NextValidation,
     },
     value,
 };
@@ -24,6 +24,10 @@ pub struct Analyzer;
 impl ExtensionFactory for Analyzer {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(AnalyzerExtension::default())
+    }
+
+    fn event_sharing(&self) -> EventSharing {
+        EventSharing::WithoutResolve
     }
 }
 

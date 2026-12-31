@@ -359,7 +359,7 @@ impl MessageField<'_> {
         response
     }
 
-    async fn resolve_with_hooks<K: EventKind>(
+    pub(super) async fn resolve_with_hooks<K: EventKind>(
         &self,
         message: &K::Event<'_>,
         ctx: &ContextSelectionSet<'_>,

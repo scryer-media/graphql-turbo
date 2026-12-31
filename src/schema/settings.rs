@@ -123,11 +123,11 @@ impl Settings {
                 types: Default::default(),
                 #[cfg(feature = "resolvers")]
                 events_at_once: self.events_at_once,
+                #[cfg(feature = "resolvers")]
+                extensions: self.extensions,
             },
             checks: self.checks,
             error_mapper: self.error_mapper,
-            #[cfg(feature = "resolvers")]
-            extensions: self.extensions,
         })
     }
 }
@@ -137,8 +137,6 @@ pub(crate) struct Finished {
     pub(crate) env: SchemaEnvInner,
     pub(crate) checks: Checks,
     pub(crate) error_mapper: Option<ErrorMapper>,
-    #[cfg(feature = "resolvers")]
-    pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
 }
 
 /// The setters that both builders have, with their documentation. The first argument is

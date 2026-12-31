@@ -130,7 +130,8 @@ Nothing in this version asks an application on 2.0.0 for a change.
   the same for all who may ask for it within a scope. `#[graphql(shared = false)]` on an object
   or a field of one says that it is not, and then each subscriber resolves the event itself. So
   it does for a field with a guard, one that takes an input with a guard, or one with a custom
-  directive. The resolvers of each event of the field have the scope and what
+  directive, and for all fields of a schema with an extension that does not say how it takes
+  part. The resolvers of each event of the field have the scope and what
   `SharedOptions::data` makes as data. Those of a shared event have no data of a request or a
   connection, so a resolver that reads such data needs `shared = false`. A hub takes a spawner
   and a timer, as a `DataLoader` does. Nothing waits for the timer yet. A shared event is resolved
@@ -144,6 +145,10 @@ Nothing in this version asks an application on 2.0.0 for a change.
   new error codes are `TOO_MANY_SUBSCRIPTION_TOPICS`, `SUBSCRIPTION_LAGGED`,
   `SHARED_EVENT_FAILED` and `SUBSCRIPTION_CLOSED`.
 - `SubscriptionField::shared` and `Field::not_shared` of a dynamic schema, for the same.
+- `ExtensionFactory::event_sharing` returns an `EventSharing`: whether subscribers can share
+  events in a schema with this extension, and if so, whether its `resolve` is called once for
+  a shared event or not at all. The default is `Never`. `Analyzer`, `LimitReport`, `Logger`,
+  `Tracing` and `OpenTelemetry` let events be shared, and `ApolloTracing` does not.
 
 #### Macros and tests
 

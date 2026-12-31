@@ -205,6 +205,8 @@ The resolvers below the field see the data of the schema and the scope, as `ctx.
 
 A shared event is resolved on a task of its own, which the spawner of the hub starts. That is the first argument of `SharedTopics::new` and `SharedEvents::new`, and the same as for a [`DataLoader`](dataloader.md): `TokioSpawner::current()` with the feature `tokio`, and an implementation of `runtime::Spawn` for another runtime. The second one is a timer, as there. It is for options that hold an event back for a time; there are none so far, and nothing waits for it. So a resolver does not see the task-locals, the thread-locals or the current tracing span of any subscriber. To have a span around the work, or a task-local in it, give the hub a `Spawn` of your own that wraps the future and passes it to the other spawner; the documentation of the module `shared_subscriptions` has one for a span.
 
+Resolvers that compute for long hold up a thread of the runtime there as anywhere else. A `Spawn` that runs the future on a pool of threads for blocking work, such as `spawn_blocking` of Tokio with `Handle::block_on` in it, keeps them off those threads. It has its costs: a thread for as long as each event is resolved, also while its resolvers wait, from a pool that has a limit and that the program uses for other things, and work that goes on when all subscribers have left. So use it only for a hub whose resolvers compute more than they wait.
+
 If a resolver panics, or the runtime drops the task, each subscriber that waits for the event gets an error with the code `SHARED_EVENT_FAILED`, and its subscription goes on with the next event. The event is not resolved again.
 
 A subscriber resolves its events itself, with the data of its request beside that of its scope, if
@@ -212,7 +214,8 @@ A subscriber resolves its events itself, with the data of its request beside tha
 - its selection has a field with a [guard](field_guard.md), one that can take an [input with a guard](field_guard.md#the-fields-of-an-input-object), or a field or type with `shared = false`, also behind an interface;
 - its selection has a [custom directive](custom_directive.md);
 - the topic has more groups in its scope than `SharedOptions::max_groups` allows, which is 64 by default, or its WebSocket connection made an eighth of that number;
-- it came with files, or an [extension](extensions.md) replaced its document.
+- it came with files, or an [extension](extensions.md) replaced its document;
+- the schema has an [extension that does not say](extensions_inner_working.md#events-for-many-subscribers) that events may be shared. Those of an application do not until they say so.
 
 One event is also not shared if the subscriber is the first to ask for it while its WebSocket connection already has another event that is being resolved for several subscribers. So the [limits of a connection](websockets.md#limits) hold for a client that makes many subscriptions.
 
@@ -225,7 +228,7 @@ A hub keeps the events that some subscriber has yet to take, up to the capacity 
 `send` returns how many subscribers the event is for, or `HubClosed` with the event after `close`. **Close a hub that a schema has, as in the example, when the application stops or has no more events.** Then the streams of the subscribers end once they have what was sent, and a new subscription fails with `SUBSCRIPTION_CLOSED`. To drop your own handle is not enough: a running subscription keeps its schema, and so the hub in it. `SharedTopics::close_topic` ends the subscriptions to one key, which can be used again.
 
 - A resolver with side effects runs once for all who share the event.
-- An [extension](extensions.md) has its `execute` called for each subscriber, around the shared answer. Its `resolve` is not called for a shared event, so do not share fields that an extension guards there.
+- An [extension](extensions.md) has its `execute` called for each subscriber, around the shared answer, and its `resolve` once for all of them or not at all, [as it says](extensions_inner_working.md#events-for-many-subscribers).
 - What an answer uses up of the [limits](limits.md) counts for each subscriber, as if it had resolved the event itself.
 - `subscription_events_at_once` has no effect on a field with `shared`. The events are resolved and sent in the order of the hub.
 - In a dynamic schema, `SubscriptionField::shared` is such a field, and `Field::not_shared` marks one that differs between subscribers.

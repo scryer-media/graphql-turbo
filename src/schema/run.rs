@@ -155,7 +155,7 @@ impl SchemaInner {
     }
 
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
-        Extensions::new(&self.extensions, self.env.clone(), session_data)
+        Extensions::new(&self.env.extensions, self.env.clone(), session_data)
     }
 
     /// The object that a query or a mutation begins with. Fails with the operation if there
@@ -232,7 +232,12 @@ impl SchemaInner {
         };
         // Two boxes and not one, or the future of a request with hooks would have
         // the room of one without.
-        if !self.extensions.iter().any(|factory| factory.is_enabled()) {
+        if !self
+            .env
+            .extensions
+            .iter()
+            .any(|factory| factory.is_enabled())
+        {
             let future = self.answer(None, request);
             Box::pin(OwnRules::new(future).map(complete))
         } else {

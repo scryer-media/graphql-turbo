@@ -491,6 +491,13 @@ pub enum NotShared {
         /// Such as `Subscription.field`.
         field: String,
     },
+    /// An extension of the schema has not said that events may be shared, see
+    /// [`ExtensionFactory::event_sharing`](crate::extensions::ExtensionFactory::event_sharing).
+    #[non_exhaustive]
+    Extension {
+        /// The type that was given to the builder of the schema.
+        name: &'static str,
+    },
     /// The document is not one that others may have too: an extension replaced it.
     DocumentNotKept,
     /// The request came with files.
@@ -565,6 +572,10 @@ impl Display for NotShared {
             Self::FieldNotShared { field } => {
                 write!(f, "the field `{field}` has no `#[graphql(shared)]`")
             }
+            Self::Extension { name } => write!(
+                f,
+                "the extension `{name}` does not say that events may be shared"
+            ),
             Self::DocumentNotKept => f.write_str("the document is not kept for others"),
             Self::HasUploads => f.write_str("the request has files"),
             Self::PerSubscriber { field, cause } => write!(

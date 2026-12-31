@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::{
     LimitKind, LimitMode, Name, Response, Value,
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, LimitUsage, NextExecute,
+        BoxFuture, EventSharing, Extension, ExtensionContext, ExtensionFactory, LimitUsage,
+        NextExecute,
     },
     hash::IndexMap,
     value,
@@ -97,6 +98,10 @@ impl ExtensionFactory for LimitReport {
             by_default: self.by_default,
             report: Mutex::default(),
         })
+    }
+
+    fn event_sharing(&self) -> EventSharing {
+        EventSharing::WithoutResolve
     }
 }
 

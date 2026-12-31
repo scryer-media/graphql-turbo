@@ -23,8 +23,8 @@ use futures_util::{
 };
 use graphql_turbo::{
     extensions::{
-        Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextResolve,
-        ResolveInfo,
+        Analyzer, EventSharing, Extension, ExtensionContext, ExtensionFactory, LimitReport,
+        LimitUsage, NextExecute, NextParseQuery, NextResolve, ResolveInfo,
     },
     http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody, WebSocketProtocols},
     runtime::{FutureObj, Runtime, Spawn, SpawnError, Timer},
@@ -848,6 +848,10 @@ impl ExtensionFactory for Replaces {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(Self)
     }
+
+    fn event_sharing(&self) -> EventSharing {
+        EventSharing::WithoutResolve
+    }
 }
 
 impl Extension for Replaces {
@@ -1543,12 +1547,21 @@ fn no_task_local_of_a_subscriber_is_shared() {
 }
 
 /// Counts the hooks of a request, which add to its response.
-#[derive(Clone, Default)]
-struct Hooks(Arc<(AtomicUsize, AtomicUsize)>);
+#[derive(Clone)]
+struct Hooks {
+    sharing: EventSharing,
+    executes: Arc<AtomicUsize>,
+    resolves: Arc<AtomicUsize>,
+    uses: Arc<AtomicUsize>,
+}
 
 impl ExtensionFactory for Hooks {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(self.clone())
+    }
+
+    fn event_sharing(&self) -> EventSharing {
+        self.sharing
     }
 }
 
@@ -1559,7 +1572,7 @@ impl Extension for Hooks {
         operation_name: Option<&'a str>,
         next: NextExecute<'a>,
     ) -> BoxFuture<'a, Response> {
-        let number = self.0.0.fetch_add(1, Ordering::SeqCst);
+        let number = self.executes.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             let response = next.run(ctx, operation_name).await;
             response.extension("number", Value::from(number))
@@ -1572,25 +1585,182 @@ impl Extension for Hooks {
         info: ResolveInfo<'a>,
         next: NextResolve<'a>,
     ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
-        self.0.1.fetch_add(1, Ordering::SeqCst);
+        self.resolves.fetch_add(1, Ordering::SeqCst);
         Box::pin(next.run(ctx, info))
+    }
+
+    fn wants_limits_used(&self, _: &ExtensionContext<'_>) -> bool {
+        true
+    }
+
+    fn limits_used(&self, _: &ExtensionContext<'_>, _: &LimitUsage<'_>) {
+        self.uses.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The fields that `resolve` is called for are `job` and its `number`.
+#[test]
+fn an_extension_has_the_response_of_each_member() {
+    for (sharing, calls, resolves) in [
+        (EventSharing::Never, vec![1, 1, 1], 6),
+        (EventSharing::WithoutResolve, vec![1], 0),
+        (EventSharing::ResolveOnce, vec![1], 2),
+    ] {
+        let hooks = Hooks {
+            sharing,
+            executes: Arc::default(),
+            resolves: Arc::default(),
+            uses: Arc::default(),
+        };
+        let options = SharedOptions::new(8, Lag::Skip);
+        let test = Test::with(options, |schema| schema.extension(hooks.clone()));
+        let mut all = test.subscribe_all(3, NUMBER);
+        test.send(1);
+        for (at, responses) in all.iter_mut().enumerate() {
+            let response = poll(responses).unwrap();
+            assert_eq!(read(&response), number("job", 1));
+            assert_eq!(response.extensions["number"], Value::from(at));
+        }
+        assert_eq!(test.seen.take_calls(), calls);
+        assert_eq!(hooks.resolves.load(Ordering::SeqCst), resolves);
+        assert_eq!(hooks.uses.load(Ordering::SeqCst), 3);
+    }
+}
+
+/// Hides a number from everyone.
+struct Masks(EventSharing);
+
+struct Mask;
+
+impl ExtensionFactory for Masks {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Mask)
+    }
+
+    fn event_sharing(&self) -> EventSharing {
+        self.0
+    }
+}
+
+impl Extension for Mask {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            let is_masked = info.name == "number";
+            let value = next.run(ctx, info).await?;
+            Ok(if is_masked {
+                Some(Value::from(-1))
+            } else {
+                value
+            })
+        })
+    }
+}
+
+/// Two subscribers of a group, one that finds no room for its group, and one of a field that is
+/// not shared.
+#[test]
+fn a_value_that_an_extension_changes_is_the_same_for_all() {
+    let queries = [
+        ("job", NUMBER),
+        ("job", NUMBER),
+        ("job", "subscription { job { number  } }"),
+        ("unshared", "subscription { unshared { number } }"),
+    ];
+    for (sharing, calls) in [
+        (EventSharing::Never, vec![1; 4]),
+        (EventSharing::ResolveOnce, vec![1; 3]),
+    ] {
+        let options = SharedOptions::new(8, Lag::Skip).max_groups(1);
+        let test = Test::with(options, |schema| schema.extension(Masks(sharing)));
+        let mut all = queries.map(|(_, query)| test.subscribe(query));
+        test.send(1);
+        for (responses, (field, _)) in all.iter_mut().zip(queries) {
+            assert_eq!(data(responses), number(field, -1));
+        }
+        assert_eq!(test.seen.take_calls(), calls);
+    }
+}
+
+/// An extension of an application, which knows nothing of this.
+struct Silent;
+
+impl ExtensionFactory for Silent {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Mask)
+    }
+}
+
+/// Another one, which is there for no request.
+struct Off;
+
+impl ExtensionFactory for Off {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Mask)
+    }
+
+    fn is_enabled(&self) -> bool {
+        false
     }
 }
 
 #[test]
-fn an_extension_has_the_response_of_each_member() {
-    let hooks = Hooks::default();
+fn an_extension_that_says_nothing_stops_the_sharing() {
+    let check = |set: fn(Builder) -> Builder| {
+        let test = Test::with(SharedOptions::new(8, Lag::Skip), set);
+        test.check(NUMBER)
+    };
+    let named = |check: Result<(), NotShared>, end: &str| match check {
+        Err(NotShared::Extension { name, .. }) => assert!(name.ends_with(end), "{name}"),
+        other => panic!("{other:?}"),
+    };
+    named(check(|schema| schema.extension(Silent)), "::Silent");
+    named(check(|schema| schema.extension(Off)), "::Off");
+    let with_another = |schema: Builder| schema.extension(Analyzer).extension(Silent);
+    named(check(with_another), "::Silent");
+    let all_say_so = |schema: Builder| {
+        let schema = schema.extension(Analyzer).extension(LimitReport::always());
+        schema.extension(Masks(EventSharing::ResolveOnce))
+    };
+    assert_eq!(check(all_say_so), Ok(()));
+    #[cfg(feature = "log")]
+    assert_eq!(check(|schema| schema.extension(extensions::Logger)), Ok(()));
+    #[cfg(feature = "tracing")]
+    assert_eq!(
+        check(|schema| schema.extension(extensions::Tracing)),
+        Ok(())
+    );
+    #[cfg(feature = "apollo_tracing")]
+    named(
+        check(|schema| schema.extension(extensions::ApolloTracing)),
+        "::ApolloTracing",
+    );
+}
+
+/// Each has the analysis in its first response only, and the limits in all of them.
+#[test]
+fn the_reports_of_extensions_are_those_of_each_member() {
     let options = SharedOptions::new(8, Lag::Skip);
-    let test = Test::with(options, |schema| schema.extension(hooks.clone()));
+    let test = Test::with(options, |schema| {
+        schema.extension(Analyzer).extension(LimitReport::always())
+    });
     let mut all = test.subscribe_all(2, NUMBER);
-    test.send(1);
-    for (at, responses) in all.iter_mut().enumerate() {
-        let response = poll(responses).unwrap();
-        assert_eq!(read(&response), number("job", 1));
-        assert_eq!(response.extensions["number"], Value::from(at));
+    for event in 1..=2 {
+        test.send(event);
+        for responses in &mut all {
+            let response = poll(responses).unwrap();
+            assert_eq!(read(&response), number("job", event));
+            let analyzer = response.extensions.get("analyzer");
+            let expected = value!({ "complexity": 2, "depth": 2 });
+            assert_eq!(analyzer, (event == 1).then_some(&expected));
+            assert!(response.extensions.contains_key("limits"));
+        }
     }
-    assert_eq!(test.seen.take_calls(), [1]);
-    assert_eq!(hooks.0.1.load(Ordering::SeqCst), 0);
+    assert_eq!(test.seen.take_calls(), [1, 2]);
 }
 
 /// It is resolved once anyway, and in the order of the hub.

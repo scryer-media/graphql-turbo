@@ -7,9 +7,9 @@ use futures_util::{FutureExt as _, StreamExt, TryFutureExt, stream::BoxStream};
 use graphql_turbo::{
     Response, ServerError, ServerResult, ValidationResult, Value,
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, FieldInfo, NextExecute,
-        NextParseQuery, NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
-        TellOptions,
+        BoxFuture, EventSharing, Extension, ExtensionContext, ExtensionFactory, FieldInfo,
+        NextExecute, NextParseQuery, NextRequest, NextResolve, NextSubscribe, NextValidation,
+        ResolveInfo, TellOptions,
     },
     json,
 };
@@ -100,6 +100,12 @@ where
             records: span.is_recording(),
             span: Mutex::new(Some(span)),
         })
+    }
+
+    /// The spans of the fields would have no parent, as an event that is resolved for several
+    /// subscribers belongs to none of their requests.
+    fn event_sharing(&self) -> EventSharing {
+        EventSharing::WithoutResolve
     }
 }
 

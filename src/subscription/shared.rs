@@ -21,7 +21,7 @@ use crate::{
     budget::{Answer, Counters, Requested},
     context::{QueryEnv, QueryEnvInner, Seldom, SharedData},
     document_cache::Prepared,
-    extensions::Extensions,
+    extensions::{EventSharing, Extensions},
     hash::HashSet,
     int_width::OwnRules,
     parser::types::{Field, Selection, VariableDefinition},
@@ -142,6 +142,11 @@ fn may_share(
     env: &QueryEnv,
     field: &Positioned<Field>,
 ) -> Result<(), NotShared> {
+    let mut extensions = schema_env.extensions.iter();
+    if let Some(extension) = extensions.find(|it| it.event_sharing() == EventSharing::Never) {
+        let name = extension.factory_type_name();
+        return Err(NotShared::Extension { name });
+    }
     if env.prepared.shared().is_none() {
         return Err(NotShared::DocumentNotKept);
     }
@@ -268,8 +273,13 @@ impl<K: EventKind> GroupResolver<K> {
         let message = K::shared(self.view, schema_env, &field.node, &**event);
         let field = MessageField { ctx, env, told };
         let selection = field.context(None);
-        let result = K::resolve(&message, &selection, ctx.item, &told).await;
-        let response = field.response(&selection, result.map(Some));
+        let result = if env.extensions.has_resolve_hooks() {
+            Box::pin(field.resolve_with_hooks::<K>(&message, &selection)).await
+        } else {
+            let result = K::resolve(&message, &selection, ctx.item, &told).await;
+            result.map(Some)
+        };
+        let response = field.response(&selection, result);
         let counters = Counters::default();
         counters.count_as(env.counters());
         Some(Payload {
@@ -279,10 +289,12 @@ impl<K: EventKind> GroupResolver<K> {
         })
     }
 
-    /// An event of a request without extensions, session or data of its own.
+    /// An event of a request without session or data of its own. Of the extensions there are
+    /// those that are told of the fields of such an event. None is told what it used of the
+    /// limits, as each subscriber counts that.
     fn env(&self) -> Option<QueryEnv> {
         let data = data_of(&*self.scope, self.data.as_ref());
-        let mut extensions = Extensions::new(&[], self.schema_env.clone(), SharedData::default());
+        let mut extensions = Extensions::of_group(self.schema_env.clone());
         extensions.attach_query_data(SharedData::from(data));
         let requested = Requested::default();
         requested.set_own_values(self.own_values);

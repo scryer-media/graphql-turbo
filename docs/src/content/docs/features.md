@@ -27,7 +27,7 @@ graphql-turbo = { version = "2.0.0", features = ["dataloader", "tokio", "graphiq
 | `incremental-delivery` | `@defer` and `@stream` for queries and mutations, after a draft of the specification. See [HTTP requests](http_requests.md#responses-in-parts). |
 | `shared-subscriptions` | Resolves an event of a subscription [once for many subscribers](subscription.md#one-event-for-many-subscribers). |
 | `dataloader` | [DataLoader](dataloader.md). |
-| `tokio` | Provides `TokioSpawner` and `TokioTimer` for a Tokio-backed loader. Enable `dataloader` separately. |
+| `tokio` | Provides `TokioSpawner` and `TokioTimer`, for a loader or a hub of shared subscriptions on Tokio. Enable `dataloader` or `shared-subscriptions` separately. |
 | `regex` | The [validator](input_value_validators.md) `regex`. |
 | `grow-stack` | Adds to the stack for [requests that are nested deeper](limits.md#deeper-requests). It needs a C compiler. |
 

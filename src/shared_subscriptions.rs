@@ -126,7 +126,8 @@
 //! - its topic has as many groups in its scope as [`SharedOptions::max_groups`] allows, or as
 //!   many scopes as [`SharedOptions::max_scopes`] does, or its WebSocket connection made as many
 //!   as it may;
-//! - its document is not one that others may have too, or it came with files.
+//! - its document is not one that others may have too, or it came with files;
+//! - the schema has an extension that does not say that events may be shared.
 //!
 //! This is found once, when it subscribes. Only for the number of groups it looks again before
 //! each event, and joins its group once there is one or room for it. [`SharedStats`] says how
@@ -141,11 +142,18 @@
 //!
 //! # Extensions
 //!
-//! [`Extension::execute`](crate::extensions::Extension::execute) is called for each subscriber
-//! and each event, around the answer that is shared. The data that it passes on is not there
-//! for the resolvers. [`Extension::resolve`](crate::extensions::Extension::resolve) is not
-//! called at all for an event that is shared. An extension that decides there who may see a
-//! field does not do so for these: do not share such fields.
+//! A schema shares no events if it has an extension that does not say how it takes part. It says
+//! so with [`ExtensionFactory::event_sharing`](crate::extensions::ExtensionFactory::event_sharing),
+//! and [`EventSharing`](crate::extensions::EventSharing) has the answers. In short:
+//! [`Extension::execute`](crate::extensions::Extension::execute) and
+//! [`Extension::limits_used`](crate::extensions::Extension::limits_used) are called for each
+//! subscriber and each event, around the answer that is shared, and
+//! [`Extension::resolve`](crate::extensions::Extension::resolve) once for all of them or not at
+//! all, as the extension says. The data that `execute` passes on is not there for the resolvers.
+//!
+//! Of the extensions of this crate, `Analyzer`, `LimitReport`, `Logger` and `Tracing` let events
+//! be shared, and `Tracing` has the spans of the fields once. With `ApolloTracing` no event is
+//! shared, as each response has the times of its own resolvers.
 //!
 //! # Limits
 //!

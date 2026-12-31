@@ -11,6 +11,8 @@ title: Extensions available
 | `extensions::Tracing` | `tracing` |
 | `graphql_turbo_extras::OpenTelemetry` | `opentelemetry` of the crate `graphql-turbo-extras` |
 
+A schema can [share the events of a subscription](subscription.md#one-event-for-many-subscribers) with each of these but `ApolloTracing`, as each response has the times of its own resolvers there. `Tracing` then has the spans of the fields once for a shared event, and `OpenTelemetry` has none of them, as the event belongs to no single request.
+
 ## Analyzer
 
 Register `extensions::Analyzer` to include `extensions.analyzer.depth` and `extensions.analyzer.complexity` in the response. To reject an operation based on those costs, set [schema limits](depth_and_complexity.md).
