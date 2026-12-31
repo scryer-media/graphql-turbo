@@ -1583,8 +1583,8 @@ fn pages(row: &Held) {
 #[cfg(feature = "shared-subscriptions")]
 fn shared(row: &Held) {
     use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     };
 
     use futures_channel::mpsc;
@@ -1673,7 +1673,12 @@ fn shared(row: &Held) {
         }
     }
 
-    /// Nothing in these hubs waits for a time.
+    /// The hours that went by.
+    static TIME: AtomicU64 = AtomicU64::new(0);
+
+    const HOUR: std::time::Duration = std::time::Duration::from_secs(3_600);
+
+    /// A delay is never over, so what is held goes out with the next event.
     struct NoTimer;
 
     impl Timer for NoTimer {
@@ -1683,6 +1688,11 @@ fn shared(row: &Held) {
         ) -> futures_util::future::BoxFuture<'static, ()> {
             Box::pin(std::future::pending())
         }
+
+        fn now(&self) -> std::time::Instant {
+            static STARTED: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+            *STARTED + HOUR * TIME.load(Ordering::Relaxed) as u32
+        }
     }
 
     impl Tasks {
@@ -1690,7 +1700,15 @@ fn shared(row: &Held) {
             let tasks = std::mem::take(&mut *self.0.lock().unwrap());
             for mut task in tasks {
                 let mut cx = TaskContext::from_waker(Waker::noop());
-                while std::pin::Pin::new(&mut task).poll(&mut cx).is_pending() {}
+                let mut polls = 0;
+                while std::pin::Pin::new(&mut task).poll(&mut cx).is_pending() {
+                    polls += 1;
+                    // It is the one that waits for the interval.
+                    if polls > WAITS {
+                        self.0.lock().unwrap().push(task);
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1829,6 +1847,104 @@ fn shared(row: &Held) {
             assert_eq!(answers, subscribers / 10 * (9 * 4 + of_slow));
         });
     }
+
+    type Subscriber = (BoxStream<'static, Response>, Arc<Task>, Waker);
+
+    /// Until nobody is woken any more. Says how many answers there were.
+    fn settle(
+        all: &mut [Subscriber],
+        queue: &Queue,
+        tasks: &Tasks,
+        is_there: fn(usize) -> bool,
+    ) -> usize {
+        let mut answers = 0;
+        let mut later = Vec::new();
+        loop {
+            let mut woken = std::mem::take(&mut *queue.lock().unwrap());
+            later.extend(woken.extract_if(.., |at| !is_there(*at)));
+            if woken.is_empty() {
+                queue.lock().unwrap().append(&mut later);
+                return answers;
+            }
+            for at in woken {
+                let (responses, task, waker) = &mut all[at];
+                task.is_queued.store(false, Ordering::Relaxed);
+                let mut cx = TaskContext::from_waker(waker);
+                while let Poll::Ready(response) = responses.as_mut().poll_next(&mut cx) {
+                    let response = response.unwrap();
+                    assert!(response.is_ok());
+                    black_box(serde_json::to_vec(&response).unwrap());
+                    answers += 1;
+                }
+            }
+            tasks.run();
+        }
+    }
+
+    const QUERY: &str = "subscription { shared { a b c } }";
+    const EVERYONE: fn(usize) -> bool = |_| true;
+    let subscribe = |schema: &Schema<Pages, EmptyMutation, Hub>, tasks: &Tasks, subscribers| {
+        let (queue, mut all) = start(schema, QUERY, subscribers);
+        queue.lock().unwrap().extend(0..subscribers);
+        assert_eq!(settle(&mut all, &queue, tasks, EVERYONE), 0);
+        (queue, all)
+    };
+    let by_key = || {
+        let key = |event: &Waiting| event.1;
+        SharedOptions::new(8, Lag::Skip).delivery(Delivery::latest_by_key(1_000, key))
+    };
+
+    // An event for each of a thousand keys. A tenth of the subscribers look only after the last
+    // one.
+    let (tasks, hub, _senders, schema) = new(by_key());
+    let (queue, mut all) = subscribe(&schema, &tasks, 100);
+    measure("keys-1000", 1, || {
+        let mut answers = 0;
+        for key in 0..1_000 {
+            hub.send(Waiting(row.clone(), key)).unwrap();
+            answers += settle(&mut all, &queue, &tasks, |at| at % 10 != 0);
+        }
+        answers += settle(&mut all, &queue, &tasks, EVERYONE);
+        assert_eq!(answers, 100 * 1_000);
+    });
+
+    // Four events for each of a hundred keys within an interval, of which one goes out.
+    let (tasks, hub, _senders, schema) = new(by_key().min_interval(HOUR));
+    let (queue, mut all) = subscribe(&schema, &tasks, 100);
+    measure("paced-100", 3, || {
+        TIME.fetch_add(1, Ordering::Relaxed);
+        for event in 0..400 {
+            hub.send(Waiting(row.clone(), event % 100)).unwrap();
+        }
+        let answers = settle(&mut all, &queue, &tasks, EVERYONE);
+        assert_eq!(answers, 100 * 100);
+    });
+
+    // Four events, of which every other one has the same answer as the one before.
+    let (tasks, hub, _senders, schema) = new(SharedOptions::new(8, Lag::Skip).distinct());
+    let (queue, mut all) = subscribe(&schema, &tasks, 1_000);
+    measure("distinct-1000", 10, || {
+        let mut answers = 0;
+        for event in 0..4 {
+            let mut row = row.clone();
+            row.a = event / 2;
+            hub.send(Waiting(row, 0)).unwrap();
+            answers += settle(&mut all, &queue, &tasks, EVERYONE);
+        }
+        assert_eq!(answers, 1_000 * 2);
+    });
+
+    // Ten subscribers come, get the newest event of each of a thousand keys, and leave.
+    let (tasks, hub, _senders, schema) = new(by_key().replay());
+    for key in 0..1_000 {
+        hub.send(Waiting(row.clone(), key)).unwrap();
+    }
+    measure("replay-10", 3, || {
+        let (queue, mut all) = start(&schema, QUERY, 10);
+        queue.lock().unwrap().extend(0..10);
+        let answers = settle(&mut all, &queue, &tasks, EVERYONE);
+        assert_eq!(answers, 10 * 1_000);
+    });
 }
 
 /// The cost of the spans, for a subscriber that takes all of them and keeps none.
