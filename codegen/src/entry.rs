@@ -13,7 +13,7 @@ use quote::{ToTokens, quote};
 use crate::{
     args::{CacheControl, Deprecation, Visible},
     code::code,
-    static_desc,
+    static_desc, table,
     utils::{gen_deprecation, some_text, texts, visible_fn},
 };
 
@@ -103,6 +103,16 @@ pub struct InputValue<'a> {
     pub secret: bool,
     /// That of its `regex` validator.
     pub pattern: Option<&'a str>,
+    /// What is asked if a request gives the field of an input object.
+    pub guard: Option<&'a syn::Expr>,
+}
+
+impl InputValue<'_> {
+    /// The function that asks the guard: this is all the code there is for one.
+    pub fn ask(&self, crate_name: &syn::Path) -> Option<TokenStream> {
+        let ask = table::ask(crate_name, self.guard?);
+        Some(code!([ask] |__ctx| #ask))
+    }
 }
 
 impl InputValue<'_> {
@@ -156,6 +166,7 @@ impl InputValue<'_> {
                 ("is_secret", yes(self.secret)),
                 ("pattern", text_option(self.pattern)),
                 ("directive_invocations", list(directives)),
+                ("guard", self.ask(crate_name)),
             ],
         )
     }

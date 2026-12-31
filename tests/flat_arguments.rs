@@ -104,7 +104,7 @@ impl Query {
         format!("{before} {} {after:?}", page.shown())
     }
 
-    #[graphql(derived(name = "searchLength", into = "Length"))]
+    #[graphql(derived(name = "search_length", into = "Length"))]
     async fn search(&self, #[graphql(flatten)] by: Search) -> String {
         CALLS.fetch_add(1, Ordering::Relaxed);
         format!("{} {}", by.text, by.page.shown())

@@ -6,6 +6,8 @@ mod cache_control;
 mod check;
 mod coordinate;
 mod export_sdl;
+#[cfg(feature = "resolvers")]
+mod input_guards;
 #[macro_use]
 mod rows;
 #[allow(unsafe_code)]
@@ -28,6 +30,10 @@ pub use check::SchemaError;
 use check::{INTROSPECTION_TYPES, is_of_introspection};
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
+#[cfg(feature = "resolvers")]
+use input_guards::InputGuardFn;
+#[cfg(feature = "resolvers")]
+pub(crate) use input_guards::{GuardedInputs, InputGuard, InputGuards};
 pub(crate) use macros::*;
 pub use rows::{MetaEnumValue, MetaField, MetaInputValue};
 pub(crate) use static_desc::{Kept, Texts, name_in_list};
@@ -541,6 +547,9 @@ pub struct Registry {
     /// What the resolvers for entities take, by the name of the type. It is not in the
     /// schema, but what is secret among it must not be in a log either.
     pub(crate) entity_params: HashMap<Text, IndexMap<Text, MetaInputValue>>,
+    /// The guards on fields of input objects.
+    #[cfg(feature = "resolvers")]
+    pub(crate) input_guards: InputGuards,
     /// The first thing that went wrong while the registry was made.
     pub(crate) error: Option<SchemaError>,
     /// A name that two fields have of the type that is being made.
@@ -1576,6 +1585,8 @@ impl Registry {
 
         let mut known = self.entity_params.remove(ty).unwrap_or_default();
         for param in params {
+            #[cfg(feature = "resolvers")]
+            self.input_guards.add_entity_param(ty, param);
             let mut value = MetaInputValue::new(param.name, param.ty.clone());
             value.set_is_secret(param.is_secret);
             // Two resolvers for one type may take the same one. A representation does

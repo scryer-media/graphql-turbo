@@ -631,6 +631,7 @@ attributes! {
         skip: bool,
         skip_input: bool,
         process_with: Option<Expr>,
+        guard: Option<Expr>,
         // for SimpleObject
         skip_output: bool,
         visible: Option<Visible>,
@@ -701,6 +702,7 @@ attributes! {
     one {
         name: Option<String>,
         validator: Option<Validators>,
+        guard: Option<Expr>,
         visible: Option<Visible>,
         inaccessible: bool,
         secret: bool,

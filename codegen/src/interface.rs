@@ -173,6 +173,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                 tags: &arg.tags,
                 secret: arg.secret,
                 pattern: None,
+                guard: None,
             };
             schema_args.push(value.register(
                 &crate_name,

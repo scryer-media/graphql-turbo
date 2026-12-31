@@ -619,6 +619,8 @@ impl Guards {
     /// Of a field that nothing guards.
     pub const NONE: Self = Self(0);
 
+    const INPUTS: u8 = 1 << 6;
+
     /// These three, in the order in which they are asked.
     #[must_use]
     pub const fn new(object: Asked, complex: Asked, field: Asked) -> Self {
@@ -645,7 +647,24 @@ impl Guards {
     #[must_use]
     pub const fn with_field(self, field: Asked) -> Self {
         let [object, complex, _] = self.all();
-        Self::new(object, complex, field)
+        Self::new(object, complex, field).with_inputs(self.inputs())
+    }
+
+    /// Whether there are guards on fields of input objects that the arguments may have.
+    /// They are asked after those of the object and of the impl, and before that of the
+    /// field. They do not look at the object.
+    #[must_use]
+    pub const fn inputs(self) -> bool {
+        self.0 & Self::INPUTS != 0
+    }
+
+    /// The same with these or without.
+    #[must_use]
+    pub const fn with_inputs(self, inputs: bool) -> Self {
+        Self(match inputs {
+            true => self.0 | Self::INPUTS,
+            false => self.0 & !Self::INPUTS,
+        })
     }
 
     /// Those that can be asked once for many objects, and those that are asked for each of
@@ -654,13 +673,15 @@ impl Guards {
     #[must_use]
     pub const fn split(self) -> (Self, Self) {
         const NO: Asked = Asked::No;
+        let inputs = self.inputs();
         match self.all() {
             [Asked::Each, ..] => (Self::NONE, self),
             [object, Asked::Each, field] => {
-                (Self::new(object, NO, NO), Self::new(NO, Asked::Each, field))
+                let each = Self::new(NO, Asked::Each, field);
+                (Self::new(object, NO, NO), each.with_inputs(inputs))
             }
             [object, complex, Asked::Each] => (
-                Self::new(object, complex, NO),
+                Self::new(object, complex, NO).with_inputs(inputs),
                 Self::new(NO, NO, Asked::Each),
             ),
             _ => (self, Self::NONE),
@@ -670,7 +691,12 @@ impl Guards {
 
 impl fmt::Debug for Guards {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Guards").field(&self.all()).finish()
+        let mut guards = f.debug_tuple("Guards");
+        guards.field(&self.all());
+        if self.inputs() {
+            guards.field(&"inputs");
+        }
+        guards.finish()
     }
 }
 
@@ -942,6 +968,12 @@ mod tests {
             (of(No, No, Once), of(No, No, Once), Guards::NONE),
         ] {
             assert_eq!(guards.split(), (once, each), "{guards:?}");
+            // Those of the input fields are between that of the impl and that of the field.
+            let is_before = !matches!(guards.all(), [Each, ..] | [_, Each, _]);
+            let expected = (once.with_inputs(is_before), each.with_inputs(!is_before));
+            assert_eq!(guards.with_inputs(true).split(), expected, "{guards:?}");
+            assert_eq!(guards.with_inputs(true).all(), guards.all());
+            assert_eq!(guards.with_inputs(true).with_inputs(false), guards);
         }
     }
 

@@ -908,6 +908,8 @@ fn with_field<'a, T>(
 struct Batch<'a> {
     slot: u16,
     planned: &'a PlannedField,
+    /// See [`ask_guards`].
+    inputs: Option<&'a str>,
     /// The objects, or the parts of them that have the field.
     objects: &'a [ObjectRef<'a>],
     distinct: Option<&'a Distinct>,
@@ -926,6 +928,7 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     let Batch {
         slot,
         planned,
+        inputs,
         objects,
         paths,
         ..
@@ -939,7 +942,7 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     }
     let (once, guards) = planned.guards.split();
     if !once.is_none()
-        && let Err(err) = ask_guards(*first, slot, once, planned.takes, ctx).await
+        && let Err(err) = ask_guards(*first, slot, once, planned.takes, inputs, ctx).await
     {
         return all_failed(ctx, planned.nullable, without_path(err), paths);
     }
@@ -951,6 +954,7 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
             slot,
             guards,
             takes: planned.takes,
+            inputs,
             base: ctx,
             paths,
         };
@@ -1040,6 +1044,8 @@ async fn call_batch<'a>(batch: Batch<'a>, some: Option<&[u32]>, ctx: &'a Context
         objects,
         distinct,
         paths,
+        // Its guards were asked.
+        inputs: _,
     } = batch;
     let paths = match some {
         Some(at) => Paths::Some { of: &paths, at },
@@ -1414,6 +1420,7 @@ struct EachGuard<'r> {
     guards: Guards,
     /// See [`PlannedField::takes`].
     takes: bool,
+    inputs: Option<&'r str>,
     base: &'r Context<'r>,
     paths: Paths<'r>,
 }
@@ -1435,13 +1442,13 @@ impl<'r> Each<'r> for EachGuard<'r> {
 
     fn start(&self, at: usize) -> BoxValue<'r> {
         let (object, slot) = (self.objects[at], self.slot);
-        let (guards, takes) = (self.guards, self.takes);
+        let (guards, takes, inputs) = (self.guards, self.takes, self.inputs);
         let ctx = ContextBase {
             path_node: Some(self.paths.at(at)),
             ..self.base.clone()
         };
         Staged::new(pin(async move {
-            match ask_guards(object, slot, guards, takes, &ctx).await {
+            match ask_guards(object, slot, guards, takes, inputs, &ctx).await {
                 Ok(()) => Ok(Value::Null),
                 Err(err) => Err(ctx.complete_error_path(err)),
             }
@@ -2065,6 +2072,7 @@ impl<'r> Futures for Columns<'r> {
                     let batch = Batch {
                         slot,
                         planned,
+                        inputs: way.guarded_inputs(planned),
                         objects: given,
                         distinct,
                         paths,

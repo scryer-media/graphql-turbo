@@ -36,6 +36,8 @@ use super::{
     add_field, add_input_value, enum_value, enum_values, list_name,
 };
 
+#[cfg(feature = "resolvers")]
+use super::InputGuardFn;
 use crate::hash::{IndexMap, IndexSet};
 
 /// A reference to a type's description, as found in a table.
@@ -773,6 +775,8 @@ pub struct InputValueExtra {
     pub tags: &'static [&'static str],
     pub is_secret: bool,
     pub pattern: Option<&'static str>,
+    #[cfg(feature = "resolvers")]
+    pub guard: Option<InputGuardFn>,
 }
 
 impl InputValueExtra {
@@ -784,6 +788,8 @@ impl InputValueExtra {
         tags: &[],
         is_secret: false,
         pattern: None,
+        #[cfg(feature = "resolvers")]
+        guard: None,
     };
 }
 
@@ -1372,6 +1378,10 @@ impl Registry {
             value.set_tags(strings(extra.tags));
             value.set_is_secret(value.is_secret() || extra.is_secret);
             value.set_pattern(extra.pattern.map(Text::Borrowed));
+            #[cfg(feature = "resolvers")]
+            if let Some(guard) = extra.guard {
+                value.set_guard(guard);
+            }
         }
     }
 }

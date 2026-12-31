@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{mem::take, sync::OnceLock};
+use std::{
+    mem::take,
+    sync::{Arc, OnceLock},
+};
 
-use super::{Directive, checks::Steps, directive::to_meta_directive_invocation};
+use super::{
+    Directive,
+    checks::{Guards, Steps},
+    directive::to_meta_directive_invocation,
+};
 use crate::{
     __private::map_for,
-    CustomValidator, InputType, Name, Value,
+    CustomValidator, Guard, InputType, Name, Value,
     dynamic::TypeRef,
     hash::IndexMap,
-    registry::{Deprecation, MetaInputValue, Text},
+    registry::{Deprecation, InputGuard, MetaInputValue, Text},
 };
 
 /// A GraphQL input value type
@@ -26,6 +33,7 @@ pub struct InputValue {
     pub(crate) deprecation: Deprecation,
     pub(super) secret: bool,
     pub(super) steps: Steps,
+    guards: Guards,
     /// The name in the objects that are made with a value of this, once there is one.
     key: OnceLock<Name>,
 }
@@ -47,6 +55,7 @@ impl InputValue {
             deprecation: Deprecation::NoDeprecated,
             secret: false,
             steps: Steps::default(),
+            guards: Guards::default(),
         }
     }
 
@@ -149,6 +158,51 @@ impl InputValue {
         self
     }
 
+    /// Add a guard to a field of an input object. It is asked if the request gives the field,
+    /// also as `null` and wherever the input object is, before the resolver that would get it
+    /// runs. If it refuses, that is the error of the field which has the argument. With more
+    /// than one, all of them have to agree. They are not asked for a field that is left out,
+    /// and not for a default.
+    ///
+    /// On an argument of a field or of a directive it is asked if the request gives the
+    /// argument. For a field of an interface, those of the object that is there are asked.
+    ///
+    /// ```
+    /// use graphql_turbo::{Context, Result, dynamic::*};
+    ///
+    /// struct Admin;
+    ///
+    /// fn admin(ctx: &Context<'_>) -> Result<()> {
+    ///     match ctx.data_opt::<Admin>() {
+    ///         Some(_) => Ok(()),
+    ///         None => Err("Admins only.".into()),
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let filter = InputObject::new("Filter")
+    ///     .field(InputValue::new("name", TypeRef::named(TypeRef::STRING)))
+    ///     .field(InputValue::new("deleted", TypeRef::named(TypeRef::BOOLEAN)).guard(admin));
+    /// let users = Field::new("users", TypeRef::named(TypeRef::INT), |_| {
+    ///     FieldFuture::from_value(Some(5.into()))
+    /// });
+    /// let users = users.argument(InputValue::new("filter", TypeRef::named("Filter")));
+    /// let schema = Schema::build("Query", None, None)
+    ///     .register(filter)
+    ///     .register(Object::new("Query").field(users))
+    ///     .finish()?;
+    /// assert!(schema.execute(r#"{ users(filter: { name: "a" }) }"#).await.is_ok());
+    /// let response = schema.execute("{ users(filter: { deleted: true }) }").await;
+    /// assert_eq!(response.errors[0].message, "Admins only.");
+    /// # Ok::<_, SchemaError>(())
+    /// # }).unwrap();
+    /// ```
+    #[inline]
+    pub fn guard(mut self, guard: impl Guard + Send + Sync + 'static) -> Self {
+        self.guards.push(guard);
+        self
+    }
+
     /// Its texts are moved, but for what a request reads: its name and its default value.
     pub(crate) fn move_meta_input_value(&mut self) -> MetaInputValue {
         let shown = (
@@ -188,6 +242,9 @@ impl InputValue {
         meta.set_inaccessible(self.inaccessible);
         meta.set_tags(tags);
         meta.set_directive_invocations(to_meta_directive_invocation(directives));
+        if !self.guards.is_empty() {
+            meta.guard_with(InputGuard::Dynamic(Arc::new(self.guards.clone())));
+        }
         meta
     }
 

@@ -913,3 +913,15 @@ fn a_flattened_argument_has_nothing_to_say_about_itself() {
         ["An argument of a directive cannot be flattened."]
     );
 }
+
+#[test]
+fn a_flattened_input_field_has_no_guard() {
+    let errors = errors(
+        MacroKind::InputObject,
+        "",
+        "struct A { #[graphql(flatten, guard = \"D\")] b: B }",
+    );
+    let expected = "A flattened field is not in the schema, so no request gives it: put the guard \
+                    on the fields of its input object.";
+    assert_eq!(errors, [expected]);
+}

@@ -697,3 +697,32 @@ fn a_flattened_argument_is_one_call() {
         );
     }
 }
+
+#[test]
+fn a_guard_of_an_input_field_is_one_function() {
+    for (kind, of) in [
+        (MacroKind::InputObject, "struct A { [mark] b: i32, c: i32 }"),
+        (MacroKind::OneofObject, "enum A { [mark] B(i32), C(i32) }"),
+    ] {
+        let of = |mark: &str| text(kind, &of.replace("[mark]", mark));
+        let (plain, guarded) = (of(""), of("#[graphql(guard = \"D\")]"));
+        assert!(
+            !plain.contains("guard") && !plain.contains("Guard"),
+            "{kind:?}: {plain}"
+        );
+        assert_eq!(
+            guarded.matches("Call :: guard").count(),
+            1,
+            "{kind:?}: {guarded}"
+        );
+        assert_eq!(
+            guarded.matches("async").count(),
+            plain.matches("async").count(),
+            "{kind:?}"
+        );
+    }
+    // Nothing asks it in a build that has no resolvers.
+    let item = "struct A { #[graphql(guard = \"D\")] b: i32 }";
+    let text = text_in(Mode::SchemaOnly, MacroKind::InputObject, item);
+    assert!(!text.contains("guard"), "{text}");
+}

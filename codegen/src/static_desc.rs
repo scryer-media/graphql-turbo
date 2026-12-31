@@ -371,6 +371,7 @@ pub fn input_parts(
         tags,
         secret,
         pattern,
+        guard,
     } = this;
     let default_value = match default {
         Some(value) => {
@@ -393,11 +394,18 @@ pub fn input_parts(
         || *inaccessible
         || !tags.is_empty()
         || *secret
-        || pattern.is_some();
+        || pattern.is_some()
+        || guard.is_some();
     let extra = if has_extra {
         let dep = deprecation(dep);
         let vis = visible(vis)?;
         let tags = str_slice(tags);
+        // The table is outside of the type.
+        if guard.is_some_and(|guard| mentions_self(&quote!(#guard))) {
+            return None;
+        }
+        let ask = this.ask(crate_name);
+        let ask = ask.map(|ask| code!([ask] ::std::option::Option::Some(#ask)));
         Some(entry(
             quote!(#crate_name::__private::InputValueExtra),
             &[
@@ -407,6 +415,7 @@ pub fn input_parts(
                 ("tags", tags),
                 ("is_secret", quote!(#secret)),
                 ("pattern", opt_str(*pattern)),
+                ("guard", ask.unwrap_or_else(|| opt_ref(None))),
             ],
         ))
     } else {

@@ -47,6 +47,12 @@ Nothing in this version asks an application on 2.0.0 for a change.
 - `Schema::with_context` and `dynamic::Schema::with_context` call a function with the
   `Context` of the first field of a request, for unit tests of a resolver, a guard, a loader
   or a helper that takes one. `with_context_at` does so for a field inside others.
+- `#[graphql(guard = "...")]` on a field of an `InputObject` or a variant of a `OneofObject`,
+  and `dynamic::InputValue::guard`. It is asked if a request gives that field, at any depth
+  and through a variable, before the resolver that takes the argument runs. If it refuses,
+  that is the error of the field, as with the guard of a field. What is left out or has its
+  default asks nothing. A struct with `SimpleObject` and `InputObject` has the guard on both
+  sides.
 
 ## [2.0.0]
 

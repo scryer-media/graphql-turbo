@@ -15,6 +15,9 @@ use super::{
 };
 use crate::hash::IndexMap;
 
+#[cfg(feature = "resolvers")]
+use super::{InputGuard, InputGuardFn};
+
 /// Parts of a row or a type that are in its box, each with the function that reads it and the one
 /// that sets it. There is no box for a part that is set to what a row has without one.
 macro_rules! parts {
@@ -115,6 +118,8 @@ more! {
         tags: Vec<Text> = Vec::new(),
         pattern: Option<Text> = None,
         directive_invocations: Vec<MetaDirectiveInvocation> = Vec::new(),
+        #[cfg(feature = "resolvers")]
+        guard: Option<InputGuard> = None,
     }
 
     /// What few fields have.
@@ -244,6 +249,24 @@ impl MetaInputValue {
         text pattern set_pattern;
         /// Custom directive invocations
         directives directive_invocations set_directive_invocations;
+    }
+
+    /// What is asked if a request gives the field of an input object.
+    #[cfg(feature = "resolvers")]
+    #[inline]
+    pub(crate) fn guard(&self) -> Option<&InputGuard> {
+        self.more().guard.as_ref()
+    }
+
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn guard_with(&mut self, guard: InputGuard) {
+        self.more_mut().guard = Some(guard);
+    }
+
+    #[cfg(feature = "resolvers")]
+    #[doc(hidden)]
+    pub fn set_guard(&mut self, guard: InputGuardFn) {
+        self.guard_with(InputGuard::Macro(guard));
     }
 }
 

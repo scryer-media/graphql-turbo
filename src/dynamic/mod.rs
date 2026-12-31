@@ -55,6 +55,7 @@ mod type_ref;
 mod union;
 mod value_accessor;
 
+pub(crate) use checks::Guards as InputGuards;
 pub use directive::{Directive, DirectiveDefinition};
 pub use r#enum::{Enum, EnumItem};
 pub use field::{Field, FieldFuture, FieldValue, ResolverContext};

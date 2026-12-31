@@ -21,7 +21,10 @@ use crate::{
     ServerResult, Value,
     base::{EventStream, ResolverError},
     parser::types::Field,
-    resolver_utils::{Assured, AssuredThen, Call, Output, Returned, Sent, Told, resolve_returned},
+    resolver_utils::{
+        Assured, AssuredThen, Call, Output, Returned, Sent, Told, guard_subscription,
+        resolve_returned,
+    },
     schema::no_object,
 };
 
@@ -231,27 +234,34 @@ impl<T: SubscriptionType> RootSubscription<Typed> for T {
         let Some(slot) = T::FIELDS.slot(ctx.item.node.name.node.as_str()) else {
             return Start::Unknown;
         };
-        if !T::FIELDS.is_guarded(slot) {
+        let inputs = guard_subscription(ctx);
+        if !T::FIELDS.is_guarded(slot) && inputs.is_none() {
             return SubscriptionType::subscribe(self, slot, ctx).0;
         }
+        let guard = match T::FIELDS.is_guarded(slot) {
+            true => SubscriptionType::guard(self, slot, ctx),
+            false => Call::none(),
+        };
         let subscribe = move || SubscriptionType::subscribe(self, slot, ctx);
-        after_guard(
-            SubscriptionType::guard(self, slot, ctx),
-            Box::new(subscribe),
-            ctx,
-        )
+        after_guard(guard, inputs, Box::new(subscribe), ctx)
     }
 }
 
-/// Subscribes once the guard of the type agrees. Before that no argument is read, and the
-/// guard of the field is not asked.
+/// Subscribes once the guard of the type agrees, and then those of the input fields. Before
+/// that no argument is read, and the guard of the field is not asked.
 fn after_guard<'a>(
     guard: Call<'a>,
+    inputs: Option<BoxFuture<'a, ServerResult<()>>>,
     subscribe: Box<dyn FnOnce() -> Subscribed<'a> + Send + 'a>,
     ctx: &'a Context<'a>,
 ) -> Start<'a, Typed> {
     Start::Later(Box::pin(async move {
         if let Err(err) = guard.wait(ctx).await {
+            return NotStarted::fail(err);
+        }
+        if let Some(inputs) = inputs
+            && let Err(err) = inputs.await
+        {
             return NotStarted::fail(err);
         }
         match subscribe().0 {

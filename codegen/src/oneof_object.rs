@@ -112,6 +112,7 @@ fn expand(
             tags: &variant.tags,
             secret: variant.secret,
             pattern: crate::validators::pattern(&variant.validator),
+            guard: variant.guard.as_ref().filter(|_| mode == Mode::Full),
         };
         let option_ty = quote!(::std::option::Option<#ty>);
         if tabled && !variant.directives.is_empty() {

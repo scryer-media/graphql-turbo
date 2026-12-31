@@ -22,6 +22,7 @@ use crate::{
     parser::types::Field,
     resolver_utils::{
         HeldColumns, HeldObject,
+        input_guards::{guard_arguments, guard_directives, guard_entity},
         list::{FirstItems, Told, resolve_items},
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
@@ -944,6 +945,13 @@ impl Way<'_> {
     }
 }
 
+impl<'a> Way<'a> {
+    /// The name of the type, if the arguments of the field may have guarded input fields.
+    pub(super) fn guarded_inputs(self, planned: &PlannedField) -> Option<&'a str> {
+        planned.guards.inputs().then_some(self.type_name)
+    }
+}
+
 /// Resolves what a resolver returned, or the one value in it if `$batch` says that it
 /// was asked for many objects at once. This is no function for the same reason as
 /// `resolve_inside`.
@@ -1136,15 +1144,27 @@ async fn call_field<'a>(
             return Ok(Called::Done(Some(value)));
         }
         Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),
-        Source::Flattened => return run_named(object, ctx, told).await.map(Called::Done),
+        Source::Flattened => {
+            let inputs = way.guarded_inputs(planned);
+            return run_named(object, inputs, ctx, told).await.map(Called::Done);
+        }
         Source::Now(slot) | Source::Nested(slot) | Source::Held(slot) => (Found::Held, slot),
         Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot) => (Found::Call, slot),
         Source::Batch(slot) | Source::BatchOfOne(slot) => (Found::Batch, slot),
     };
     let Some(part) = any_part_of(object, planned) else {
-        return run_named(object, ctx, told).await.map(Called::Done);
+        let inputs = way.guarded_inputs(planned);
+        return run_named(object, inputs, ctx, told).await.map(Called::Done);
     };
-    let returned = call_slot(part, found, slot, planned.guards, planned.takes, ctx).await?;
+    let (mut guards, takes) = (planned.guards, planned.takes);
+    if guards.inputs() {
+        // Few fields have these, so all of them are asked here, and the others have no room
+        // for the name of the type.
+        let inputs = way.guarded_inputs(planned);
+        ask_guards(part, slot, guards, takes, inputs, ctx).await?;
+        guards = Guards::NONE;
+    }
+    let returned = call_slot(part, found, slot, guards, takes, ctx).await?;
     Ok(Called::Returned(returned, matches!(found, Found::Batch)))
 }
 
@@ -1161,8 +1181,9 @@ fn query_field_on_heap<'a>(
 }
 
 /// Calls what gives the field at a slot. All guards of a field that is not resolved
-/// for many objects at once are asked here, before anything else is done. `takes` is whether
-/// there may be arguments to read.
+/// for many objects at once are asked here, before anything else is done, or were before
+/// this if there are some for its input fields. `takes` is whether there may be arguments
+/// to read.
 async fn call_slot<'a>(
     object: ObjectRef<'a>,
     found: Found,
@@ -1173,7 +1194,7 @@ async fn call_slot<'a>(
 ) -> ServerResult<Returned<'a>> {
     // Not with `ask_guards`: each field that waits would have room for its future.
     while !guards.is_none() {
-        next_guard(object, slot, &mut guards, takes, ctx)
+        next_guard(object, slot, &mut guards, takes, None, ctx)
             .wait(ctx)
             .await?;
     }
@@ -1191,16 +1212,18 @@ async fn call_slot<'a>(
 }
 
 /// Asks these guards of a field, one after the other. The first that refuses is the error,
-/// and the next ones are not asked. `takes` is as in [`call_slot`].
+/// and the next ones are not asked. `takes` is as in [`call_slot`]. `inputs` is the name of
+/// the type with the field, if its arguments may have input fields with guards.
 pub(super) async fn ask_guards<'a>(
     object: ObjectRef<'a>,
     slot: u16,
     mut guards: Guards,
     takes: bool,
+    inputs: Option<&'a str>,
     ctx: &'a Context<'a>,
 ) -> ServerResult<()> {
     while !guards.is_none() {
-        next_guard(object, slot, &mut guards, takes, ctx)
+        next_guard(object, slot, &mut guards, takes, inputs, ctx)
             .wait(ctx)
             .await?;
     }
@@ -1214,18 +1237,23 @@ fn next_guard<'a>(
     slot: u16,
     guards: &mut Guards,
     takes: bool,
+    inputs: Option<&str>,
     ctx: &'a Context<'a>,
 ) -> Call<'a> {
     let [of_object, of_complex, of_field] = guards.all();
+    let of_inputs = guards.inputs();
     let slot = if of_object != Asked::No {
-        *guards = Guards::new(Asked::No, of_complex, of_field);
+        *guards = Guards::new(Asked::No, of_complex, of_field).with_inputs(of_inputs);
         OBJECT_GUARD
     } else if of_complex != Asked::No {
-        *guards = Guards::new(Asked::No, Asked::No, of_field);
+        *guards = Guards::new(Asked::No, Asked::No, of_field).with_inputs(of_inputs);
         // It is after the last field of the impl, see `ObjectTable::object_guard`.
         let table = object.table();
         let after = table.len() + table.complex.map_or(0, ObjectTable::len);
         u16::try_from(after).unwrap_or(OBJECT_GUARD)
+    } else if of_inputs {
+        *guards = guards.with_inputs(false);
+        return guard_arguments(ctx, inputs);
     } else {
         *guards = Guards::NONE;
         slot
@@ -1287,9 +1315,10 @@ pub(super) fn finish_list<'a>(
 }
 
 /// Resolves the field an object has by the name in `ctx`, when the plan does not
-/// say where it is.
+/// say where it is. `inputs` is as in [`ask_guards`].
 fn run_named<'a>(
     object: ObjectRef<'a>,
+    inputs: Option<&'a str>,
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
 ) -> BoxFieldResult<'a> {
@@ -1302,8 +1331,13 @@ fn run_named<'a>(
                     Ok(None) | Err(_) => return Ok(None),
                 }
             }
-            let returned =
-                call_slot(part, place.found, place.slot, place.guards, true, ctx).await?;
+            let mut guards = place.guards;
+            if inputs.is_some() {
+                let all = guards.with_inputs(true);
+                ask_guards(part, place.slot, all, true, inputs, ctx).await?;
+                guards = Guards::NONE;
+            }
+            let returned = call_slot(part, place.found, place.slot, guards, true, ctx).await?;
             let batch = matches!(place.found, Found::Batch);
             return resolve_called!(returned, batch, ctx, told).map(Some);
         }
@@ -1314,7 +1348,7 @@ fn run_named<'a>(
                 .into_object()
                 .map_err(|err| err.into_server_error(ctx.item.pos))?;
             if let Some(part) = part
-                && let Some(value) = run_named(part, ctx, told).await?
+                && let Some(value) = run_named(part, inputs, ctx, told).await?
             {
                 return Ok(Some(value));
             }
@@ -1323,12 +1357,12 @@ fn run_named<'a>(
             // The slot is for the guard of a field, which is not asked here.
             let guards = table.guards_of_flattened(number);
             if !guards.is_none() {
-                ask_guards(object, OBJECT_GUARD, guards, false, ctx).await?;
+                ask_guards(object, OBJECT_GUARD, guards, false, None, ctx).await?;
             }
             let returned = object.flattened(number, ctx).wait(ctx).await?;
             let view = returned.as_view();
             if let Some(part) = view.as_object()
-                && let Some(value) = run_named(part, ctx, told).await?
+                && let Some(value) = run_named(part, inputs, ctx, told).await?
             {
                 return Ok(Some(value));
             }
@@ -1357,7 +1391,10 @@ pub(crate) fn resolve_entity<'a>(
             if guarded {
                 let guard = object.table().object_guard;
                 let guards = Guards::new(guard, Asked::No, Asked::No);
-                ask_guards(object, OBJECT_GUARD, guards, false, ctx).await?;
+                ask_guards(object, OBJECT_GUARD, guards, false, None, ctx).await?;
+            }
+            if let Some(asks) = guard_entity(ctx, typename, params) {
+                asks.await?;
             }
             let returned = call.wait(ctx).await?;
             return finish(returned, ctx, None).await.map(Some);
@@ -1408,6 +1445,9 @@ async fn resolve_field_with_hooks(
     let resolve_fut: ResolveFut<'_> = if field.node.directives.is_empty() {
         resolve_fut
     } else {
+        if let Some(asks) = guard_directives(ctx_field) {
+            asks.await?;
+        }
         inside = in_directives(ctx_field, resolve_fut)?;
         &mut inside
     };

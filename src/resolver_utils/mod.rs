@@ -10,6 +10,7 @@ mod r#enum;
 mod field_return;
 mod fields;
 mod input;
+mod input_guards;
 #[cfg(feature = "incremental-delivery")]
 pub(crate) mod later;
 #[allow(unsafe_code)]
@@ -39,6 +40,7 @@ pub(crate) use container::{resolve_entity, resolve_event_with_hooks, resolve_out
 pub(crate) use r#enum::enum_name_value;
 pub use r#enum::{EnumType, enum_value, parse_enum};
 pub(crate) use fields::{Root, resolve_object};
+pub(crate) use input_guards::guard_subscription;
 #[cfg(feature = "incremental-delivery")]
 pub(crate) use later::{InitialCount, count_of, initial_count};
 pub(crate) use layout::{HeldObject, Shown};

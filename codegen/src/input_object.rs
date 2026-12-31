@@ -136,6 +136,13 @@ fn expand(
         }
         if !field.flatten {
             names.add(&name, ident)?;
+        } else if let Some(guard) = &field.guard {
+            return Err(Error::new_spanned(
+                guard,
+                "A flattened field is not in the schema, so no request gives it: put the guard \
+                 on the fields of its input object.",
+            )
+            .into());
         }
 
         let input_value = |ty: &Ty| -> GeneratorResult<_> {
@@ -153,6 +160,7 @@ fn expand(
                 tags: &field.tags,
                 secret: field.secret,
                 pattern: crate::validators::pattern(&field.validator),
+                guard: field.guard.as_ref().filter(|_| mode == Mode::Full),
             })
         };
         if only_table {

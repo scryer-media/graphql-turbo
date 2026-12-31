@@ -749,6 +749,16 @@ impl<'a> Call<'a> {
         Self(Called::Now(outcome))
     }
 
+    /// Waits for a guard, and tells whether it agrees.
+    pub(crate) async fn agrees(self) -> crate::Result<()> {
+        match self.0 {
+            Called::Now(result) => result.map(drop),
+            Called::Later(future) => future.await.map(drop),
+            // A guard reads no argument here, so nothing was wrong with one.
+            Called::Failed(err) => Err(Error::new(err.message)),
+        }
+    }
+
     /// An argument could not be read.
     #[must_use]
     pub fn fail(err: ServerError) -> Self {

@@ -154,6 +154,7 @@ impl<'a> InputValue<'a> {
             tags: &arg.tags,
             secret: arg.secret,
             pattern: crate::validators::pattern(&arg.validator),
+            guard: None,
         })
     }
 }

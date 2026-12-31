@@ -96,7 +96,10 @@ fn elsewhere(name: &str) -> Option<&'static str> {
         "validator" | "process_with" | "default" | "default_with" | "secret" => {
             "It is for an argument, or for a field of an input object"
         }
-        "guard" => "It is for a resolver, or for a field of a struct with `SimpleObject`",
+        "guard" => {
+            "It is for a resolver, or for a field of a struct with `SimpleObject` or of an \
+             input object"
+        }
         "skip_object_guard" => {
             "It is for a field whose object has a guard: a resolver, or a field of a struct with \
              `SimpleObject`"

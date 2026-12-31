@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! Guards on fields of input objects: one that refuses stops the resolver of the field that
+//! takes the argument, whichever kind of field that is.
+
+#![cfg(feature = "resolvers")]
+
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use futures_util::{Stream, StreamExt, future::BoxFuture, stream};
+use graphql_turbo::{
+    extensions::{Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo},
+    *,
+};
+
+/// What the guards and the resolvers write down.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<String>>>);
+
+impl Log {
+    fn add(&self, what: impl Into<String>) {
+        self.0.lock().unwrap().push(what.into());
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// The name of the guard that refuses.
+struct Refuses(&'static str);
+
+struct Ask(&'static str);
+
+impl Guard for Ask {
+    async fn check(&self, ctx: &Context<'_>) -> Result<()> {
+        // It really waits.
+        tokio::task::yield_now().await;
+        ctx.data::<Log>()?.add(format!("ask {}", self.0));
+        match ctx.data_opt::<Refuses>() {
+            Some(Refuses(name)) if *name == self.0 => Err(format!("no {name}").into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn ran(ctx: &Context<'_>) -> i32 {
+    ctx.data_unchecked::<Log>().add("resolve");
+    1
+}
+
+#[derive(InputObject, Clone)]
+struct Filter {
+    name: Option<String>,
+    #[graphql(guard = r#"Ask("secret")"#)]
+    secret: Option<bool>,
+    #[graphql(guard = r#"Ask("many")"#, default = 5, name = "most")]
+    many: i32,
+    /// It leads to itself.
+    inner: Option<Box<Filter>>,
+    all: Option<Vec<Vec<Filter>>>,
+}
+
+#[derive(OneofObject)]
+enum By {
+    #[graphql(guard = r#"Ask("id")"#)]
+    Id(ID),
+    Name(String),
+    Filter(Filter),
+}
+
+/// It has the guarded fields as its own.
+#[derive(InputObject)]
+struct Page {
+    size: Option<i32>,
+    #[graphql(flatten)]
+    filter: Filter,
+}
+
+/// No static table can tell of this one.
+#[derive(InputObject)]
+#[graphql(concrete(name = "RangeInt", params(i32)))]
+struct Range<T: InputType> {
+    low: Option<T>,
+    #[graphql(guard = r#"Ask("high")"#)]
+    high: Option<T>,
+}
+
+/// One guard is for the field of the output and that of the input.
+#[derive(SimpleObject, InputObject)]
+#[graphql(input_name = "BothInput")]
+struct Both {
+    open: Option<i32>,
+    #[graphql(guard = r#"Ask("both")"#)]
+    closed: Option<i32>,
+}
+
+/// It is only in the resolver of an entity, so it is not in the schema.
+#[derive(InputObject)]
+struct Hidden {
+    #[graphql(guard = r#"Ask("hidden")"#)]
+    region: Option<String>,
+    inner: Option<Filter>,
+}
+
+#[derive(SimpleObject)]
+struct Thing {
+    id: ID,
+}
+
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Item {
+    id: i32,
+}
+
+#[ComplexObject(guard = r#"Ask("complex")"#)]
+impl Item {
+    async fn added(&self, ctx: &Context<'_>, _filter: Option<Filter>) -> Option<i32> {
+        Some(ran(ctx))
+    }
+
+    #[graphql(batch)]
+    async fn together(
+        items: &[&Self],
+        ctx: &Context<'_>,
+        _filter: Option<Filter>,
+    ) -> Vec<Option<i32>> {
+        ran(ctx);
+        items.iter().map(|item| Some(item.id)).collect()
+    }
+
+    #[graphql(batch, guard = r#"Ask("own of batch")"#, skip_object_guard)]
+    async fn guarded_together(
+        items: &[&Self],
+        ctx: &Context<'_>,
+        _filter: Option<Filter>,
+    ) -> Vec<Option<i32>> {
+        ran(ctx);
+        items.iter().map(|item| Some(item.id)).collect()
+    }
+}
+
+struct Part;
+
+#[Object]
+impl Part {
+    async fn of_part(&self, ctx: &Context<'_>, _filter: Option<Filter>) -> Option<i32> {
+        Some(ran(ctx))
+    }
+}
+
+struct Query;
+
+#[Object(guard = r#"Ask("type")"#)]
+impl Query {
+    #[graphql(guard = r#"Ask("field")"#)]
+    async fn find(&self, ctx: &Context<'_>, _filter: Option<Filter>) -> Option<i32> {
+        Some(ran(ctx))
+    }
+
+    fn sync(&self, ctx: &Context<'_>, _filter: Option<Filter>) -> Option<i32> {
+        Some(ran(ctx))
+    }
+
+    async fn by(&self, ctx: &Context<'_>, _by: By) -> Option<i32> {
+        Some(ran(ctx))
+    }
+
+    async fn page(&self, ctx: &Context<'_>, _page: Page) -> Option<i32> {
+        Some(ran(ctx))
+    }
+
+    async fn flat(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(flatten)] _filter: Filter,
+        _filters: Option<Vec<Filter>>,
+    ) -> Option<i32> {
+        Some(ran(ctx))
+    }
+
+    async fn range(&self, ctx: &Context<'_>, _range: Range<i32>) -> Option<i32> {
+        Some(ran(ctx))
+    }
+
+    async fn both(&self, ctx: &Context<'_>, both: Option<Both>) -> Option<Both> {
+        ran(ctx);
+        both
+    }
+
+    #[graphql(skip_object_guard)]
+    async fn plain(&self, ctx: &Context<'_>) -> Option<i32> {
+        Some(ran(ctx))
+    }
+
+    #[graphql(skip_object_guard)]
+    async fn items(&self) -> Vec<Item> {
+        vec![Item { id: 1 }, Item { id: 2 }]
+    }
+
+    #[graphql(skip_object_guard)]
+    async fn item(&self) -> Item {
+        Item { id: 1 }
+    }
+
+    #[graphql(flatten)]
+    async fn part(&self) -> Part {
+        Part
+    }
+
+    #[graphql(entity)]
+    async fn thing(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(key)] id: ID,
+        _filter: Option<Filter>,
+        _hidden: Option<Vec<Hidden>>,
+    ) -> Thing {
+        ran(ctx);
+        Thing { id }
+    }
+}
+
+struct Subscription;
+
+#[Subscription]
+impl Subscription {
+    #[graphql(guard = r#"Ask("field")"#)]
+    async fn events(
+        &self,
+        ctx: &Context<'_>,
+        _filter: Option<Filter>,
+    ) -> impl Stream<Item = i32> + use<> {
+        ran(ctx);
+        stream::iter([1, 2])
+    }
+}
+
+struct Traced;
+
+impl CustomDirective for Traced {
+    fn resolve_field<'a>(
+        &'a self,
+        ctx: &'a Context<'_>,
+        resolve: ResolveFut<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        ctx.data_unchecked::<Log>().add("directive");
+        Box::pin(resolve)
+    }
+}
+
+#[Directive(location = "Field")]
+fn traced(_filter: Filter) -> impl CustomDirective {
+    Traced
+}
+
+fn schema() -> Schema<Query, EmptyMutation, Subscription> {
+    Schema::build(Query, EmptyMutation, Subscription)
+        .directive(traced)
+        .finish()
+        .unwrap()
+}
+
+/// What was asked and called, and the response.
+async fn run(request: impl Into<Request>, refuses: &'static str) -> (Vec<String>, Response) {
+    let log = Log::default();
+    let request = request.into().data(log.clone()).data(Refuses(refuses));
+    let response = schema().execute(request).await;
+    (log.take(), response)
+}
+
+fn strings(all: &[&str]) -> Vec<String> {
+    all.iter().map(ToString::to_string).collect()
+}
+
+/// The query is resolved after these were asked.
+async fn asks(request: impl Into<Request>, asked: &[&str]) {
+    let (log, response) = run(request, "").await;
+    assert_eq!(response.errors, [], "{asked:?}");
+    assert_eq!(log, strings(asked));
+}
+
+/// The guard `refuses`, which is the last that is asked, and the resolver does not run. The
+/// error is that of the field.
+async fn stops(request: impl Into<Request>, refuses: &'static str, asked: &[&str], at: Value) {
+    let (log, response) = run(request, refuses).await;
+    assert_eq!(log, strings(asked), "{:?}", response.errors);
+    assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
+    let error = &response.errors[0];
+    assert_eq!(error.message, format!("no {refuses}"));
+    let path = error.path().iter().map(|part| match part {
+        PathSegment::Field(name) => Value::from(name.as_str()),
+        PathSegment::Index(at) => Value::from(*at),
+    });
+    assert_eq!(Value::List(path.collect()), at);
+    assert_eq!(error.locations().len(), 1);
+}
+
+#[tokio::test]
+async fn it_is_asked_if_the_field_is_given() {
+    asks("{ sync }", &["ask type", "resolve"]).await;
+    // Neither what is left out nor a default asks.
+    asks(
+        r#"{ sync(filter: { name: "a" }) }"#,
+        &["ask type", "resolve"],
+    )
+    .await;
+    let query = "{ sync(filter: { secret: true }) }";
+    asks(query, &["ask type", "ask secret", "resolve"]).await;
+    asks(
+        "{ sync(filter: { secret: null, most: 5 }) }",
+        &["ask type", "ask secret", "ask many", "resolve"],
+    )
+    .await;
+    stops(
+        query,
+        "secret",
+        &["ask type", "ask secret"],
+        value!(["sync"]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn it_is_after_the_guard_of_the_type_and_before_that_of_the_field() {
+    let query = "{ a: find(filter: { secret: true, most: 1 }) }";
+    let all = ["ask type", "ask secret", "ask many", "ask field", "resolve"];
+    asks(query, &all).await;
+    for (asked, refuses) in ["type", "secret", "many", "field"].into_iter().enumerate() {
+        stops(query, refuses, &all[..=asked], value!(["a"])).await;
+    }
+}
+
+#[tokio::test]
+async fn it_is_found_at_any_depth() {
+    for filter in [
+        "{ inner: { inner: { secret: true } } }",
+        "{ all: [[], [{}, { inner: { secret: true } }]] }",
+        // One value is a list of one.
+        "{ all: { secret: true } }",
+    ] {
+        let query = format!("{{ find(filter: {filter}) }}");
+        let asked = ["ask type", "ask secret"];
+        stops(&*query, "secret", &asked, value!(["find"])).await;
+    }
+    // Each is asked once for a field, however often it is given.
+    asks(
+        "{ sync(filter: { secret: true, all: [{ secret: true }, { most: 1, secret: false }] }) }",
+        &["ask type", "ask secret", "ask many", "resolve"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn it_is_found_in_variables() {
+    let whole = "query($filter: Filter) { find(filter: $filter) }";
+    let field = "query($it: Boolean) { find(filter: { inner: { secret: $it } }) }";
+    let item = "query($it: Filter!) { find(filter: { all: [[$it]] }) }";
+    let request =
+        |query: &str, variables| Request::new(query).variables(Variables::from_json(variables));
+    let secret = serde_json::json!({ "secret": true });
+    let asked = ["ask type", "ask secret"];
+    for request in [
+        request(whole, serde_json::json!({ "filter": secret })),
+        request(
+            whole,
+            serde_json::json!({ "filter": { "all": [[{ "inner": secret }]] } }),
+        ),
+        request(field, serde_json::json!({ "it": false })),
+        request(field, serde_json::json!({ "it": null })),
+        request(item, serde_json::json!({ "it": secret })),
+    ] {
+        stops(request, "secret", &asked, value!(["find"])).await;
+    }
+    // The default of a variable is in the request.
+    let query = "query($filter: Filter = { secret: true }) { find(filter: $filter) }";
+    stops(query, "secret", &asked, value!(["find"])).await;
+    // A variable without a value is no value.
+    let nothing = ["ask type", "ask field", "resolve"];
+    asks(field, &nothing).await;
+    asks(whole, &nothing).await;
+}
+
+/// A variable is looked into once, so a short query cannot make this take long.
+#[tokio::test]
+async fn a_variable_that_is_used_often() {
+    let uses = "{ inner: $it }, ".repeat(500);
+    let query = format!("query($it: Filter) {{ find(filter: {{ all: [[{uses}]] }}) }}");
+    let many: Vec<_> = (0..100).map(|_| serde_json::json!({ "most": 1 })).collect();
+    let variables = serde_json::json!({ "it": { "all": [many], "secret": true } });
+    let log = Log::default();
+    let request = Request::new(query)
+        .variables(Variables::from_json(variables))
+        .data(log.clone())
+        .data(Refuses("many"));
+    // Reading the argument is what this limit is for, and that is not what is tested.
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .limit_input_values(10_000_000)
+        .finish()
+        .unwrap();
+    let response = schema.execute(request).await;
+    assert_eq!(response.errors[0].message, "no many");
+    assert_eq!(log.take(), strings(&["ask type", "ask secret", "ask many"]));
+}
+
+#[tokio::test]
+async fn a_variant_of_a_oneof_object() {
+    asks(r#"{ by(by: { name: "a" }) }"#, &["ask type", "resolve"]).await;
+    let query = r#"{ by(by: { id: "a" }) }"#;
+    stops(query, "id", &["ask type", "ask id"], value!(["by"])).await;
+    let query = "{ by(by: { filter: { secret: true } }) }";
+    stops(query, "secret", &["ask type", "ask secret"], value!(["by"])).await;
+}
+
+#[tokio::test]
+async fn fields_that_are_flat() {
+    asks("{ page(page: { size: 1 }) }", &["ask type", "resolve"]).await;
+    let asked = ["ask type", "ask secret"];
+    let query = "{ page(page: { size: 1, secret: true }) }";
+    stops(query, "secret", &asked, value!(["page"])).await;
+    // These are arguments then.
+    asks(r#"{ flat(name: "a") }"#, &["ask type", "resolve"]).await;
+    stops("{ flat(secret: true) }", "secret", &asked, value!(["flat"])).await;
+    let query = "{ flat(inner: { secret: true }) }";
+    stops(query, "secret", &asked, value!(["flat"])).await;
+    let query = "{ flat(filters: [{ secret: true }]) }";
+    stops(query, "secret", &asked, value!(["flat"])).await;
+}
+
+#[tokio::test]
+async fn a_type_without_a_table() {
+    asks("{ range(range: { low: 1 }) }", &["ask type", "resolve"]).await;
+    let query = "{ range(range: { high: 1 }) }";
+    stops(query, "high", &["ask type", "ask high"], value!(["range"])).await;
+}
+
+#[tokio::test]
+async fn a_type_that_is_an_output_too() {
+    asks(
+        "{ both(both: { open: 1 }) { open } }",
+        &["ask type", "resolve"],
+    )
+    .await;
+    let asked = ["ask type", "ask both"];
+    stops(
+        "{ both(both: { closed: 1 }) { open } }",
+        "both",
+        &asked,
+        value!(["both"]),
+    )
+    .await;
+    let asked = ["ask type", "resolve", "ask both"];
+    let query = "{ both(both: { open: 1 }) { closed } }";
+    stops(query, "both", &asked, value!(["both", "closed"])).await;
+}
+
+#[tokio::test]
+async fn a_field_of_a_complex_object() {
+    let query = "{ item { added(filter: { secret: true }) } }";
+    asks(query, &["ask complex", "ask secret", "resolve"]).await;
+    let at = value!(["item", "added"]);
+    stops(query, "secret", &["ask complex", "ask secret"], at).await;
+}
+
+#[tokio::test]
+async fn a_field_of_a_flattened_part() {
+    let query = "{ ofPart(filter: { secret: true }) }";
+    let asked = ["ask type", "ask secret"];
+    stops(query, "secret", &asked, value!(["ofPart"])).await;
+}
+
+#[tokio::test]
+async fn a_field_for_many_objects() {
+    // The guards are asked once, as they have nothing of an object.
+    let query = "{ items { together(filter: { secret: true }) } }";
+    asks(query, &["ask complex", "ask secret", "resolve"]).await;
+    let (log, response) = run(query, "secret").await;
+    assert_eq!(log, ["ask complex", "ask secret"]);
+    assert_eq!(
+        response.data,
+        value!({ "items": [{ "together": null }, { "together": null }] })
+    );
+    let messages: Vec<_> = response.errors.iter().map(|error| &error.message).collect();
+    assert_eq!(messages, ["no secret", "no secret"]);
+
+    let query = "{ items { guardedTogether(filter: { secret: true }) } }";
+    let (log, response) = run(query, "secret").await;
+    assert_eq!(log, ["ask secret"]);
+    assert_eq!(response.errors.len(), 2);
+    let (log, response) = run(query, "own of batch").await;
+    assert!(!log.contains(&"resolve".to_owned()), "{log:?}");
+    assert_eq!(log[..2], ["ask secret", "ask own of batch"]);
+    assert_eq!(response.errors.len(), 2);
+    // With one object.
+    let query = "{ item { together(filter: { secret: true }) } }";
+    let at = value!(["item", "together"]);
+    stops(query, "secret", &["ask complex", "ask secret"], at).await;
+}
+
+#[tokio::test]
+async fn an_argument_of_a_directive() {
+    let open = r#"{ plain @traced(filter: { name: "a" }) }"#;
+    asks(open, &["directive", "resolve"]).await;
+    let query = "{ plain @traced(filter: { inner: { secret: true } }) }";
+    asks(query, &["ask secret", "directive", "resolve"]).await;
+    stops(query, "secret", &["ask secret"], value!(["plain"])).await;
+    // It is asked before those of the field.
+    let query = "{ sync(filter: { most: 1 }) @traced(filter: { secret: true }) }";
+    let all = ["ask secret", "directive", "ask type", "ask many", "resolve"];
+    asks(query, &all).await;
+    stops(query, "secret", &all[..1], value!(["sync"])).await;
+    stops(query, "many", &all[..4], value!(["sync"])).await;
+}
+
+#[tokio::test]
+async fn a_resolver_for_an_entity() {
+    let run = |representation: &'static str, refuses: &'static str| {
+        let query = format!(
+            r#"{{ _entities(representations: [{{ __typename: "Thing", id: "a" {representation} }}]) {{
+                ... on Thing {{ id }}
+            }} }}"#
+        );
+        run(query, refuses)
+    };
+    let (log, response) = run("", "").await;
+    assert_eq!(response.errors, []);
+    assert_eq!(response.data, value!({ "_entities": [{ "id": "a" }] }));
+    assert_eq!(log, ["ask type", "resolve"]);
+
+    for (representation, refuses) in [
+        (", filter: { all: [{ secret: true }] }", "secret"),
+        // The schema does not have the type of this one.
+        (r#", hidden: [{ region: "a" }]"#, "hidden"),
+        (", hidden: [{}, { inner: { secret: true } }]", "secret"),
+    ] {
+        let asked = format!("ask {refuses}");
+        let (log, response) = run(representation, "").await;
+        assert_eq!(response.errors, [], "{representation}");
+        assert_eq!(log, ["ask type", &asked, "resolve"]);
+        let (log, response) = run(representation, refuses).await;
+        assert_eq!(log, ["ask type", &asked], "{representation}");
+        assert_eq!(response.errors[0].message, format!("no {refuses}"));
+    }
+    let schema = schema();
+    assert!(!schema.sdl().contains("Hidden"));
+}
+
+#[tokio::test]
+async fn a_subscription() {
+    let run = async |query: &str, refuses: &'static str| {
+        let log = Log::default();
+        let request = Request::new(query).data(log.clone()).data(Refuses(refuses));
+        let responses: Vec<_> = schema().execute_stream(request).collect().await;
+        (log.take(), responses)
+    };
+    // It is asked when it starts, and not for each event.
+    let query = "subscription { events(filter: { secret: true }) }";
+    let (log, responses) = run(query, "").await;
+    assert_eq!(log, ["ask secret", "ask field", "resolve"]);
+    assert_eq!(responses.len(), 2);
+    assert_eq!(responses[1].data, value!({ "events": 2 }));
+
+    let (log, responses) = run(query, "secret").await;
+    assert_eq!(log, ["ask secret"]);
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].errors[0].message, "no secret");
+    assert_eq!(
+        responses[0].errors[0].path(),
+        [PathSegment::Field("events".to_owned())]
+    );
+
+    let query = "subscription { events @traced(filter: { secret: true }) }";
+    let (log, responses) = run(query, "secret").await;
+    assert_eq!(log, ["ask secret"]);
+    assert_eq!(responses[0].errors[0].message, "no secret");
+}
+
+/// The same with an extension that is told of each field.
+#[tokio::test]
+async fn with_an_extension() {
+    #[derive(Clone, Default)]
+    struct Told(Arc<AtomicUsize>);
+
+    impl ExtensionFactory for Told {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(self.clone())
+        }
+    }
+
+    impl Extension for Told {
+        fn resolve<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            info: ResolveInfo<'a>,
+            next: NextResolve<'a>,
+        ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(next.run(ctx, info))
+        }
+    }
+
+    let told = Told::default();
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .extension(told.clone())
+        .finish()
+        .unwrap();
+    let log = Log::default();
+    let request = Request::new("{ find(filter: { secret: true }) }");
+    let request = request.data(log.clone()).data(Refuses("secret"));
+    let response = schema.execute(request).await;
+    assert_eq!(response.errors[0].message, "no secret");
+    assert_eq!(log.take(), ["ask type", "ask secret"]);
+    assert_eq!(told.0.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "dynamic-schema")]
+mod with_a_dynamic_schema {
+    use graphql_turbo::dynamic::*;
+
+    use super::{Ask, Log, Refuses, StreamExt, ran, stream, strings};
+
+    fn schema() -> Schema {
+        let int = || TypeRef::named(TypeRef::INT);
+        let filter = InputObject::new("Filter")
+            .field(InputValue::new("name", TypeRef::named(TypeRef::STRING)))
+            .field(
+                InputValue::new("secret", int())
+                    .guard(Ask("secret"))
+                    .guard(Ask("second")),
+            )
+            .field(InputValue::new("inner", TypeRef::named("Filter")))
+            .field(InputValue::new("all", TypeRef::named_list("Filter")));
+        let filter_of = || InputValue::new("filter", TypeRef::named("Filter"));
+        let find = Field::new("find", int(), |ctx| {
+            FieldFuture::from_value(Some(ran(ctx.ctx).into()))
+        });
+        let find = find
+            .argument(filter_of())
+            .argument(InputValue::new("most", int()).guard(Ask("argument")))
+            .guard(Ask("field"));
+        let events = SubscriptionField::new("events", int(), |ctx| {
+            ran(ctx.ctx);
+            SubscriptionFieldFuture::new(async { Ok(stream::iter([Ok(FieldValue::value(1))])) })
+        });
+        let events = events.argument(filter_of()).guard(Ask("field"));
+        Schema::build("Query", None, Some("Subscription"))
+            .register(filter)
+            .register(Object::new("Query").field(find).guard(Ask("type")))
+            .register(
+                Subscription::new("Subscription")
+                    .field(events)
+                    .guard(Ask("type")),
+            )
+            .finish()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_field_and_a_subscription() {
+        let schema = schema();
+        for (query, asked) in [
+            (r#"{ find(filter: { name: "a" }) }"#, &["type", "field"][..]),
+            (
+                "{ find(filter: { all: [{ inner: { secret: 1 } }] }) }",
+                &["type", "secret", "second", "field"],
+            ),
+            ("{ find(most: 1) }", &["type", "argument", "field"]),
+            (
+                "subscription { events(filter: { secret: 1 }) }",
+                &["type", "secret", "second", "field"],
+            ),
+        ] {
+            let mut all: Vec<_> = asked.iter().map(|name| format!("ask {name}")).collect();
+            for (at, refuses) in asked.iter().enumerate() {
+                let log = Log::default();
+                let request = graphql_turbo::Request::new(query);
+                let request = request.data(log.clone()).data(Refuses(refuses));
+                let responses: Vec<_> = schema.execute_stream(request).collect().await;
+                assert_eq!(log.take(), all[..=at], "{query}");
+                assert_eq!(responses.len(), 1);
+                assert_eq!(responses[0].errors[0].message, format!("no {refuses}"));
+            }
+            let log = Log::default();
+            let request = graphql_turbo::Request::new(query);
+            let request = request.data(log.clone()).data(Refuses(""));
+            let responses: Vec<_> = schema.execute_stream(request).collect().await;
+            assert_eq!(responses[0].errors, [], "{query}");
+            all.extend(strings(&["resolve"]));
+            assert_eq!(log.take(), all, "{query}");
+        }
+    }
+}
