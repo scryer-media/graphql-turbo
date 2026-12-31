@@ -405,18 +405,18 @@ async fn it_is_found_in_variables() {
     let field = "query($it: Boolean) { find(filter: { inner: { secret: $it } }) }";
     let item = "query($it: Filter!) { find(filter: { all: [[$it]] }) }";
     let request =
-        |query: &str, variables| Request::new(query).variables(Variables::from_json(variables));
-    let secret = serde_json::json!({ "secret": true });
+        |query: &str, variables| Request::new(query).variables(Variables::from_value(variables));
+    let secret = value!({ "secret": true });
     let asked = ["ask type", "ask secret"];
     for request in [
-        request(whole, serde_json::json!({ "filter": secret })),
+        request(whole, value!({ "filter": secret.clone() })),
         request(
             whole,
-            serde_json::json!({ "filter": { "all": [[{ "inner": secret }]] } }),
+            value!({ "filter": { "all": [[{ "inner": secret.clone() }]] } }),
         ),
-        request(field, serde_json::json!({ "it": false })),
-        request(field, serde_json::json!({ "it": null })),
-        request(item, serde_json::json!({ "it": secret })),
+        request(field, value!({ "it": false })),
+        request(field, value!({ "it": null })),
+        request(item, value!({ "it": secret })),
     ] {
         stops(request, "secret", &asked, value!(["find"])).await;
     }
@@ -434,11 +434,11 @@ async fn it_is_found_in_variables() {
 async fn a_variable_that_is_used_often() {
     let uses = "{ inner: $it }, ".repeat(500);
     let query = format!("query($it: Filter) {{ find(filter: {{ all: [[{uses}]] }}) }}");
-    let many: Vec<_> = (0..100).map(|_| serde_json::json!({ "most": 1 })).collect();
-    let variables = serde_json::json!({ "it": { "all": [many], "secret": true } });
+    let many: Vec<_> = (0..100).map(|_| value!({ "most": 1 })).collect();
+    let variables = value!({ "it": { "all": [many], "secret": true } });
     let log = Log::default();
     let request = Request::new(query)
-        .variables(Variables::from_json(variables))
+        .variables(Variables::from_value(variables))
         .data(log.clone())
         .data(Refuses("many"));
     // Reading the argument is what this limit is for, and that is not what is tested.

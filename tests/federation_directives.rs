@@ -517,8 +517,10 @@ async fn a_client_sees_none_of_them() {
     }
     let query = "{ __type(name: \"User\") { fields { name args { name type { name } } } } \
                  __schema { directives { name } } }";
-    let data = schema.execute(query).await.into_result().unwrap().data;
-    let data = data.into_json().unwrap();
+    let response = schema.execute(query).await;
+    assert_eq!(response.errors, []);
+    let response: serde_json::Value = serde_json::from_slice(&response.into_json_text()).unwrap();
+    let data = &response["data"];
     let fields = data["__type"]["fields"].as_array().unwrap();
     let friends = fields.iter().find(|it| it["name"] == "friends").unwrap();
     assert_eq!(friends["args"][2]["name"], "id");

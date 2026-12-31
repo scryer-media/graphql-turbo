@@ -304,8 +304,11 @@ async fn it_is_in_the_schema() {
             } } }",
         )
         .await;
-    let data = response.into_result().unwrap().data.into_json().unwrap();
-    let directives = data["__schema"]["directives"].as_array().unwrap();
+    assert_eq!(response.errors, []);
+    let response: serde_json::Value = serde_json::from_slice(&response.into_json_text()).unwrap();
+    let directives = response["data"]["__schema"]["directives"]
+        .as_array()
+        .unwrap();
     let concat = directives.iter().find(|it| it["name"] == "concat");
     assert_eq!(
         concat,
