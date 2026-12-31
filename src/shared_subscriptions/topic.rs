@@ -15,7 +15,7 @@ use std::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -411,10 +411,12 @@ impl State {
         &mut self,
         key: &ConflationKey,
         event: &mut dyn Unsent,
+        now: Option<Instant>,
         after: &mut After,
     ) -> Result<(), Refused> {
         // First what is older.
-        if let Some(due) = self.pacing.as_mut().map(|pacing| pacing.due()) {
+        if let (Some(pacing), Some(now)) = (&mut self.pacing, now) {
+            let due = pacing.due(now);
             self.fan_out_due(due, after);
         }
         let event = match &mut self.pacing {
@@ -625,6 +627,16 @@ impl Topic {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The time, if it matters. The timer is the application's, so nothing may be locked.
+    fn now(&self) -> Option<Instant> {
+        let Settings {
+            min_interval,
+            timer,
+            ..
+        } = &self.settings;
+        min_interval.map(|_| timer.now())
+    }
+
     /// How many members there are for an event. `None` if nobody is to have it, now or later.
     fn members_for(&self, state: &State) -> Result<Option<usize>, Refused> {
         match state.life {
@@ -648,13 +660,14 @@ impl Topic {
                 event.key(key_of)
             }
         };
+        let now = self.now();
         let mut after = After::default();
         let sent = {
             let mut state = self.state();
             let Some(members) = self.members_for(&state)? else {
                 return Ok(0);
             };
-            state.offer(&key, event, &mut after).map(|()| members)
+            state.offer(&key, event, now, &mut after).map(|()| members)
         };
         if after.replaced.is_some() {
             let paced = &self.settings.counts.paced;
@@ -674,11 +687,12 @@ impl Topic {
 
     /// Sends what is due, for the task that waits for it. `None` if nothing is held any more,
     /// and the task is to end. Otherwise it is woken if the time changes.
-    pub(super) fn drive(self: &Arc<Self>, told: Duration, waker: &Waker) -> Option<Wake> {
+    pub(super) fn drive(self: &Arc<Self>, waker: &Waker) -> Option<Wake> {
+        let now = self.now()?;
         let mut after = After::default();
         let wake = {
             let mut state = self.state();
-            let (due, wake) = state.pacing.as_mut()?.drive(told, waker, &mut after);
+            let (due, wake) = state.pacing.as_mut()?.drive(now, waker, &mut after);
             state.fan_out_due(due, &mut after);
             wake
         };

@@ -184,6 +184,9 @@ reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDD
   sent, and why. `stats` counts these too. With `distinct` or `report_skipped`, a field
   without `#[graphql(shared)]` that returns a stream of the hub has an error with the new code
   `SUBSCRIPTION_NOT_SHARED`.
+- `runtime::Timer` has a method `now`, for the clock that the timer waits with. It is that of the
+  system unless an implementation has its own, and `TokioTimer` has that of Tokio, which a test
+  can pause. The interval of a hub is by this clock.
 - `SubscriptionField::shared` and `Field::not_shared` of a dynamic schema, for the same.
 - `ExtensionFactory::event_sharing` returns an `EventSharing`: whether subscribers can share
   events in a schema with this extension, and if so, whether its `resolve` is called once for

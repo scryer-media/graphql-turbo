@@ -99,11 +99,15 @@ impl<T> SharedOptions<T> {
     /// [`Delivery::latest_by_key`]. The default of 0 sends all of them at once.
     ///
     /// The first event goes out as it is sent. Of those that come within the interval after it,
-    /// the newest goes out when the interval is over, and then the next one starts. So the last
-    /// event of all is never lost, and those before it are neither resolved nor kept.
+    /// the newest goes out when the interval is over, and then the next one starts. Those
+    /// before it are neither resolved nor kept. The last event of all goes out, with three
+    /// exceptions: if [`NotSent::TooManyKeys`] gave it back, if the last subscriber leaves while
+    /// it is held and there is no [`replay`](Self::replay), and if the program ends before the
+    /// interval does.
     ///
-    /// The timer of the hub waits for it, in a task that the spawner of the hub starts. A topic
-    /// has one while an event is held back. If the spawner refuses the task or drops it, the
+    /// The timer of the hub waits for it, in a task that the spawner of the hub starts. An
+    /// interval is by the [clock of the timer](crate::runtime::Timer::now). A topic has one task
+    /// while an event is held back. If the spawner refuses the task or drops it, the
     /// events that are held go out at once. So they do when the hub is closed. Without
     /// subscribers they are dropped, unless there is a [`replay`](Self::replay).
     ///
@@ -173,9 +177,11 @@ impl<T> SharedOptions<T> {
     ///
     /// `LAGGED` are those that were no longer kept when the subscriber came to them, see
     /// [`Lag::Skip`]. `CONFLATED` are those for which it got a newer one, see [`Delivery`], and
-    /// `PACED` are those that were replaced within an [interval](Self::min_interval). An event
-    /// from before the client subscribed does not count, nor one whose answer is not sent as
-    /// it is the [same](Self::distinct).
+    /// `PACED` are those that were replaced within an [interval](Self::min_interval).
+    ///
+    /// What was replaced, or let go of, before the client subscribed does not count. An event
+    /// that is held back at that time and replaced after it does. An answer that is not sent as
+    /// it is the [same](Self::distinct) does not count.
     ///
     /// Without this option, an answer says nothing of it, but [`SharedStats`] counts them.
     ///
@@ -246,10 +252,11 @@ impl<T> SharedOptions<T> {
         self
     }
 
-    /// How many topics with subscribers a [`SharedTopics`] may have. A subscription to
-    /// another one fails with the code
-    /// [`TooManySubscriptionTopics`](crate::ErrorCode::TooManySubscriptionTopics). The default
-    /// is 10,000.
+    /// How many topics a [`SharedTopics`] may have. The default is 10,000. These are the ones
+    /// with subscribers, and with [`replay`](Self::replay) also those that keep events for later
+    /// subscribers. If there are as many, one without subscribers makes room for another. If all
+    /// have some, a subscription to another one fails with the code
+    /// [`TooManySubscriptionTopics`](crate::ErrorCode::TooManySubscriptionTopics).
     ///
     /// A client can often subscribe to a topic that nobody sends anything to, and it counts as
     /// well. It is gone with its last subscriber. A WebSocket connection that is in a 32nd of so
@@ -533,6 +540,9 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
 
     /// Subscribes, and has answers together only with subscribers of the same scope. Resolvers
     /// find the scope as data.
+    ///
+    /// Scopes are compared and hashed while the hub is locked. So the `Eq` and `Hash` of a scope
+    /// must not use the hub, nor wait for anything.
     pub fn subscribe_scoped<S>(&self, scope: S) -> SharedStream<T>
     where
         S: Clone + Eq + Hash + Send + Sync + 'static,
@@ -574,6 +584,9 @@ impl<T> Debug for SharedEvents<T> {
 /// topics. The streams of the subscribers end as those of a [`SharedEvents`] do. Topics that a
 /// schema has a clone of have to be closed for that, with [`close`](Self::close), or one of
 /// them with [`close_topic`](Self::close_topic). See the [module](super) for what is shared.
+///
+/// Keys are compared, hashed and copied while all of the topics are locked. So the `Eq`, `Hash`
+/// and `Clone` of a key must not use the topics, nor wait for anything.
 pub struct SharedTopics<K, T> {
     topics: Arc<Handle<K>>,
     events: PhantomData<fn(T)>,
@@ -664,7 +677,8 @@ where
     }
 
     /// Subscribes to a key, and has answers together only with subscribers of the same scope.
-    /// Resolvers find the scope as data.
+    /// Resolvers find the scope as data. As with the key, to compare or hash a scope must not
+    /// use the topics.
     pub fn subscribe_scoped<S>(&self, key: &K, scope: S) -> SharedStream<T>
     where
         S: Clone + Eq + Hash + Send + Sync + 'static,

@@ -297,7 +297,17 @@ let options = SharedOptions::new(32, Lag::Skip)
 let prices = SharedEvents::new(TokioSpawner::current(), TokioTimer::default(), options);
 let subscription = Subscription { prices: prices.clone() };
 let schema = Schema::new(Query, EmptyMutation, subscription).unwrap();
-let send = |symbol, cents| prices.send(Price { symbol, cents }).unwrap();
+// This is what a task that reads the prices from elsewhere does with each of them.
+let send = |symbol, cents| match prices.send(Price { symbol, cents }) {
+    Ok(_) => true,
+    // More than 1,000 symbols within an interval. The next price of this one may do.
+    Err(NotSent::TooManyKeys(price)) => {
+        eprintln!("the price of {} is not sent", price.symbol);
+        true
+    }
+    // The hub was closed, so there is nobody to send to, and the task can end.
+    Err(_) => false,
+};
 
 // Nobody is there yet. The first price of each symbol goes out at once, and is kept.
 send("ABC", 100);
@@ -326,9 +336,11 @@ What an answer says is never changed, and none of this changes who shares it. Fo
 - By default, and with `Delivery::Latest`, a subscriber gets the events in the order in which they are sent.
 - With `latest_by_key`, it gets those of each key in their order. The keys wait in a line, and the subscriber takes the first one for each answer. The keys with events since it took one last go to the end of the line, the one whose newest event is the oldest first. The hub does not know which of them had an event first, as it keeps only the newest event of each key. A key that is in the line keeps its place when there is a newer event of it. So a key with many events does not hold up the others: each is among the next `max_keys` that are taken.
 
-The keys come from your events, so `max_keys` bounds them. If some subscriber has yet to take the events of more keys, the oldest event goes, and `Lag` says what happens to that subscriber. If more keys than that have events within one interval, `send` returns `NotSent::TooManyKeys` with the event, which nobody gets.
+The keys come from your events, so `max_keys` bounds them. If some subscriber has yet to take the events of more keys, the oldest event goes, and `Lag` says what happens to that subscriber. If more keys than that have events within one interval, `send` returns `NotSent::TooManyKeys` with the event, which nobody gets. Log it, or send it again after the interval.
 
-The minimum interval is for all subscribers, and an event that is replaced within it is not even resolved. If the hub is closed, or the runtime drops the task that waits, what is held goes out at once.
+The keys of topics and events, and the scopes, are compared, hashed and copied while the hub is locked. So their `Eq`, `Hash` and `Clone` must not use the hub, nor wait for anything.
+
+The minimum interval is for all subscribers, and an event that is replaced within it is not even resolved. If the hub is closed, or the runtime drops the task that waits, what is held goes out at once. If the last subscriber leaves and there is no `replay`, it is dropped.
 
 With `replay`, a hub keeps its newest event also if nobody is subscribed. A `SharedTopics` then has a topic for each key that you send an event to. These count for `max_topics`, and the ones that were not used for the longest time are forgotten first, never one with subscribers. `close_topic` forgets the event of a key.
 

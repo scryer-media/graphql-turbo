@@ -16,9 +16,9 @@
 //! goes out at once. Of those that come within the interval after it, the newest goes out when
 //! the interval is over, and then the next one starts.
 //!
-//! A time is how long the topic has been there. If a timer is over too early or too late,
-//! nothing goes wrong: [`Pace::due`] looks at the time that it is given. What tells the time and
-//! waits for it is in `drive.rs`.
+//! A time is how long ago the first event was. If a timer is over too early or too late, no
+//! event goes out before its time: [`Pace::due`] looks at the time that it is given, which is
+//! not what the timer waited for. What tells the time and waits for it is in `drive.rs`.
 //!
 //! To send an event is, with the topic locked throughout:
 //!

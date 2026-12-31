@@ -81,7 +81,8 @@ impl<T: Send + Sync + 'static> Delivery<T> {
     /// The function is called once for each event that is sent, however many subscribers there
     /// are, and not at all if there are none and the hub has no
     /// [`replay`](super::SharedOptions::replay). If it panics, so does sending the event, which
-    /// nobody gets. To compare a key must not use the hub.
+    /// nobody gets. Keys are compared and hashed
+    /// while the topic is locked, so their `Eq` and `Hash` must not use the hub.
     pub fn latest_by_key<K, F>(max_keys: usize, key: F) -> Self
     where
         K: Hash + Eq + Send + Sync + 'static,

@@ -628,6 +628,7 @@ fn each_key_has_its_interval() {
     let send = |number| test.prices.send(test.event(number, 1));
     for number in [101, 201, 202, 102, 103] {
         send(number).unwrap();
+        Clock::tick();
     }
     for subscriber in &mut all {
         assert_eq!(subscriber.numbers(), [101, 201]);
@@ -1086,6 +1087,35 @@ fn the_notice_has_the_cause_of_each_event() {
         assert_eq!(one.told(), told(202, &[("LAGGED", 1), ("CONFLATED", 1)]));
         assert_eq!(one.told(), told(401, &[]));
     }
+}
+
+/// A timer whose first time is over at once, and no other one ever.
+#[derive(Clone, Default)]
+struct TooEarly(Arc<Mutex<Vec<Duration>>>);
+
+impl Timer for TooEarly {
+    fn delay(&self, duration: Duration) -> futures_util::future::BoxFuture<'static, ()> {
+        let mut asked = self.0.lock().unwrap();
+        asked.push(duration);
+        match asked.len() {
+            1 => Box::pin(std::future::ready(())),
+            _ => Box::pin(std::future::pending()),
+        }
+    }
+}
+
+/// What the timer says is only that it is time to look.
+#[test]
+fn a_timer_that_is_too_early_lets_nothing_out() {
+    let timer = TooEarly::default();
+    let test = Test::with(Tasks, timer.clone(), latest().min_interval(INTERVAL));
+    let mut subscriber = test.subscribe(GROUPED);
+    test.prices.send(test.event(1, 1)).unwrap();
+    test.prices.send(test.event(2, 1)).unwrap();
+    assert_eq!(subscriber.numbers(), [1]);
+    let asked = timer.0.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().all(|it| *it > INTERVAL / 2 && *it <= INTERVAL));
 }
 
 #[test]
