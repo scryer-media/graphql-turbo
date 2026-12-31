@@ -243,7 +243,7 @@ impl Query {
         Thing { id }
     }
 
-    #[graphql(entity, batch)]
+    #[graphql(entity, batch, guard = r#"Ask("own")"#)]
     async fn stocks(
         &self,
         ctx: &Context<'_>,
@@ -593,7 +593,8 @@ async fn a_resolver_for_an_entity() {
     assert!(!schema.sdl().contains("Hidden"));
 }
 
-/// Each guard is asked once for the call, for all representations that the resolver gets.
+/// Each guard is asked once for the call. That of an input field refuses the representations
+/// that give the field, as it does for a resolver that takes one of them.
 #[tokio::test]
 async fn a_resolver_for_many_entities() {
     async fn entities(representations: &str, refuses: &'static str) -> (Vec<String>, Response) {
@@ -622,16 +623,19 @@ async fn a_resolver_for_many_entities() {
     };
 
     let nothing_guarded = r#"{ __typename: "Stock", id: "a", filter: { name: "b" } }"#;
-    let (log, response) = entities(nothing_guarded, "").await;
-    assert_eq!(response.errors, []);
-    assert_eq!(log, ["ask type", "resolve"]);
+    // It is not asked, so it cannot refuse.
+    for refuses in ["", "secret"] {
+        let (log, response) = entities(nothing_guarded, refuses).await;
+        assert_eq!(response.errors, []);
+        assert_eq!(log, ["ask type", "ask own", "resolve"]);
+    }
 
     // `Hidden` is not in the schema, `Filter` is.
     let three = r#"
         { __typename: "Stock", id: "a" }
         { __typename: "Stock", id: "b", filter: { secret: true }, hidden: { region: "x" } }
         { __typename: "Stock", id: "c", filter: { secret: true }, hidden: { region: "y" } }"#;
-    let all = ["ask type", "ask secret", "ask hidden", "resolve"];
+    let all = ["ask type", "ask secret", "ask hidden", "ask own", "resolve"];
     let (log, response) = entities(three, "").await;
     assert_eq!(response.errors, []);
     assert_eq!(
@@ -641,18 +645,69 @@ async fn a_resolver_for_many_entities() {
     assert_eq!(log, all);
     for (asked, refuses) in [(2, "secret"), (3, "hidden")] {
         let (log, response) = entities(three, refuses).await;
+        assert_eq!(log, [&all[..asked], &all[3..]].concat());
+        assert_eq!(
+            response.data,
+            value!({ "_entities": [{ "id": "a" }, null, null] })
+        );
+        let message = format!("no {refuses}");
+        assert_eq!(paths(&response), [1, 2].map(|index| at(index, &message)));
+    }
+    // Those that are for the whole call.
+    for (asked, refuses) in [(1, "type"), (4, "own")] {
+        let (log, response) = entities(three, refuses).await;
         assert_eq!(log, all[..asked]);
         assert_eq!(response.data, value!({ "_entities": [null, null, null] }));
         let message = format!("no {refuses}");
         assert_eq!(paths(&response), [0, 1, 2].map(|index| at(index, &message)));
     }
 
+    // The one in the middle is left out, and each of the others has the value that is its own.
+    let each_another = r#"
+        { __typename: "Stock", id: "a", hidden: { region: "x" } }
+        { __typename: "Stock", id: "b", hidden: { inner: { secret: true } } }
+        { __typename: "Stock", id: "c", filter: { most: 1 } }"#;
+    for (refuses, data, refused) in [
+        (
+            "hidden",
+            value!({ "_entities": [null, { "id": "b" }, { "id": "c" }] }),
+            0,
+        ),
+        (
+            "secret",
+            value!({ "_entities": [{ "id": "a" }, null, { "id": "c" }] }),
+            1,
+        ),
+        (
+            "many",
+            value!({ "_entities": [{ "id": "a" }, { "id": "b" }, null] }),
+            2,
+        ),
+    ] {
+        let (log, response) = entities(each_another, refuses).await;
+        let asked = ["type", "hidden", "secret", "many", "own"];
+        let mut expected = asked.map(|name| format!("ask {name}")).to_vec();
+        expected.push("resolve".to_owned());
+        assert_eq!(log, expected);
+        assert_eq!(response.data, data);
+        assert_eq!(paths(&response), [at(refused, &format!("no {refuses}"))]);
+    }
+
+    // With none left the resolver does not run.
+    let both = r#"
+        { __typename: "Stock", id: "a", filter: { secret: true } }
+        { __typename: "Stock", id: "b", filter: { secret: false } }"#;
+    let (log, response) = entities(both, "secret").await;
+    assert_eq!(log, ["ask type", "ask secret"]);
+    assert_eq!(response.data, value!({ "_entities": [null, null] }));
+    assert_eq!(paths(&response), [0, 1].map(|index| at(index, "no secret")));
+
     // The resolver does not get the second one, so what that has is not asked for.
     let one_is_wrong = r#"
         { __typename: "Stock", id: "a" }
         { __typename: "Stock", id: {}, filter: { secret: true }, hidden: { region: "x" } }"#;
     let (log, response) = entities(one_is_wrong, "secret").await;
-    assert_eq!(log, ["ask type", "resolve"]);
+    assert_eq!(log, ["ask type", "ask own", "resolve"]);
     assert_eq!(
         response.data,
         value!({ "_entities": [{ "id": "a" }, null] })

@@ -118,8 +118,8 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
 - `#[graphql(entity, batch)]`: one call of an entity resolver for all representations of a
   request that it can take. Each argument is a `Vec` of keys, and it returns a `Vec` with a
   value for each. An entity that is not found, or that has an error, is `null` on its own.
-  Guards are asked once for the call, also those of the input fields that a representation
-  gives: one that refuses is the error of all entities of the call.
+  Guards are asked once for the call. That of the resolver or its type is for all entities of
+  the call, and that of an input field for those whose representations give the field.
 
 #### Subscriptions and dynamic schemas
 

@@ -10,9 +10,9 @@ use std::{collections::VecDeque, pin::Pin};
 use graphql_turbo_value::Value as Literal;
 
 use crate::{
-    Context, Name, Result, ServerResult, Value,
+    Context, Name, Result, ServerError, ServerResult, Value,
     context::QueryEnv,
-    hash::{HashSet, IndexMap},
+    hash::{HashMap, HashSet, IndexMap},
     registry::{GuardedInputs, InputGuard, InputGuards, MetaInputValue, MetaTypeName, Text},
     resolver_utils::Call,
 };
@@ -236,49 +236,96 @@ pub(crate) fn guard_subscription<'a>(ctx: &'a Context<'a>) -> Option<Asks<'a>> {
     ask(finder.finish(), ctx)
 }
 
-/// Asks the guards for what the representations of an entity have that one call of a resolver
-/// takes, each once. They do not say which resolver they are for, so that what any of them
+/// The guards for what a representation of an entity has that a resolver takes, each once and
+/// with its place. They do not say which resolver they are for, so that what any of them
 /// takes is guarded.
-pub(super) fn guard_entities<'a>(
-    ctx: &'a Context<'a>,
+fn entity_guards(
+    ctx: &Context<'_>,
     typename: &str,
-    representations: impl Iterator<Item = &'a IndexMap<Name, Value>> + Clone,
-) -> Option<Asks<'a>> {
+    params: &IndexMap<Name, Value>,
+) -> Vec<(usize, InputGuard)> {
     let guards = &ctx.schema_env.registry.input_guards;
     let mut finder = Finder::new(ctx.query_env, guards);
     let mut unlisted = Vec::new();
     for (name, ty) in guards.of_entity(typename) {
-        let mut values = representations
-            .clone()
-            .filter_map(|params| params.get(&**name));
+        let Some(value) = params.get(&**name) else {
+            continue;
+        };
         if let Some(fields) = guards.of_type(ty) {
-            for value in values {
-                finder.add(Given::Value(value), None, Some(fields));
-            }
-        } else if let Some(first) = values.next()
-            && let Some(guards) = guards.of_unlisted(ty)
-        {
-            let values: Vec<_> = std::iter::once(first).chain(values).collect();
-            unlisted.push((ty, guards, values));
+            finder.add(Given::Value(value), None, Some(fields));
+        } else if let Some(guards) = guards.of_unlisted(ty) {
+            unlisted.push((ty, guards, value));
         }
     }
-    let found = finder.finish();
-    if unlisted.is_empty() {
-        return ask(found, ctx);
-    }
-    Some(Box::pin(async move {
-        if let Some(asks) = ask(found, ctx) {
-            asks.await?;
-        }
-        for (ty, guards, values) in unlisted {
-            let mut finder = Finder::new(ctx.query_env, &guards);
-            for value in values {
-                finder.add(Given::Value(value), None, guards.of_type(ty));
+    // They are not of the schema, but of what is behind the `Arc`.
+    let keep = |guard: &InputGuard| (place_of(guard), guard.clone());
+    let mut found: Vec<_> = finder.finish().into_iter().map(keep).collect();
+    for (ty, guards, value) in unlisted {
+        let mut finder = Finder::new(ctx.query_env, &guards);
+        finder.add(Given::Value(value), None, guards.of_type(ty));
+        for (place, guard) in finder.finish().into_iter().map(keep) {
+            if !found.iter().any(|(other, _)| *other == place) {
+                found.push((place, guard));
             }
-            for guard in finder.finish() {
+        }
+    }
+    found
+}
+
+/// Asks the guards for what a representation of an entity has that a resolver takes.
+pub(super) fn guard_entity<'a>(
+    ctx: &'a Context<'a>,
+    typename: &str,
+    params: &IndexMap<Name, Value>,
+) -> Option<Asks<'a>> {
+    let guards = entity_guards(ctx, typename, params);
+    (!guards.is_empty()).then(|| -> Asks<'a> {
+        Box::pin(async move {
+            for (_, guard) in guards {
                 Call::check(guard.check(ctx)).wait(ctx).await?;
             }
+            Ok(())
+        })
+    })
+}
+
+type AsksEach<'a> = Pin<Box<dyn Future<Output = Vec<(usize, ServerError)>> + Send + 'a>>;
+
+/// The same for the numbered representations that one call of a resolver takes: which of them
+/// are refused, each with the error of the first of its guards that does not agree. A guard
+/// sees the context and not the value, so it is asked once for all that have its field.
+pub(super) fn guard_each_entity<'a>(
+    ctx: &'a Context<'a>,
+    typename: &str,
+    representations: impl Iterator<Item = (usize, &'a IndexMap<Name, Value>)>,
+) -> Option<AsksEach<'a>> {
+    let guards = representations.map(|(at, params)| (at, entity_guards(ctx, typename, params)));
+    let guards: Vec<_> = guards.filter(|(_, guards)| !guards.is_empty()).collect();
+    if guards.is_empty() {
+        return None;
+    }
+    Some(Box::pin(async move {
+        let mut refused = Vec::new();
+        // What each that was asked said, by its place.
+        let mut said: HashMap<usize, Option<ServerError>> = HashMap::default();
+        for (at, guards) in guards {
+            for (place, guard) in guards {
+                let error = match said.get(&place) {
+                    Some(error) => error.clone(),
+                    None => {
+                        let error = Call::check(guard.check(ctx)).wait(ctx).await.err();
+                        // Each has it at its own path.
+                        let error = error.map(|error| error.with_path(Vec::new()));
+                        said.insert(place, error.clone());
+                        error
+                    }
+                };
+                if let Some(error) = error {
+                    refused.push((at, error));
+                    break;
+                }
+            }
         }
-        Ok(())
+        refused
     }))
 }

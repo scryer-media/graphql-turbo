@@ -15,7 +15,7 @@ use std::{
 
 use super::{
     container::{OBJECT_GUARD, ObjectRef, ask_guards},
-    input_guards::guard_entities,
+    input_guards::guard_each_entity,
     object::find_entity_params,
     output::{Call, Returned},
     rows::batch_values,
@@ -283,23 +283,25 @@ impl<'a> Batch<'a> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Calls the resolver with all that it can read.
-    async fn ask(&self, ctx: &'a Context<'a>) -> Answer<'a> {
-        let mut batch = EntityBatch::new(self.params.clone());
-        let object = self.object;
+    /// Reads the arguments for the representations of `batch`, and makes the call with those
+    /// that can be read. The other is whether the guard of the object is asked before.
+    fn call(&self, batch: &mut EntityBatch<'a>, ctx: &'a Context<'a>) -> (Call<'a>, bool) {
         let mut guarded = false;
         let call = Call::holding(ctx, || {
-            let found = object.batch_entities(ctx, self.key.1, &mut batch);
+            let found = self.object.batch_entities(ctx, self.key.1, batch);
             found.map_or_else(Call::none, |(call, by_object)| {
                 guarded = by_object;
                 call
             })
         });
-        let returned = if batch.is_empty() {
-            Ok(Returned::view(super::View::null()))
-        } else {
-            self.called(guarded, &batch.places, call, ctx).await
-        };
+        (call, guarded)
+    }
+
+    /// Calls the resolver with all that it can read, but for what a guard refuses.
+    async fn ask(&self, ctx: &'a Context<'a>) -> Answer<'a> {
+        let mut batch = EntityBatch::new(self.params.clone());
+        let (call, guarded) = self.call(&mut batch, ctx);
+        let returned = self.called(&mut batch, call, guarded, ctx).await;
         Answer {
             places: batch.places,
             accepted: batch.accepted,
@@ -309,25 +311,63 @@ impl<'a> Batch<'a> {
     }
 
     /// Waits for the resolver, once the guard of its object has agreed, and those of the
-    /// input fields that the representations have which it gets.
+    /// input fields that the representations have which it gets. A representation that has a
+    /// field whose guard refuses is refused alone, as if it was the only one.
     async fn called(
         &self,
+        batch: &mut EntityBatch<'a>,
+        mut call: Call<'a>,
         guarded: bool,
-        places: &[Result<usize, ServerError>],
-        call: Call<'a>,
         ctx: &'a Context<'a>,
     ) -> ServerResult<Returned<'a>> {
+        if batch.is_empty() {
+            return Ok(Returned::view(super::View::null()));
+        }
         if guarded {
             let guard = self.object.table().object_guard;
             let guards = Guards::new(guard, Asked::No, Asked::No);
             ask_guards(self.object, OBJECT_GUARD, guards, false, None, ctx).await?;
         }
-        let of_call = self.params.iter().zip(places);
-        let of_call = of_call.filter_map(|(params, place)| place.is_ok().then_some(*params));
-        if let Some(asks) = guard_entities(ctx, self.typename, of_call) {
-            asks.await?;
+        let of_call = self.params.iter().zip(&batch.places).enumerate();
+        let of_call =
+            of_call.filter_map(|(at, (params, place))| place.is_ok().then_some((at, *params)));
+        if let Some(asks) = guard_each_entity(ctx, self.typename, of_call) {
+            let refused = asks.await;
+            if !refused.is_empty() {
+                // What was read for the others is in one list with what is refused.
+                drop(call);
+                call = self.call_without(refused, batch, ctx);
+                if batch.is_empty() {
+                    return Ok(Returned::view(super::View::null()));
+                }
+            }
         }
         call.wait(ctx).await
+    }
+
+    /// Makes the call again, for the representations that are left once these are refused.
+    #[cold]
+    fn call_without(
+        &self,
+        refused: Vec<(usize, ServerError)>,
+        batch: &mut EntityBatch<'a>,
+        ctx: &'a Context<'a>,
+    ) -> Call<'a> {
+        for (at, error) in refused {
+            if let Some(place) = batch.places.get_mut(at) {
+                *place = Err(error);
+            }
+        }
+        let left = self.params.iter().zip(&batch.places);
+        let left = left.filter_map(|(params, place)| place.is_ok().then_some(*params));
+        let mut again = EntityBatch::new(left.collect());
+        let (call, _) = self.call(&mut again, ctx);
+        batch.accepted = again.accepted;
+        let left = batch.places.iter_mut().filter(|place| place.is_ok());
+        for (place, now) in left.zip(again.places) {
+            *place = now;
+        }
+        call
     }
 }
 

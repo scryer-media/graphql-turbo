@@ -102,7 +102,8 @@ The schema is the same as with `async fn find_user(&self, id: ID)`.
 - It returns a `Vec`, or a `Result` of one, with exactly one value for each representation. `None` is an entity that was not found.
 - A `Vec<Result<T>>` gives single entities an error. If the resolver itself fails, each of its entities has the error.
 - A representation with a key that cannot be read is `null` with an error, and the resolver gets the others.
-- A guard is asked once for the call. If its expression mentions an argument, that is the `Vec`. So are [those of input fields](field_guard.md#the-fields-of-an-input-object) that one of its representations gives: if one refuses, each entity of the call has the error.
+- A guard is asked once for the call. If its expression mentions an argument, that is the `Vec`. If it refuses, each entity of the call has the error.
+- The guard of an [input field](field_guard.md#the-fields-of-an-input-object) is asked once for the call as well, if one of its representations gives the field. If it refuses, each of these is `null` with the error, and the resolver gets the others.
 - It can be next to resolvers for one entity. The one with the most keys that a representation has is called, as always.
 
 ### Defining a compound primary key
