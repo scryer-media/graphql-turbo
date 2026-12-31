@@ -257,9 +257,9 @@ struct Keep {
 impl Keep {
     /// A method, so that the work has all of it.
     fn set(&mut self, payload: &Payload) {
-        self.outcome = Outcome {
+        self.outcome = Outcome::Answer {
             bytes: payload.bytes(),
-            has_failed: payload.has_errors(),
+            has_errors: payload.has_errors(),
         };
     }
 }
@@ -1131,10 +1131,7 @@ impl Joined {
                     topic: Arc::downgrade(&self.topic),
                     number,
                     group: id,
-                    outcome: Outcome {
-                        bytes: 0,
-                        has_failed: true,
-                    },
+                    outcome: Outcome::Failed,
                 };
                 let connection = self.connection.as_ref();
                 let spawner = &settings.spawner;

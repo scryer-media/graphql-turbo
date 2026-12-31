@@ -52,7 +52,8 @@ struct Slot {
     left: usize,
     /// `None` if no member asked for it yet, or if there was no room to keep it.
     resolution: Option<Arc<Resolution>>,
-    /// The answer is not one for those who come later.
+    /// The answer is not one for those who come later. It is `false` without a resolution, and
+    /// for one that is not done.
     has_failed: bool,
 }
 
@@ -76,20 +77,28 @@ impl Slot {
     }
 
     fn release(&mut self, number: u64, answers: &mut Answers, dropped: &mut Dropped) {
-        if let Some(resolution) = self.resolution.take() {
+        if let Some(resolution) = self.forget() {
             answers.remove(self.answer(number));
             dropped.resolutions.push(resolution);
         }
+    }
+
+    /// The next one to ask has it resolved, of which nothing is known then.
+    fn forget(&mut self) -> Option<Arc<Resolution>> {
+        self.has_failed = false;
+        self.resolution.take()
     }
 }
 
 /// How an event was resolved for a group.
 #[derive(Clone, Copy)]
-pub(super) struct Outcome {
-    /// How long the answer is.
-    pub(super) bytes: usize,
-    /// There is no answer, or one with errors.
-    pub(super) has_failed: bool,
+pub(super) enum Outcome {
+    /// There is no answer, and to resolve the event again is not to be tried.
+    Failed,
+    Answer {
+        bytes: usize,
+        has_errors: bool,
+    },
 }
 
 impl Entry {
@@ -551,6 +560,9 @@ impl Events {
     /// Takes note of what an event came to for a group. If the answers are too long together,
     /// some of them go, see [`Answers`], and maybe this one. Who waits for it already has it in
     /// any case.
+    ///
+    /// That there is no answer has no length, and stays for as long as someone has yet to take
+    /// the event: what a resolver did before it panicked must not be done again.
     pub(super) fn resolved(
         &mut self,
         number: u64,
@@ -564,26 +576,37 @@ impl Events {
         let Some(slot) = entry.slot(group) else {
             return;
         };
-        slot.has_failed = outcome.has_failed;
-        if slot.left == 0 && outcome.has_failed {
-            // It is only for those who wait for it now.
-            dropped.resolutions.extend(slot.resolution.take());
-        }
         if slot.resolution.is_none() {
             return;
         }
+        slot.has_failed = match outcome {
+            Outcome::Failed => true,
+            Outcome::Answer { has_errors, .. } => has_errors,
+        };
+        if slot.left == 0 && slot.has_failed {
+            // It is only for those who wait for it now.
+            dropped.resolutions.extend(slot.forget());
+            return;
+        }
         let answer = slot.answer(number);
-        let mut too_long = match self.answers.add(answer, outcome.bytes) {
+        let Outcome::Answer { bytes, .. } = outcome else {
+            return;
+        };
+        let mut too_long = match self.answers.add(answer, bytes) {
             true => self.answers.too_long(),
             false => Some(answer),
         };
-        while let Some(AnswerOf { group, event }) = too_long {
-            let slot = self.get(event).and_then(|entry| entry.slot(group));
-            dropped
-                .resolutions
-                .extend(slot.and_then(|slot| slot.resolution.take()));
+        while let Some(answer) = too_long {
+            self.forget(answer, dropped);
             too_long = self.answers.too_long();
         }
+    }
+
+    /// Lets go of an answer that is not counted any more.
+    fn forget(&mut self, answer: AnswerOf, dropped: &mut Dropped) {
+        let slot = self.get(answer.event);
+        let slot = slot.and_then(|entry| entry.slot(answer.group));
+        dropped.resolutions.extend(slot.and_then(Slot::forget));
     }
 
     /// Nobody comes later, so what all members have taken is not kept any more.
@@ -638,7 +661,7 @@ impl Entry {
         if slot.left > 0 || (keeps && !slot.has_failed) {
             return None;
         }
-        Some((slot.resolution.take()?, slot.group))
+        Some((slot.forget()?, slot.group))
     }
 }
 

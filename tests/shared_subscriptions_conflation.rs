@@ -1019,6 +1019,30 @@ fn the_oldest_answers_go_if_they_are_too_long() {
     assert_eq!(test.prices.stats().events_lagged, 0);
 }
 
+/// An answer that has errors is not for those who come later. The next one of the event is, for
+/// as long as it is not known to have some too.
+#[test]
+fn who_comes_later_waits_for_the_work_that_is_done_again() {
+    let test = Test::new(by_key(10).replay().max_bytes(200));
+    let query = "subscription { price { cents later text } }";
+    let (mut quick, mut slow) = (test.subscribe(query), test.subscribe(query));
+    for (number, cents) in [(101, -1), (201, 1), (301, 1)] {
+        test.gate.add_permits(1);
+        test.prices.send(test.event(number, cents)).unwrap();
+        assert!(quick.next().is_some());
+    }
+    test.take_calls();
+    // The answer to the first event is gone, and nobody else has yet to take it.
+    assert_eq!(slow.next(), None);
+    let mut later = test.start(query);
+    assert_eq!(later.next(), None);
+    assert_eq!(test.take_calls(), [101, 101]);
+    test.gate.add_permits(1);
+    let answer = slow.next().unwrap();
+    assert!(answer.contains("no price"), "{answer}");
+    assert_eq!(later.next().unwrap(), answer);
+}
+
 /// What one subscriber remembers of its answers does not make another one forget its own.
 #[test]
 fn long_answers_of_one_group_do_not_repeat_those_of_another() {
