@@ -8,7 +8,10 @@
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -1175,6 +1178,33 @@ fn an_event_that_meets_the_end_is_given_back() {
         sent => panic!("{sent:?}"),
     }
     assert!(subscriber.next().now_or_never().unwrap().is_none());
+}
+
+/// A topic can end between two looks at it, and the event goes to the one that there is then. It
+/// is the same event, whose key is known.
+#[test]
+fn the_key_of_an_event_is_asked_for_once() {
+    type Prices = SharedTopics<i32, i32>;
+    let topics = Arc::new(std::sync::OnceLock::<Prices>::new());
+    let member = Arc::new(Mutex::new(None));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (all, last, count) = (topics.clone(), member.clone(), asked.clone());
+    let key = move |_: &i32| {
+        count.fetch_add(1, Ordering::Relaxed);
+        // The last subscriber leaves, and another one comes.
+        drop(last.lock().unwrap().take());
+        *last.lock().unwrap() = Some(all.get().unwrap().subscribe(&1));
+        0
+    };
+    let options = SharedOptions::new(1, Lag::Skip).delivery(Delivery::latest_by_key(1, key));
+    topics.set(Prices::new(Tasks, NoTimer, options)).unwrap();
+    let topics = topics.get().unwrap();
+    *member.lock().unwrap() = Some(topics.subscribe(&1));
+    assert_eq!(topics.send(&1, 7).unwrap().subscribers(), 1);
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    let mut member = member.lock().unwrap().take().unwrap();
+    let event = member.next().now_or_never().unwrap().unwrap().unwrap();
+    assert_eq!(*event, 7);
 }
 
 #[test]

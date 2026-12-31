@@ -714,15 +714,23 @@ impl Topic {
     }
 
     /// Sends an event, and says how many members there are.
-    pub(super) fn send(self: &Arc<Self>, event: &mut dyn Unsent) -> Result<usize, Refused> {
+    ///
+    /// `known` is the key of the event once that is known. It is for those who send the same
+    /// event to another topic if this one is [gone](Refused::Gone).
+    pub(super) fn send(
+        self: &Arc<Self>,
+        event: &mut dyn Unsent,
+        known: &mut Option<ConflationKey>,
+    ) -> Result<usize, Refused> {
         // Before the topic is locked, as this is code of the application.
-        let key = match self.settings.mode.key_of() {
-            None => ConflationKey::WHOLE_TOPIC,
-            Some(key_of) => {
+        let key = match (self.settings.mode.key_of(), &*known) {
+            (None, _) => ConflationKey::WHOLE_TOPIC,
+            (Some(_), Some(key)) => key.clone(),
+            (Some(key_of), None) => {
                 if self.members_for(&self.state())?.is_none() {
                     return Ok(0);
                 }
-                event.key(key_of)
+                known.insert(event.key(key_of)).clone()
             }
         };
         let now = self.now();
@@ -1634,7 +1642,7 @@ mod tests {
         let options = SharedOptions::new(8, Lag::Skip).max_topics(1).replay();
         let topics = topics(options);
         let sent = |key| topics.get(&key).ok().flatten();
-        let sent = |key| sent(key).map(|topic| topic.send(&mut Some(7_u8)).ok());
+        let sent = |key| sent(key).map(|topic| topic.send(&mut Some(7_u8), &mut None).ok());
         assert_eq!(sent(1), Some(Some(0)));
         let (found, _) = topics.get_or_add(&1).unwrap();
         // Another subscriber leaves meanwhile, so it seems that there is none.
@@ -1658,7 +1666,7 @@ mod tests {
         let topics = topics(SharedOptions::new(8, Lag::Skip).max_topics(100).replay());
         for key in 0..100 {
             let topic = topics.get(&key).ok().flatten().unwrap();
-            assert_eq!(topic.send(&mut Some(7_u8)).ok(), Some(0));
+            assert_eq!(topic.send(&mut Some(7_u8), &mut None).ok(), Some(0));
         }
         let mut members = Vec::from_iter((100..200).map(|key| topics.subscribe(&key, &scope)));
         let counts = || {
@@ -1715,7 +1723,7 @@ mod tests {
         poll(&mut members[6]);
         assert_eq!(topic.state().waiting.len(), 4);
         for _ in 0..2 {
-            assert_eq!(topic.send(&mut Some(7_u8)).ok(), Some(4));
+            assert_eq!(topic.send(&mut Some(7_u8), &mut None).ok(), Some(4));
         }
         let woken = members
             .iter()

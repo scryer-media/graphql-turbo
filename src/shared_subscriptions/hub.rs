@@ -178,7 +178,9 @@ impl<T> SharedOptions<T> {
     /// ```
     ///
     /// `LAGGED` are those that were no longer kept when the subscriber came to them, see
-    /// [`Lag::Skip`]. `CONFLATED` are those for which it got a newer one, see [`Delivery`], and
+    /// [`Lag::Skip`]. If a subscriber has lost more keys than `max_keys`, this can be more than
+    /// there were, as some of those that were replaced are among them, and never less. `CONFLATED`
+    /// are those for which it got a newer one, see [`Delivery`], and
     /// `PACED` are those that were replaced within an [interval](Self::min_interval).
     ///
     /// What was replaced, or let go of, before the client subscribed does not count. An event
@@ -529,7 +531,7 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     /// The hub is closed, or the event has one key too many. The error has the event.
     pub fn send(&self, event: T) -> Result<Sent, NotSent<T>> {
         let mut event = Some(event);
-        let sent = self.hub.0.send(&mut event);
+        let sent = self.hub.0.send(&mut event, &mut None);
         outcome(sent, event)
     }
 
@@ -643,12 +645,12 @@ where
     /// All of the topics are closed, also if that was done while the event was sent, or the event
     /// has one key too many of [`Delivery::latest_by_key`]. The error has the event.
     pub fn send(&self, key: &K, event: T) -> Result<Sent, NotSent<T>> {
-        let mut event = Some(event);
+        let (mut event, mut of_event) = (Some(event), None);
         loop {
             let sent = match self.topics.0.get(key) {
                 Err(Closed) => Err(Refused::Closed),
                 Ok(None) => Ok(0),
-                Ok(Some(topic)) => match topic.send(&mut event) {
+                Ok(Some(topic)) => match topic.send(&mut event, &mut of_event) {
                     // Its last subscriber left after it was found. There may be another one.
                     Err(Refused::Gone) => continue,
                     // Only this one was, by `close_topic`. To whom it was sent is over. If all

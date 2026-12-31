@@ -98,7 +98,10 @@ pub trait Timer: Send + Sync + 'static {
     /// test has a clock of its own, this has to be the same one.
     ///
     /// The [interval](crate::SharedOptions::min_interval) of a hub is by this clock, so an event
-    /// that is held does not go out because a delay was over too early.
+    /// that is held does not go out because a delay was over too early. **A timer with a clock of
+    /// its own that does not have this method** is asked for another delay each time that one is
+    /// over, until the interval has passed by the clock of the system. The event goes out only
+    /// then, whatever the other clock says.
     fn now(&self) -> Instant {
         Instant::now()
     }

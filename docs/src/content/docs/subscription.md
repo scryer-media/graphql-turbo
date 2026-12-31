@@ -362,7 +362,7 @@ With `replay`, a hub keeps its newest event also if nobody is subscribed. A `Sha
 }
 ```
 
-The causes are `LAGGED` for events that were no longer kept, `CONFLATED` for those that a newer one replaced before the subscriber was ready, and `PACED` for those within an interval.
+The causes are `LAGGED` for events that were no longer kept, `CONFLATED` for those that a newer one replaced before the subscriber was ready, and `PACED` for those within an interval. If a subscriber has lost more keys than `max_keys`, `LAGGED` can count some that were replaced, so it may be too high, but it is never too low.
 
 **With `distinct` or `report_skipped`, each field that returns a stream of the hub needs `#[graphql(shared)]`**, as only such a field has answers of the hub. Another field has the error `SUBSCRIPTION_NOT_SHARED` in place of events, and so has code of yours that reads a stream of the hub itself. The other options hold for any stream of the hub.
 
