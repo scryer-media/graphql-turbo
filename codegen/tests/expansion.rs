@@ -647,3 +647,20 @@ fn the_type_of_a_variant_can_come_from_a_macro() {
         );
     }
 }
+
+/// A suffix is part of a name in the expansion, and nothing more.
+#[test]
+fn a_suffix_makes_no_code() {
+    let of =
+        |kind, attribute: &str, item: &str| text(kind, &format!("#[graphql({attribute})] {item}"));
+    for (kind, item) in [
+        (MacroKind::InputObject, "struct A { a: i32 }"),
+        (MacroKind::OneofObject, "enum A { B(i32) }"),
+    ] {
+        assert_eq!(
+            of(kind, "input_name_suffix = \"In\"", item),
+            of(kind, "input_name = \"AIn\"", item),
+            "{kind:?}"
+        );
+    }
+}

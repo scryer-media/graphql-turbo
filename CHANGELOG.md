@@ -33,6 +33,11 @@ Nothing in this version asks an application on 2.0.0 for a change.
   `Error::from_std()` makes an `Error` of a standard error, whose source is then that of the
   `StdError` too. For an error that came from `?`, `StdError::with_source_as` says of which
   type the source is.
+- `#[graphql(input_name_suffix = "Input")]` names an input object by its name as an output and a
+  suffix, where `input_name` gives the whole name: for `InputObject` and `OneofObject`, also
+  with `SimpleObject`, `Union` or `Interface` on the same type, and in a `concrete`. On a
+  generic type it is for every `concrete` that says nothing else. Both at once are a compile
+  error.
 
 ## [2.0.0]
 

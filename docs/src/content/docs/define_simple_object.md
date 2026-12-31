@@ -60,6 +60,18 @@ struct MyObj {
 }
 ```
 
+`input_name_suffix` does the same with a suffix on the name of the object, here `PlaceInput`:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject, InputObject)]
+#[graphql(input_name_suffix = "Input")]
+struct Place {
+    x: i32,
+}
+```
+
 ## Flatten fields
 
 `#[graphql(flatten)]` puts the fields of another object in the place of a field:

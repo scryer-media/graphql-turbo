@@ -60,6 +60,18 @@ struct MyObj {
 }
 ```
 
+`input_name_suffix` 则在对象的名称后加上后缀，这里是 `PlaceInput`：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject, InputObject)]
+#[graphql(input_name_suffix = "Input")]
+struct Place {
+    x: i32,
+}
+```
+
 ## 展开字段
 
 `#[graphql(flatten)]` 用另一个对象的字段代替该字段：

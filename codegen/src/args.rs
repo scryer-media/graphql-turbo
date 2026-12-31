@@ -110,6 +110,7 @@ attributes! {
     }
     one {
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         bounds: GenericParamList,
     }
 }
@@ -252,6 +253,7 @@ attributes! {
         resolvability("unresolvable"): Resolvability,
         // for InputObject
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         guard: Option<Expr>,
         crate_path("crate"): Option<Path>,
     }
@@ -274,7 +276,7 @@ impl SimpleObject {
         let field = all.fields.iter().find(reads);
         field.and_then(|field| field.ident.as_ref()).or(for_input(
             &self.ident,
-            &self.input_name,
+            self.input_name.is_some() || self.input_name_suffix.is_some(),
             &self.concretes,
         ))
     }
@@ -283,12 +285,54 @@ impl SimpleObject {
 /// The type, if a name is given to it as an input type.
 fn for_input<'a>(
     ident: &'a Ident,
-    input_name: &Option<String>,
+    is_named: bool,
     concretes: &[ConcreteType],
 ) -> Option<&'a Ident> {
-    let mut concretes = concretes.iter();
-    let named = input_name.is_some() || concretes.any(|concrete| concrete.input_name.is_some());
+    let named = is_named || concretes.iter().any(ConcreteType::is_for_input);
     named.then_some(ident)
+}
+
+/// The name of a type as an input type: `input_name`, or `name` with the suffix, if one of
+/// these is given.
+pub fn input_name(
+    input_name: Option<&String>,
+    suffix: Option<&LitStr>,
+    name: impl FnOnce() -> String,
+) -> syn::Result<String> {
+    match (input_name, suffix) {
+        (Some(_), Some(suffix)) => Err(syn::Error::new_spanned(
+            suffix,
+            "`input_name` is the whole name, so `input_name_suffix` cannot be there as well.",
+        )),
+        (Some(name), None) => Ok(name.clone()),
+        (None, Some(suffix)) => Ok(name() + &suffix.value()),
+        (None, None) => Ok(name()),
+    }
+}
+
+/// Refuses a suffix for a name that only the type knows.
+pub fn refuse_suffix_of_name_type(name_type: bool, suffix: Option<&LitStr>) -> syn::Result<()> {
+    match suffix.filter(|_| name_type) {
+        Some(suffix) => Err(syn::Error::new_spanned(
+            suffix,
+            "With `name_type` the name is that of `TypeName`, which has no suffix.",
+        )),
+        None => Ok(()),
+    }
+}
+
+impl ConcreteType {
+    /// Whether it has something that only the derive macro of an input object reads.
+    pub fn is_for_input(&self) -> bool {
+        self.input_name.is_some() || self.input_name_suffix.is_some()
+    }
+
+    /// Its name as an input type. The `suffix` is that of the generic type.
+    pub fn name_as_input(&self, suffix: Option<&LitStr>) -> syn::Result<String> {
+        let own = self.input_name_suffix.as_ref();
+        let suffix = own.or(suffix.filter(|_| self.input_name.is_none()));
+        input_name(self.input_name.as_ref(), suffix, || self.name.clone())
+    }
 }
 
 attributes! {
@@ -501,6 +545,7 @@ attributes! {
         inaccessible: bool,
         // for OneofObject
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         crate_path("crate"): Option<Path>,
     }
     many {
@@ -514,7 +559,11 @@ impl Union {
     /// The type, if it has something that only the derive macro of an input object
     /// reads.
     pub fn for_input(&self) -> Option<&Ident> {
-        for_input(&self.ident, &self.input_name, &self.concretes)
+        for_input(
+            &self.ident,
+            self.input_name.is_some() || self.input_name_suffix.is_some(),
+            &self.concretes,
+        )
     }
 }
 
@@ -572,6 +621,7 @@ attributes! {
         name: Option<String>,
         name_type: bool,
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         rename_fields: Option<RenameRule>,
         visible: Option<Visible>,
         inaccessible: bool,
@@ -635,6 +685,7 @@ attributes! {
         internal: bool,
         name: Option<String>,
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         name_type: bool,
         rename_fields: Option<RenameRule>,
         visible: Option<Visible>,
@@ -745,6 +796,7 @@ attributes! {
         inaccessible: bool,
         // for OneofObject
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         crate_path("crate"): Option<Path>,
     }
     many {
@@ -759,7 +811,11 @@ impl Interface {
     /// The type, if it has something that only the derive macro of an input object
     /// reads.
     pub fn for_input(&self) -> Option<&Ident> {
-        for_input(&self.ident, &self.input_name, &[])
+        for_input(
+            &self.ident,
+            self.input_name.is_some() || self.input_name_suffix.is_some(),
+            &[],
+        )
     }
 }
 

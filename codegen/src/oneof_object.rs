@@ -52,11 +52,12 @@ fn expand(
         &object_args.directives,
         TypeDirectiveLocation::InputObject,
     )?;
-    let type_name = object_args
-        .input_name
-        .clone()
-        .or_else(|| object_args.name.clone())
-        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let suffix = object_args.input_name_suffix.as_ref();
+    args::refuse_suffix_of_name_type(object_args.name_type, suffix)?;
+    let type_name = args::input_name(object_args.input_name.as_ref(), suffix, || {
+        let name = object_args.name.clone();
+        name.unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()))
+    })?;
     let gql_typename = type_name_of(
         &crate_name,
         Named::ty(object_args.internal),
@@ -305,7 +306,7 @@ fn expand(
         });
 
         for concrete in &object_args.concretes {
-            let gql_typename = concrete.input_name.as_ref().unwrap_or(&concrete.name);
+            let gql_typename = &concrete.name_as_input(suffix)?;
             Named::Type.check(gql_typename, ident)?;
             let params = &concrete.params.0;
             let concrete_type = quote! { #ident<#(#params),*> };

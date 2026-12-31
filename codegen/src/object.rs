@@ -438,7 +438,7 @@ pub fn generate(
         });
 
         for concrete in &object_args.concretes {
-            if concrete.input_name.is_some() {
+            if concrete.is_for_input() {
                 let message = "`input_name` is for the derive macros, not for `#[Object]`.";
                 return Err(Error::new_spanned(self_ty, message).into());
             }

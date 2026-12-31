@@ -814,3 +814,41 @@ fn arguments_of_directives() {
         }
     }
 }
+
+/// The name of an input type is the whole one or has a suffix, and not both.
+#[test]
+fn a_suffix_for_the_name_of_an_input() {
+    const WHOLE: &str =
+        "`input_name` is the whole name, so `input_name_suffix` cannot be there as well.";
+    const TYPE: &str = "With `name_type` the name is that of `TypeName`, which has no suffix.";
+    const NAME: &str = "`AIn-` cannot be the name of a type: a name has the letters `a` to `z` \
+                        and `A` to `Z`, `_`, and digits after the first of these";
+    for (args, expected) in [
+        ("input_name_suffix = \"In\"", &[][..]),
+        ("input_name = \"B\", input_name_suffix = \"In\"", &[WHOLE]),
+        ("name_type, input_name_suffix = \"In\"", &[TYPE]),
+        ("input_name_suffix = \"In-\"", &[NAME]),
+        ("input_name_suffix = 1", &["Unexpected type `int`"]),
+        (
+            "concrete(name = \"A\", params(i32), input_name = \"B\", input_name_suffix = \"In\")",
+            &[WHOLE],
+        ),
+    ] {
+        for (kind, item) in [
+            (MacroKind::InputObject, "struct A { a: i32 }"),
+            (MacroKind::OneofObject, "enum A { B(i32) }"),
+        ] {
+            let item = format!("#[graphql({args})] {item}");
+            assert_eq!(errors(kind, "", &item), expected, "{item}");
+        }
+    }
+    let args = "concrete(name = \"B\", params(i32), input_name_suffix = \"In\")";
+    assert_eq!(
+        errors(
+            MacroKind::Object,
+            args,
+            "impl<T> A<T> { fn a(&self) -> i32 { 1 } }"
+        ),
+        ["`input_name` is for the derive macros, not for `#[Object]`."]
+    );
+}
