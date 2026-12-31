@@ -300,7 +300,7 @@ impl<T> SharedOptions<T> {
             .unwrap_or_else(|| self.max_bytes.saturating_mul(4))
     }
 
-    fn settings(self, spawner: Spawner, timer: Arc<dyn Timer>) -> (Settings, usize) {
+    pub(super) fn settings(self, spawner: Spawner, timer: Arc<dyn Timer>) -> (Settings, usize) {
         let budget = Budget::new(self.total_bytes());
         let settings = Settings {
             capacity: self.capacity,
@@ -547,7 +547,7 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     where
         S: Clone + Eq + Hash + Send + Sync + 'static,
     {
-        SharedStream::new(self.hub.0.clone().subscribe(Arc::new(scope)))
+        SharedStream::new(self.hub.0.clone().subscribe(&(Arc::new(scope) as _)))
     }
 }
 
@@ -683,7 +683,7 @@ where
     where
         S: Clone + Eq + Hash + Send + Sync + 'static,
     {
-        SharedStream::new(self.topics.0.subscribe(key, Arc::new(scope)))
+        SharedStream::new(self.topics.0.subscribe(key, &(Arc::new(scope) as _)))
     }
 }
 

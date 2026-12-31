@@ -9,7 +9,7 @@ use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, hash_map},
     hash::{BuildHasher, Hash, Hasher},
-    mem::take,
+    mem::{replace, take},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -292,7 +292,8 @@ struct OfClient {
 /// A member, as the others see it.
 struct Place {
     group: Option<u64>,
-    waker: Option<Waker>,
+    /// Where it was in [`State::waiting`] last. It is still there if that has its number.
+    waits_at: usize,
 }
 
 /// Whether anything can be sent.
@@ -314,6 +315,10 @@ struct State {
     places: Vec<Option<Place>>,
     /// Where there is a `None`.
     free: Vec<usize>,
+    /// The members that wait for an event, by their numbers, in no order. An event takes all of
+    /// it in one step, so it costs nothing for those who do not wait, nor for each that does
+    /// while the topic is locked.
+    waiting: Vec<(usize, Waker)>,
     members: usize,
     /// The last number of a group.
     last_group: u64,
@@ -336,7 +341,7 @@ pub(super) struct After {
     client: Option<(Client, OfClient)>,
     waker: Option<Waker>,
     /// Of the members.
-    wakers: Vec<Waker>,
+    wakers: Vec<(usize, Waker)>,
     /// Of the task that waits for the interval, which is woken.
     pub(super) drive: Option<Waker>,
     /// One of that task which it does not need any more.
@@ -351,7 +356,9 @@ pub(super) struct After {
 
 impl After {
     fn run(mut self, topic: &Arc<Topic>) {
-        take(&mut self.wakers).into_iter().for_each(Waker::wake);
+        for (_, waker) in take(&mut self.wakers) {
+            waker.wake();
+        }
         if let Some(waker) = self.drive.take() {
             waker.wake();
         }
@@ -372,6 +379,7 @@ impl State {
             pacing: settings.min_interval.map(pacing),
             places: Vec::new(),
             free: Vec::new(),
+            waiting: Vec::new(),
             members: 0,
             last_group: 0,
             groups: BTreeMap::new(),
@@ -389,12 +397,49 @@ impl State {
         let groups = groups.map(|(group, it)| (*group, it.members));
         let entry = Entry::new(event, self.members, groups);
         self.events.add(key, entry, &mut after.dropped);
-        if after.wakers.is_empty() {
-            let places = self.places.iter_mut().flatten();
-            after
-                .wakers
-                .extend(places.filter_map(|place| place.waker.take()));
+        self.wake_all(after);
+    }
+
+    /// Nobody can wait again before this is unlocked, so the first time takes all of them.
+    fn wake_all(&mut self, after: &mut After) {
+        if !self.waiting.is_empty() {
+            // As many may wait again.
+            let next = Vec::with_capacity(self.waiting.len());
+            after.wakers.append(&mut replace(&mut self.waiting, next));
         }
+    }
+
+    /// A member waits, unless it is gone. Gives a waker to drop.
+    fn wait(&mut self, number: usize, waker: &Waker) -> Option<Waker> {
+        let Some(Some(place)) = self.places.get_mut(number) else {
+            return None;
+        };
+        match self.waiting.get_mut(place.waits_at) {
+            Some((it, before)) if *it == number => {
+                (!before.will_wake(waker)).then(|| replace(before, waker.clone()))
+            }
+            _ => {
+                place.waits_at = self.waiting.len();
+                self.waiting.push((number, waker.clone()));
+                None
+            }
+        }
+    }
+
+    /// A member that is gone does not wait any more. Gives a waker to drop.
+    fn end_wait(&mut self, number: usize, place: &Place) -> Option<Waker> {
+        let at = place.waits_at;
+        if self.waiting.get(at).is_none_or(|(it, _)| *it != number) {
+            return None;
+        }
+        let (_, waker) = self.waiting.swap_remove(at);
+        // The last one is there now.
+        if let Some((moved, _)) = self.waiting.get(at)
+            && let Some(Some(place)) = self.places.get_mut(*moved)
+        {
+            place.waits_at = at;
+        }
+        Some(waker)
     }
 
     /// Gives the events that were held to all members.
@@ -727,10 +772,7 @@ impl Topic {
             }
             state.life = Life::Closed;
             state.events.end_replay(&mut after.dropped);
-            let places = state.places.iter_mut().flatten();
-            after
-                .wakers
-                .extend(places.filter_map(|place| place.waker.take()));
+            state.wake_all(&mut after);
             state.members > 0
         };
         after.run(self);
@@ -753,10 +795,11 @@ impl Topic {
     }
 
     /// One more member, which gets what is sent from here on, after what is kept for it.
-    pub(super) fn subscribe(self: Arc<Self>, scope: Arc<dyn ScopeValue>) -> Member {
+    /// `None` if nothing is sent any more.
+    fn joined(self: Arc<Self>, scope: &Arc<dyn ScopeValue>) -> Option<Member> {
         let mut state = self.state();
         if state.life != Life::Open {
-            return Member::failed(closed());
+            return None;
         }
         let reader = state.events.reader();
         let notice = self.settings.notice.then(|| {
@@ -767,7 +810,7 @@ impl Topic {
         });
         let place = Place {
             group: None,
-            waker: None,
+            waits_at: 0,
         };
         state.members += 1;
         let counts = &self.settings.counts;
@@ -787,16 +830,22 @@ impl Topic {
             }
         };
         drop(state);
-        Member(MemberState::In(Joined {
+        Some(Member(MemberState::In(Joined {
             topic: self,
             number,
             reader,
             notice,
-            scope,
+            scope: scope.clone(),
             connection: None,
             client: None,
             wants: None,
-        }))
+        })))
+    }
+
+    /// The same for the only topic of a hub.
+    pub(super) fn subscribe(self: Arc<Self>, scope: &Arc<dyn ScopeValue>) -> Member {
+        self.joined(scope)
+            .unwrap_or_else(|| Member::failed(closed()))
     }
 }
 
@@ -1024,7 +1073,7 @@ impl Joined {
         }
         if let Some(notice) = &mut self.notice {
             let replaced = state.pacing.as_ref().map_or(0, |it| it.replaced());
-            let paced = replaced - std::mem::replace(&mut notice.paced, replaced);
+            let paced = replaced - replace(&mut notice.paced, replaced);
             for (cause, count) in [
                 (SkipCause::Lagged, gap.lagged),
                 (SkipCause::Conflated, gap.conflated),
@@ -1033,18 +1082,15 @@ impl Joined {
                 notice.skipped.add(cause, count);
             }
         }
-        let Some(Some(place)) = state.places.get_mut(self.number) else {
-            return Poll::Ready(None);
-        };
         let Some(number) = number else {
             if state.life != Life::Open {
                 return Poll::Ready(None);
             }
-            let waits = place.waker.as_ref();
-            if !waits.is_some_and(|waker| waker.will_wake(cx.waker())) {
-                after.waker = place.waker.replace(cx.waker().clone());
-            }
+            after.waker = state.wait(self.number, cx.waker());
             return Poll::Pending;
+        };
+        let Some(Some(place)) = state.places.get(self.number) else {
+            return Poll::Ready(None);
         };
         let group = place.group;
         let key = match settings.distinct {
@@ -1133,13 +1179,14 @@ impl Drop for Joined {
             if let Some(client) = self.client.take() {
                 state.go(client, &mut after);
             }
-            after.waker = place.waker;
+            after.waker = state.end_wait(self.number, &place);
             if state.members == 0 {
                 subtract(&settings.counts.topics);
                 state.scopes = HashMap::default();
                 state.clients = HashMap::default();
                 state.places = Vec::new();
                 state.free = Vec::new();
+                state.waiting = Vec::new();
                 state.by_key = HashMap::default();
                 // What is held is for nobody.
                 if !settings.replay
@@ -1160,6 +1207,11 @@ impl Drop for Joined {
 
 /// The topics of a [`SharedTopics`](super::SharedTopics). There is one for a key while it has
 /// members.
+///
+/// All of them are locked only to find a topic or to make one. What is then done with it, as to
+/// subscribe or to send an event, locks only the topic. Meanwhile it can be taken out or closed.
+/// Then it says so, as its [`Life`] is changed while it is locked, and whoever comes to it looks
+/// for the topic of the key again.
 pub(super) struct Topics<K> {
     /// Locked before a topic is.
     all: Mutex<AllTopics<K>>,
@@ -1171,7 +1223,7 @@ pub(super) struct Topics<K> {
 struct AllTopics<K> {
     by_key: HashMap<K, TopicOf>,
     /// The keys of the topics that are only there for the events that they keep, by when they
-    /// were last of use.
+    /// were last of use. Someone may have subscribed to one since: it is asked before it goes.
     idle: BTreeMap<u64, K>,
     /// The last time that a topic was.
     time: u64,
@@ -1182,7 +1234,7 @@ struct AllTopics<K> {
 /// The topic of a key.
 struct TopicOf {
     topic: Arc<Topic>,
-    /// Its time in [`AllTopics::idle`], if it has no members.
+    /// Its time in [`AllTopics::idle`], if it had no members then.
     idle: Option<u64>,
 }
 
@@ -1203,12 +1255,16 @@ impl<K: Clone + Eq + Hash> AllTopics<K> {
         if self.by_key.len() < max_topics {
             return Ok(None);
         }
-        let (_, key) = self.idle.pop_first().ok_or(Full)?;
-        let removed = self.by_key.remove_entry(&key);
-        if let Some((_, of_key)) = &removed {
-            of_key.topic.retire(false);
+        loop {
+            let (_, key) = self.idle.pop_first().ok_or(Full)?;
+            let Some(of_key) = self.by_key.get_mut(&key) else {
+                continue;
+            };
+            of_key.idle = None;
+            if of_key.topic.retire(false).is_some() {
+                return Ok(self.by_key.remove_entry(&key));
+            }
         }
-        Ok(removed)
     }
 }
 
@@ -1314,24 +1370,38 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
         removed.is_some_and(|(_, of_key)| of_key.topic.close())
     }
 
-    pub(super) fn subscribe(self: &Arc<Self>, key: &K, scope: Arc<dyn ScopeValue>) -> Member {
+    pub(super) fn subscribe(self: &Arc<Self>, key: &K, scope: &Arc<dyn ScopeValue>) -> Member {
+        loop {
+            match self.get_or_add(key) {
+                Err(err) => return Member::failed(err),
+                Ok(topic) => {
+                    // If it is not the one of the key any more, there is or will be another one.
+                    if let Some(member) = topic.joined(scope) {
+                        return member;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The topic to subscribe to.
+    fn get_or_add(self: &Arc<Self>, key: &K) -> Result<Arc<Topic>, Error> {
         let _key;
         let _topic;
         let mut all = self.all();
         if all.is_closed {
-            return Member::failed(closed());
+            return Err(closed());
         }
         if let Some(of_key) = all.by_key.get_mut(key) {
             let (topic, idle) = (of_key.topic.clone(), of_key.idle.take());
             _key = idle.and_then(|time| all.idle.remove(&time));
-            // It stays, as nobody takes it out while this is locked.
-            return topic.subscribe(scope);
+            return Ok(topic);
         }
         let Ok(removed) = all.make_room(self.max_topics) else {
-            return Member::failed(too_many_topics());
+            return Err(too_many_topics());
         };
         _topic = removed;
-        self.add(&mut all, key).subscribe(scope)
+        Ok(self.add(&mut all, key))
     }
 
     /// The last member of a topic is gone. It stays if it has events for those who come later.
@@ -1361,5 +1431,147 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
         if all.by_key.is_empty() {
             all.by_key = HashMap::default();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use futures_util::{
+        future::BoxFuture,
+        task::{FutureObj, Spawn, SpawnError, noop_waker},
+    };
+
+    use super::{super::SharedOptions, *};
+
+    struct Nothing;
+
+    impl Spawn for Nothing {
+        fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+            Err(SpawnError::shutdown())
+        }
+    }
+
+    impl Timer for Nothing {
+        fn delay(&self, _: Duration) -> BoxFuture<'static, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn topics(options: SharedOptions<u8>) -> Arc<Topics<u8>> {
+        let (settings, max_topics) = options.settings(Arc::new(Nothing), Arc::new(Nothing));
+        Arc::new(Topics::new(settings, max_topics))
+    }
+
+    fn count(topics: &Topics<u8>) -> usize {
+        topics.settings.counts.members.load(Ordering::Relaxed)
+    }
+
+    fn is_waiting(member: &mut Member) -> bool {
+        let waker = noop_waker();
+        member
+            .poll_next(&mut Context::from_waker(&waker))
+            .is_pending()
+    }
+
+    /// Between the two steps of a subscription, the topic can go.
+    #[test]
+    fn a_topic_that_is_gone_is_looked_for_again() {
+        let scope: Arc<dyn ScopeValue> = Arc::new(());
+        for replay in [false, true] {
+            let options = SharedOptions::new(8, Lag::Skip).max_topics(1);
+            let topics = topics(match replay {
+                true => options.replay(),
+                false => options,
+            });
+            let found = topics.get_or_add(&1).unwrap();
+            // Another subscriber comes and goes, and with it the topic, as there is no event.
+            drop(topics.subscribe(&1, &scope));
+            assert!(found.joined(&scope).is_none());
+            let member = topics.subscribe(&1, &scope);
+            assert!(member.scope().is_some());
+
+            // The topic of the key is closed, and the next one to subscribe has a new one.
+            let found = topics.get_or_add(&1).unwrap();
+            assert!(topics.close_topic(&1));
+            assert!(found.joined(&scope).is_none());
+            drop(member);
+            assert!(is_waiting(&mut topics.subscribe(&1, &scope)));
+            assert_eq!(count(&topics), 0);
+        }
+    }
+
+    /// One that was without subscribers for a moment is not forgotten with those it has.
+    #[test]
+    fn a_topic_with_subscribers_makes_no_room() {
+        let scope: Arc<dyn ScopeValue> = Arc::new(());
+        let options = SharedOptions::new(8, Lag::Skip).max_topics(1).replay();
+        let topics = topics(options);
+        let sent = |key| topics.get(&key).ok().flatten();
+        let sent = |key| sent(key).map(|topic| topic.send(&mut Some(7_u8)).ok());
+        assert_eq!(sent(1), Some(Some(0)));
+        let found = topics.get_or_add(&1).unwrap();
+        // Another subscriber leaves meanwhile, so it seems that there is none.
+        drop(topics.subscribe(&1, &scope));
+        let mut member = found.joined(&scope).unwrap();
+        assert!(!is_waiting(&mut member));
+        // There is no room for another topic.
+        assert_eq!(sent(2), None);
+        assert!(topics.subscribe(&2, &scope).take_failure().is_some());
+        assert_eq!(sent(1), Some(Some(1)));
+        assert!(!is_waiting(&mut member));
+        drop(member);
+        assert_eq!(sent(2), Some(Some(0)));
+        assert_eq!(topics.all().by_key.len(), 1);
+    }
+
+    struct Woken(AtomicUsize);
+
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Each member that waits is woken once, and nobody is there twice.
+    #[test]
+    fn who_waits_is_woken() {
+        let scope: Arc<dyn ScopeValue> = Arc::new(());
+        let topics = topics(SharedOptions::new(8, Lag::Skip));
+        let topic = topics.get_or_add(&1).unwrap();
+        let woken = || Arc::new(Woken(AtomicUsize::new(0)));
+        let join = || (topic.clone().joined(&scope), woken());
+        let mut members: Vec<_> = (0..6).map(|_| join()).collect();
+        let poll = |(member, woken): &mut (Option<Member>, Arc<Woken>)| {
+            let waker = Waker::from(woken.clone());
+            let next = member.as_mut().map(|member| {
+                let mut cx = Context::from_waker(&waker);
+                member.poll_next(&mut cx).is_pending()
+            });
+            assert_ne!(next, Some(false));
+        };
+        for _ in 0..3 {
+            members.iter_mut().for_each(poll);
+        }
+        assert_eq!(topic.state().waiting.len(), 6);
+        // Some of them go, one has another waker, and the place of one that is gone is taken.
+        for gone in [5, 0, 2] {
+            members[gone].0 = None;
+        }
+        members[3].1 = woken();
+        poll(&mut members[3]);
+        members.push(join());
+        poll(&mut members[6]);
+        assert_eq!(topic.state().waiting.len(), 4);
+        for _ in 0..2 {
+            assert_eq!(topic.send(&mut Some(7_u8)).ok(), Some(4));
+        }
+        let woken = members
+            .iter()
+            .map(|(_, woken)| woken.0.load(Ordering::Relaxed));
+        assert_eq!(woken.collect::<Vec<_>>(), [0, 1, 0, 1, 1, 0, 1]);
+        members.clear();
+        assert_eq!(topic.state().waiting.capacity(), 0);
     }
 }
