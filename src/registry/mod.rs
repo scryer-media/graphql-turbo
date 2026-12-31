@@ -533,9 +533,33 @@ pub struct Registry {
     /// The objects whose fields are in a merged one, until it is known which types are
     /// used.
     pub(super) lent: HashMap<usize, Lent>,
+    /// What the flattened objects of a type add to it, by the name of the type.
+    #[cfg(feature = "resolvers")]
+    flattened: HashMap<Text, FlattenedFields>,
     /// Once the types of introspection are there: those of their names that other types
     /// want.
     pub(super) wanted: Option<Vec<Text>>,
+}
+
+/// The fields that the flattened objects of a type add to it.
+#[cfg(feature = "resolvers")]
+#[derive(Default)]
+struct FlattenedFields {
+    /// How many flattened objects there are.
+    count: usize,
+    /// Which of them has the field, by its name.
+    owners: HashMap<Text, usize>,
+}
+
+/// Which resolver that returns a flattened object has a field.
+#[cfg(feature = "resolvers")]
+pub(crate) enum FlattenedOwner {
+    /// The one with this number among those of the object.
+    Resolver(u16),
+    /// None of them.
+    Nobody,
+    /// There is no telling, as the name of the type stands for several Rust types.
+    Unknown,
 }
 
 /// An object that gave its fields to the merged one that it is a member of. Most often
@@ -1021,9 +1045,55 @@ impl Registry {
     /// The fields of the flattened object `T`.
     #[doc(hidden)]
     pub fn flattened_fields<T: OutputType>(&mut self) -> Vec<(Text, MetaField)> {
-        match self.create_fake_output_type::<T>() {
+        let fields: Vec<_> = match self.create_fake_output_type::<T>() {
             Some(MetaType::Object { fields, .. }) => fields.into_iter().collect(),
             _ => Vec::new(),
+        };
+        #[cfg(feature = "resolvers")]
+        self.note_flattened(&fields);
+        fields
+    }
+
+    /// Notes that the next flattened object of the type which is being made has these
+    /// fields. They are asked for in the order in which the macros number them.
+    #[cfg(feature = "resolvers")]
+    fn note_flattened(&mut self, fields: &[(Text, MetaField)]) {
+        let making = self.recent.making.and_then(|at| self.types.get_index(at));
+        let Some((name, _)) = making else {
+            return;
+        };
+        if self.ignore_name_conflicts.contains(name) {
+            return;
+        }
+        let of_type = self.flattened.entry(name.clone()).or_default();
+        for (field, _) in fields {
+            of_type.owners.insert(field.clone(), of_type.count);
+        }
+        of_type.count += 1;
+    }
+
+    /// Which of the `resolvers` of a type that return a flattened object has the field.
+    ///
+    /// Objects that a struct holds without a guard are counted here too, but are no
+    /// resolvers. They come before all of these: the macros do not count them if the
+    /// struct has others with a guard.
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn flattened_owner(
+        &self,
+        type_name: &str,
+        field: &str,
+        resolvers: u16,
+    ) -> FlattenedOwner {
+        let Some(of_type) = self.flattened.get(type_name) else {
+            return FlattenedOwner::Unknown;
+        };
+        let Some(held) = of_type.count.checked_sub(resolvers.into()) else {
+            return FlattenedOwner::Unknown;
+        };
+        let owner = of_type.owners.get(field);
+        match owner.and_then(|at| u16::try_from(at.checked_sub(held)?).ok()) {
+            Some(number) => FlattenedOwner::Resolver(number),
+            None => FlattenedOwner::Nobody,
         }
     }
 

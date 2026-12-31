@@ -15,6 +15,15 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### Execution
 
+- A field that comes from an object with `#[graphql(flatten)]` asks only the guard of the
+  resolver that returns this object, and calls only this resolver. With several of them in
+  one `#[Object]`, `#[ComplexObject]` or `SimpleObject`, those before it were asked and
+  called as well, so a guard that refuses, or an error of a resolver, ended the request for
+  a field that it is not for. **Such a field is answered now.** If you relied on the guard
+  of one flattened object for the fields of the ones after it, give each of them that guard,
+  or give it to the type with `#[Object(guard = "...")]` or `#[ComplexObject(guard = "...")]`.
+  The guard of the object that has the field is asked as before, and so is that of the type.
+
 ### Added
 
 #### GraphQL specification
