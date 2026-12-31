@@ -192,9 +192,11 @@ assert_eq!(response.data, value!({ "jobProgress": { "percent": 40 } }));
 
 Subscribers of one topic share an event if they sent the same text, operation name and variables, and have the same scope. `subscribe` has one scope for everyone, and `subscribe_scoped` takes a value, such as a tenant or a role.
 
-The resolvers below the field see the data of the schema and the scope, as `ctx.data::<Tenant>()`. They never see the data of a request or a connection: asking for it is the usual error for data that does not exist. `SharedOptions::data` makes data for each resolution, such as a `DataLoader`. The subscription field itself, with its guard, its arguments and the guards of these, runs for each subscriber and has its data.
+The resolvers below the field see the data of the schema and the scope, as `ctx.data::<Tenant>()`. `SharedOptions::data` makes data for each resolution, such as a `DataLoader`. The subscription field itself, with its guard, its arguments and the guards of these, runs for each subscriber and has its data.
 
-A subscriber resolves its events itself, and gets the result that it would have had without any of this, if
+> **A resolver below a shared field that reads data of the request or the connection must have `shared = false`.** While an event is resolved for several subscribers there is no such data: `ctx.data` returns the usual error for data that does not exist, and `ctx.data_opt` returns `None`. A subscriber that resolves its events itself has the data, so without the mark the same query gets one answer or the other.
+
+A subscriber resolves its events itself, with the data of its request beside that of its scope, if
 
 - its selection has a field with a [guard](field_guard.md), one that can take an [input with a guard](field_guard.md#the-fields-of-an-input-object), or a field or type with `shared = false`, also behind an interface;
 - its selection has a [custom directive](custom_directive.md);

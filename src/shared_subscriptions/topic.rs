@@ -55,7 +55,7 @@ impl<S: Clone + Eq + Hash + Any + Send + Sync> ScopeValue for S {
 }
 
 /// Makes the data of a resolution, for the scopes of one type.
-pub(super) type DataFactory = Arc<dyn Fn(&dyn ScopeValue) -> Data + Send + Sync>;
+pub(crate) type DataFactory = Arc<dyn Fn(&dyn ScopeValue) -> Data + Send + Sync>;
 
 /// What a topic keeps to.
 #[derive(Clone)]
@@ -391,19 +391,19 @@ impl Member {
     }
 
     /// Makes it one of the group with this key, whose first member makes the resolver.
-    /// `false` if there are too many groups.
-    pub(crate) fn join(&self, key: GroupKey, resolver: impl FnOnce() -> Arc<dyn Resolve>) -> bool {
+    /// It is in none if there are too many.
+    pub(crate) fn join(&self, key: GroupKey, resolver: impl FnOnce() -> Arc<dyn Resolve>) {
         let MemberState::In(Joined { topic, number, .. }) = &self.0 else {
-            return false;
+            return;
         };
         let mut state = topic.state();
         let state = &mut *state;
         let Some(Some(place)) = state.places.get_mut(*number) else {
-            return false;
+            return;
         };
         let id = match state.by_key.get(&key) {
             Some(id) => *id,
-            None if state.groups.len() >= topic.settings.max_groups => return false,
+            None if state.groups.len() >= topic.settings.max_groups => return,
             None => {
                 let (id, key) = (state.last_group + 1, Arc::new(key));
                 let group = Group {
@@ -426,7 +426,6 @@ impl Member {
         for entry in state.entries.iter_mut().skip(missed) {
             entry.add(id);
         }
-        true
     }
 
     /// The next event. `None` once nothing is sent any more.

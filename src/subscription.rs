@@ -25,12 +25,12 @@ pub(crate) use ahead::MOST_AT_ONCE;
 pub(crate) use run::run_subscription;
 #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
 pub(crate) use shared::{Payload, check_shared};
+#[cfg(all(feature = "dynamic-schema", feature = "shared-subscriptions"))]
+pub(crate) use start::shared;
 #[cfg(feature = "resolvers")]
 pub(crate) use start::{Begun, Responses, RootSubscription, Typed};
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use start::{EventKind, Message, Start, Started};
-#[cfg(all(feature = "dynamic-schema", feature = "shared-subscriptions"))]
-pub(crate) use start::{Messages, shared};
 #[cfg(feature = "resolvers")]
 pub use start::{NotStarted, Subscribed, subscribe, subscribe_guarded, try_subscribe};
 #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]

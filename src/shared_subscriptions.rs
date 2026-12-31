@@ -55,19 +55,26 @@
 //! # What a resolver sees
 //!
 //! [`Context::data`](crate::Context::data) has the data of the schema, the scope, and what
-//! [`SharedOptions::data`] makes for each resolution. There is never any data of a request or
-//! of a connection: that is the same error as for data that nobody put there.
+//! [`SharedOptions::data`] makes for each resolution. That is so for each event of a field with
+//! `#[graphql(shared)]`, also if a subscriber resolves it itself.
+//!
+//! **A resolver that reads data of the request or the connection needs
+//! `#[graphql(shared = false)]`.** While an event is resolved for a group there is no such data:
+//! `Context::data` has the same error as for data that nobody put there, and
+//! `Context::data_opt` has `None`. A subscriber that resolves an event itself has it, as guards
+//! need it. So without the mark such a resolver answers differently in a group and outside of
+//! one, and which of them it is depends on what others ask for.
 //!
 //! The resolver of the subscription field itself, its arguments and the guards of both belong
 //! to one subscriber as with any other subscription, and see its data.
 //!
 //! # When an event is not shared
 //!
-//! A subscriber resolves each event itself, with its own data, and gets the same result as
-//! without this module, if
+//! A subscriber resolves each event itself, with its own data beside that of its scope, if
 //!
 //! - its selection has a field or a type marked with `shared = false`, a field with a guard,
-//!   one that can take an input with a guard, or a field with a directive other than `@skip` and `@include`;
+//!   one that can take an input with a guard, or a field with a directive other than `@skip`
+//!   and `@include`;
 //! - its topic has as many groups as [`SharedOptions::max_groups`] allows;
 //! - its document is not one that others may have too, or it came with files.
 //!
@@ -97,7 +104,9 @@ mod topic;
 #[cfg(feature = "resolvers")]
 pub use hub::{Lag, NotShared, SharedEvents, SharedOptions, SharedTopics};
 #[cfg(feature = "resolvers")]
-pub(crate) use topic::{AnyEvent, GroupKey, Member, Next, Resolution, Resolve, ScopeValue, Taken};
+pub(crate) use topic::{
+    AnyEvent, DataFactory, GroupKey, Member, Next, Resolution, Resolve, ScopeValue, Taken,
+};
 
 /// The events that a subscriber gets, which a resolver of a subscription returns.
 ///

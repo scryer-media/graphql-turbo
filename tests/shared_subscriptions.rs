@@ -543,6 +543,54 @@ fn a_shared_event_has_no_data_of_a_request() {
     assert_eq!(test.seen.take_calls(), [1]);
 }
 
+/// What is made for a scope is there for each event of a shared field, whether others have the
+/// answer too or not.
+#[test]
+fn a_subscriber_on_its_own_has_the_data_of_its_scope() {
+    // In a group, and without room for one.
+    for groups in [1, 0] {
+        let options =
+            SharedOptions::new(8, Lag::Skip)
+                .max_groups(groups)
+                .data(|tenant: &Tenant| {
+                    let mut data = Data::default();
+                    data.insert(Made(format!("for {}", tenant.0)));
+                    data
+                });
+        let test = Test::with(options, |schema| schema);
+        let request = |query: &str| Request::new(query).data(Tenant("a")).data(Viewer("one"));
+        let mut plain = test.subscribe(request("subscription { scoped { tenant made } }"));
+        // This one is never in a group.
+        let query = "subscription { scoped { tenant made viewer } }";
+        let mut marked = test.subscribe(request(query));
+        test.send(1);
+        let expected = value!({ "scoped": { "tenant": "a", "made": "for a" } });
+        assert_eq!(data(&mut plain), expected);
+        let expected = value!({ "scoped": { "tenant": "a", "made": "for a", "viewer": "one" } });
+        assert_eq!(data(&mut marked), expected);
+    }
+}
+
+/// The data of a request is there only outside of a group. So a resolver that reads it needs
+/// `shared = false`, with which it is there always.
+#[test]
+fn data_of_a_request_needs_the_mark() {
+    for (field, groups, expected) in [
+        ("sees", 1, Value::Null),
+        ("sees", 0, value!("one")),
+        ("viewer", 1, value!("one")),
+        ("viewer", 0, value!("one")),
+    ] {
+        let options = SharedOptions::new(8, Lag::Skip).max_groups(groups);
+        let test = Test::with(options, |schema| schema);
+        let query = format!("subscription {{ job {{ of: {field} }} }}");
+        let mut one = test.subscribe(Request::new(query).data(Viewer("one")));
+        test.send(1);
+        let response = poll(&mut one).unwrap();
+        assert_eq!(read(&response), value!({ "job": { "of": expected } }));
+    }
+}
+
 /// Each of these is resolved for each subscriber, with its own data.
 #[test]
 fn what_is_not_the_same_for_all_is_not_shared() {

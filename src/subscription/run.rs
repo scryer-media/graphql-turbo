@@ -123,13 +123,10 @@ fn run_field<'a, K: EventKind>(
             match started {
                 Ok(Started::Own(messages)) => messages,
                 #[cfg(feature = "shared-subscriptions")]
-                Ok(Started::Shared(source)) => match source.join(&ctx) {
-                    Ok(shared) => {
-                        let told = told_of(&ctx, root_name(schema_env));
-                        return pin(run_shared::<K>(&ctx, env, told, shared)).await;
-                    }
-                    Err(messages) => messages,
-                },
+                Ok(Started::Shared(source)) => {
+                    let told = told_of(&ctx, root_name(schema_env));
+                    return pin(run_shared::<K>(&ctx, env, told, source)).await;
+                }
                 Err(err) => {
                     // There is no stream, so this is the only response.
                     let send = pin(async {

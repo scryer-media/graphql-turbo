@@ -88,8 +88,8 @@ impl SharedOptions {
     ///
     /// The scope is there as data too, without this.
     ///
-    /// A group resolves with this data, and a subscriber that resolves an event itself with
-    /// its own. So resolvers below a shared field should find the same types in both.
+    /// A subscriber that resolves an event itself has this data as well, before that of its
+    /// request.
     pub fn data<S, F>(mut self, make: F) -> Self
     where
         S: Clone + Eq + Hash + Send + Sync + 'static,

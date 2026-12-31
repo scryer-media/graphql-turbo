@@ -122,21 +122,14 @@ pub(crate) enum Started<'a, K: EventKind> {
     /// Others may have them too. Whether it has its answers together with them is up to what
     /// it asks for.
     #[cfg(feature = "shared-subscriptions")]
-    Shared(Box<SharedSource<'a, K>>),
+    Shared(SharedSource<K>),
 }
-
-/// Makes a stream of a member, for it alone.
-#[cfg(feature = "shared-subscriptions")]
-pub(crate) type OwnMessages<'a, K> =
-    Box<dyn FnOnce(Member) -> Messages<'a, <K as EventKind>::Event<'a>> + Send + 'a>;
 
 /// A subscriber of a hub.
 #[cfg(feature = "shared-subscriptions")]
-pub(crate) struct SharedSource<'a, K: EventKind> {
+pub(crate) struct SharedSource<K: EventKind> {
     pub(crate) member: Member,
     pub(crate) view: K::View,
-    /// The same as a stream of its own.
-    pub(crate) own: OwnMessages<'a, K>,
 }
 
 /// Why there is no stream.
@@ -260,9 +253,7 @@ where
     Subscribed(Start::Later(Box::into_pin(Box::new(AssuredThen::new(
         future,
         both_are,
-        |stream: SharedStream<T>, _| {
-            shared::<Typed>(stream.member, view_shared::<T>, Box::new(own_messages::<T>))
-        },
+        |stream: SharedStream<T>, _| shared::<Typed>(stream.member, view_shared::<T>),
     )))))
 }
 
@@ -282,9 +273,7 @@ where
         future,
         both_are,
         |result: Result<SharedStream<T>, E>, _| match result {
-            Ok(stream) => {
-                shared::<Typed>(stream.member, view_shared::<T>, Box::new(own_messages::<T>))
-            }
+            Ok(stream) => shared::<Typed>(stream.member, view_shared::<T>),
             Err(err) => Err(NotStarted::Refused(err.into())),
         },
     )))))
@@ -305,11 +294,7 @@ where
         future,
         both_are,
         |result: Result<SharedStream<T>, NotStarted>, _| {
-            shared::<Typed>(
-                result?.member,
-                view_shared::<T>,
-                Box::new(own_messages::<T>),
-            )
+            shared::<Typed>(result?.member, view_shared::<T>)
         },
     )))))
 }
@@ -319,15 +304,10 @@ where
 pub(crate) fn shared<'a, K: EventKind>(
     mut member: Member,
     view: K::View,
-    own: OwnMessages<'a, K>,
 ) -> Result<Started<'a, K>, NotStarted> {
     match member.take_failure() {
         Some(err) => Err(NotStarted::Refused(err)),
-        None => Ok(Started::Shared(Box::new(SharedSource {
-            member,
-            view,
-            own,
-        }))),
+        None => Ok(Started::Shared(SharedSource { member, view })),
     }
 }
 
@@ -336,11 +316,6 @@ pub(crate) fn shared<'a, K: EventKind>(
 fn view_shared<T: OutputType + 'static>(event: &(dyn Any + Send + Sync)) -> Returned<'_> {
     let event = event.downcast_ref::<T>();
     Returned::view(event.map_or(View::null(), Output::view))
-}
-
-#[cfg(feature = "shared-subscriptions")]
-fn own_messages<'a, T: OutputType + 'static>(member: Member) -> Messages<'a, Returned<'a>> {
-    messages(SharedStream::<T>::new(member))
 }
 
 /// What a request for a stream comes to, once it has been read and checked.

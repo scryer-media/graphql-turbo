@@ -33,11 +33,7 @@ use crate::{
     subscription::{EventKind, Message, NotStarted, RootSubscription, Start, Started},
 };
 #[cfg(feature = "shared-subscriptions")]
-use crate::{
-    SchemaEnv,
-    shared_subscriptions::SharedStream,
-    subscription::{Messages, shared},
-};
+use crate::{SchemaEnv, shared_subscriptions::SharedStream, subscription::shared};
 
 type BoxResolveFut<'a> = BoxFuture<'a, Result<Events<'a>>>;
 
@@ -294,19 +290,7 @@ impl SubscriptionField {
                 },
             })))),
             #[cfg(feature = "shared-subscriptions")]
-            Events::Shared(stream) => {
-                let own = move |member| -> Messages<'a, NamedEvent<'a>> {
-                    let stream = SharedStream::<FieldValue<'static>>::new(member);
-                    Box::pin(stream.map(move |value| Message {
-                        is_last: value.is_err(),
-                        value: NamedEvent {
-                            ty,
-                            value: value.map(EventValue::Kept),
-                        },
-                    }))
-                };
-                shared(stream.member, (), Box::new(own))
-            }
+            Events::Shared(stream) => shared(stream.member, ()),
         }
     }
 }
@@ -338,9 +322,6 @@ pub(crate) struct NamedEvent<'a> {
 enum EventValue<'a> {
     Own(FieldValue<'a>),
     /// Others may have it too.
-    #[cfg(feature = "shared-subscriptions")]
-    Kept(Arc<FieldValue<'static>>),
-    /// The same for as long as it is resolved.
     #[cfg(feature = "shared-subscriptions")]
     Lent(&'a FieldValue<'static>),
 }
@@ -393,8 +374,6 @@ impl NamedEvent<'_> {
     ) -> ServerResult<Value> {
         let value = match &self.value {
             Ok(EventValue::Own(value)) => value,
-            #[cfg(feature = "shared-subscriptions")]
-            Ok(EventValue::Kept(value)) => &**value,
             #[cfg(feature = "shared-subscriptions")]
             Ok(EventValue::Lent(value)) => *value,
             Err(err) => {
