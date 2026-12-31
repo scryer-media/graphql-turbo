@@ -80,6 +80,8 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
 | `TOO_MANY_OPERATIONS` | — | `WebSocketOptions` 的 `max_operations` |
 | `OPERATIONS_TOO_LARGE` | — | `WebSocketOptions` 的 `max_operations_size` |
+| `TOO_MANY_SUBSCRIPTION_TOPICS` | — | `SharedOptions` 的 `max_topics` |
+| `SUBSCRIPTION_LAGGED` | — | `SharedOptions` 中的容量，使用 `Lag::End` 时 |
 
 ## HTTP
 

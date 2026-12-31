@@ -101,6 +101,10 @@ fn elsewhere(name: &str) -> Option<&'static str> {
             "It is for a field whose object has a guard: a resolver, or a field of a struct with \
              `SimpleObject`"
         }
+        "shared" => {
+            "It is for a field of a `#[Subscription]`, and `shared = false` for an object and its \
+             fields"
+        }
         "batch" => "It is for a method of an `#[Object]` or a `#[ComplexObject]`",
         _ => return None,
     })

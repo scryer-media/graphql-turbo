@@ -647,3 +647,112 @@ fn the_type_of_a_variant_can_come_from_a_macro() {
         );
     }
 }
+
+/// What is not the same for all subscribers is a value in the table of its type, and nothing
+/// else. A library without the feature does not have it.
+#[test]
+fn a_field_that_is_not_shared_has_a_mark() {
+    let has = cfg!(feature = "shared-subscriptions");
+    let mark = "unshared : true";
+    let marks = |kind, mode, item: &str| text_in(mode, kind, item).matches(mark).count();
+    let object = |attributes: &str| {
+        format!(
+            "impl Thing {{ {attributes} async fn a(&self) -> i32 {{ 1 }} \
+             async fn b(&self) -> i32 {{ 1 }} }}"
+        )
+    };
+    let plain = object("");
+    for kind in [MacroKind::Object, MacroKind::ComplexObject] {
+        assert_eq!(marks(kind, Mode::Full, &plain), 0);
+        for attributes in ["#[graphql(shared = false)]", "#[graphql(guard = no)]"] {
+            let item = object(attributes);
+            let expected = usize::from(has);
+            assert_eq!(marks(kind, Mode::Full, &item), expected, "{attributes}");
+            assert_eq!(marks(kind, Mode::SchemaOnly, &item), 0, "{attributes}");
+        }
+        let marked = text(kind, &object("#[graphql(shared = false)]"));
+        let gained = marked.len() - text(kind, &plain).len();
+        assert!(gained < 200, "{kind:?}: {gained}");
+    }
+    for (item, expected) in [
+        ("struct Thing { a: i32, b: i32 }", 0),
+        (
+            "struct Thing { #[graphql(shared = false)] a: i32, b: i32 }",
+            1,
+        ),
+        (
+            "#[graphql(shared = false)] struct Thing { a: i32, b: i32 }",
+            2,
+        ),
+        ("#[graphql(guard = no)] struct Thing { a: i32, b: i32 }", 2),
+    ] {
+        let found = marks(MacroKind::SimpleObject, Mode::Full, item);
+        assert_eq!(found, expected * usize::from(has), "{item}");
+    }
+}
+
+/// A field with `shared` names another function, and has the mark.
+#[test]
+fn a_shared_subscription_takes_another_constructor() {
+    let item = |arguments: &str, returned: &str| {
+        format!("impl Thing {{ #[graphql({arguments})] async fn a(&self) -> {returned} {{ b }} }}")
+    };
+    let expand = |item: &str| {
+        expand(
+            MacroKind::Subscription,
+            Mode::Full,
+            Default::default(),
+            item.parse().unwrap(),
+            || parse_quote!(::graphql_turbo),
+        )
+        .map(|tokens| tokens.to_string())
+    };
+    for (arguments, returned, constructor) in [
+        ("shared", "SharedStream<i32>", "subscribe_shared"),
+        (
+            "shared",
+            "Result<SharedStream<i32>>",
+            "try_subscribe_shared",
+        ),
+        (
+            "shared, guard = no",
+            "SharedStream<i32>",
+            "subscribe_guarded_shared",
+        ),
+    ] {
+        let shared = expand(&item(arguments, returned));
+        if !cfg!(feature = "shared-subscriptions") {
+            let errors = shared.unwrap_err().to_string();
+            assert!(errors.contains("`shared-subscriptions`"), "{errors}");
+            continue;
+        }
+        let shared = shared.unwrap();
+        assert!(shared.contains(&format!(":: {constructor} (")), "{shared}");
+        assert!(shared.contains("shared : true"), "{shared}");
+        let own = expand(&item(&arguments.replace("shared", "visible"), returned)).unwrap();
+        assert!(!own.contains("shared"), "{own}");
+        let gained = shared.len() - own.len();
+        println!("{arguments}: {gained} bytes");
+        assert!(gained < 120, "{arguments}: {gained}");
+    }
+    for (kind, item) in [
+        (
+            MacroKind::Object,
+            "impl Thing { #[graphql(shared)] async fn a(&self) -> i32 { 1 } }",
+        ),
+        (
+            MacroKind::SimpleObject,
+            "struct Thing { #[graphql(shared = true)] a: i32 }",
+        ),
+    ] {
+        let expanded = graphql_turbo_codegen::expand(
+            kind,
+            Mode::Full,
+            Default::default(),
+            item.parse().unwrap(),
+            || parse_quote!(::graphql_turbo),
+        );
+        let errors = expanded.unwrap_err().to_string();
+        assert!(errors.contains("only have `shared = false`"), "{errors}");
+    }
+}

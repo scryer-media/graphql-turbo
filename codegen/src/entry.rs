@@ -182,6 +182,10 @@ pub struct Field<'a> {
     pub tags: &'a [String],
     pub override_from: Option<&'a str>,
     pub requires_scopes: &'a [String],
+    /// A subscription whose subscribers may have their answers together.
+    pub shared: bool,
+    /// See [`Unshared::marks`](crate::args::Unshared::marks).
+    pub unshared: bool,
 }
 
 /// What only the code that puts a field in the registry can have.
@@ -241,6 +245,8 @@ impl Field<'_> {
                 ("compute_complexity", code.complexity),
                 ("directive_invocations", list(code.directives)),
                 ("requires_scopes", text_list(self.requires_scopes)),
+                ("shared", yes(self.shared)),
+                ("unshared", yes(self.unshared)),
             ],
         )
     }
@@ -259,6 +265,9 @@ pub struct Object<'a> {
     pub subscription: bool,
     pub tags: &'a [String],
     pub requires_scopes: &'a [String],
+    /// Whether the fields of its `ComplexObject` are marked, see
+    /// [`Unshared::marks`](crate::args::Unshared::marks).
+    pub complex_unshared: bool,
 }
 
 impl<'a> Object<'a> {
@@ -282,6 +291,7 @@ impl<'a> Object<'a> {
             subscription: true,
             tags: &[],
             requires_scopes: &[],
+            complex_unshared: false,
         }
     }
 

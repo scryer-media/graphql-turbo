@@ -87,6 +87,11 @@ incremental-delivery = ["resolvers", "graphql-turbo-parser/incremental-delivery"
 # enabled. The first one also brings the conversions from and to its types.
 serde_json = ["dep:serde_json", "graphql-turbo-value/serde_json"]
 regex = ["dep:regex", "dep:regex-syntax"]
+# Resolve the events of a subscription once for all subscribers that ask for the same.
+shared-subscriptions = [
+  "graphql-turbo-derive/shared-subscriptions",
+  "graphql-turbo-value/shared-text",
+]
 sonic-rs = ["graphql-turbo-value/sonic-rs"]
 
 [[bench]]

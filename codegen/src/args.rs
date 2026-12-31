@@ -8,6 +8,7 @@ use quote::format_ident;
 use syn::{Expr, GenericParam, Generics, Ident, Lit, LitBool, LitStr, Meta, Path, Type};
 
 use crate::{
+    Mode,
     attrs::{Data, Error, Fields, FromMeta, Ignored, NestedMeta, Result, attributes, read_choice},
     case,
     item::{self, Docs, Item, Ty},
@@ -146,6 +147,38 @@ impl FromMeta for Deprecation {
     }
 }
 
+/// Whether an object or a field of one says with `shared = false` that it is not the same for
+/// all subscribers. It is so by default, and nothing says that it is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unshared(pub bool);
+
+impl FromMeta for Unshared {
+    fn from_word() -> Result<Self> {
+        Self::from_bool(true)
+    }
+
+    fn from_bool(shared: bool) -> Result<Self> {
+        match shared {
+            true => Err(Error::list(
+                "`shared` is for a field of a `#[Subscription]`. An object or a field of one can \
+                 only have `shared = false`",
+            )),
+            false => Ok(Unshared(true)),
+        }
+    }
+}
+
+impl Unshared {
+    /// Whether a field is marked: for what it or its type says, or for a guard that is asked
+    /// before it. Nothing is without the feature `shared-subscriptions`, whose library is the
+    /// only one that has the mark.
+    pub fn marks(self, of_type: Self, is_guarded: bool, mode: Mode) -> bool {
+        cfg!(feature = "shared-subscriptions")
+            && mode == Mode::Full
+            && (self.0 || of_type.0 || is_guarded)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub enum Resolvability {
     #[default]
@@ -205,6 +238,7 @@ attributes! {
         flatten: bool,
         secret: bool,
         complexity: Option<Expr>,
+        unshared("shared"): Unshared,
     }
     many {
         tags("tag"): String,
@@ -253,6 +287,7 @@ attributes! {
         // for InputObject
         input_name: Option<String>,
         guard: Option<Expr>,
+        unshared("shared"): Unshared,
         crate_path("crate"): Option<Path>,
     }
     many {
@@ -356,6 +391,7 @@ attributes! {
         serial: bool,
         resolvability("unresolvable"): Resolvability,
         guard: Option<Expr>,
+        unshared("shared"): Unshared,
         crate_path("crate"): Option<Path>,
     }
     many {
@@ -389,6 +425,7 @@ attributes! {
         visible: Option<Visible>,
         complexity: Option<Expr>,
         flatten: bool,
+        unshared("shared"): Unshared,
     }
     many {
         tags("tag"): String,
@@ -422,6 +459,7 @@ impl ObjectField {
             ("visible", self.visible.is_some()),
             ("complexity", self.complexity.is_some()),
             ("flatten", self.flatten),
+            ("shared", self.unshared.0),
             ("tag", !self.tags.is_empty()),
             ("directive", !self.directives.is_empty()),
             ("requires_scopes", !self.requires_scopes.is_empty()),
@@ -814,6 +852,7 @@ attributes! {
         skip_object_guard: bool,
         visible: Option<Visible>,
         complexity: Option<Expr>,
+        shared: bool,
     }
     many {
         directives("directive"): Expr,
@@ -1038,6 +1077,7 @@ attributes! {
         rename_fields: Option<RenameRule>,
         rename_args: Option<RenameRule>,
         guard: Option<Expr>,
+        unshared("shared"): Unshared,
         crate_path("crate"): Option<Path>,
     }
 }

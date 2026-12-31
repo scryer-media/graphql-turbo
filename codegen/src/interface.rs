@@ -227,6 +227,9 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             tags,
             override_from: override_from.as_deref(),
             requires_scopes,
+            shared: false,
+            // The registry takes it from the objects.
+            unshared: false,
         };
         schema_fields.push(entry.register(
             &crate_name,

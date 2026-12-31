@@ -1,0 +1,1132 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! Events that are resolved once for all subscribers that ask for the same. The tests count
+//! what is resolved, open each resolver themselves and ask for the responses one poll at a
+//! time, so nothing in them takes time.
+
+#![cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use futures_util::{
+    FutureExt, StreamExt,
+    future::BoxFuture,
+    stream::{self, BoxStream},
+};
+use graphql_turbo::{
+    extensions::{
+        Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextResolve,
+        ResolveInfo,
+    },
+    http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody, WebSocketProtocols},
+    runtime::{FutureObj, Runtime, Spawn, SpawnError, Timer},
+    shared_subscriptions::*,
+    *,
+};
+use tokio::sync::Semaphore;
+
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
+
+/// What the resolvers did.
+#[derive(Default)]
+struct Seen {
+    /// The events whose number was asked for, in that order.
+    calls: Mutex<Vec<i32>>,
+    waiting: AtomicUsize,
+}
+
+impl Seen {
+    fn take_calls(&self) -> Vec<i32> {
+        std::mem::take(&mut self.calls.lock().unwrap())
+    }
+
+    fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
+    }
+}
+
+struct Waits<'a>(&'a Seen);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct Job {
+    number: i32,
+    seen: Arc<Seen>,
+    gate: Arc<Semaphore>,
+}
+
+/// Who a subscriber is.
+#[derive(Clone)]
+struct Viewer(&'static str);
+
+/// What it is in.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Tenant(&'static str);
+
+/// What is made for each resolution.
+struct Made(String);
+
+fn is_admin(ctx: &Context<'_>) -> Result<()> {
+    match ctx.data::<Viewer>()?.0 {
+        "admin" => Ok(()),
+        _ => Err("not for you".into()),
+    }
+}
+
+#[Object]
+impl Job {
+    async fn number(&self) -> i32 {
+        self.seen.calls.lock().unwrap().push(self.number);
+        self.number
+    }
+
+    /// Waits until the test opens the gate.
+    async fn later(&self) -> i32 {
+        self.seen.calls.lock().unwrap().push(self.number);
+        self.seen.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waits = Waits(&self.seen);
+        self.gate.acquire().await.unwrap().forget();
+        self.number
+    }
+
+    async fn plus(&self, more: i32) -> i32 {
+        self.seen.calls.lock().unwrap().push(self.number);
+        self.number + more
+    }
+
+    async fn text(&self) -> String {
+        self.seen.calls.lock().unwrap().push(self.number);
+        "x".repeat(self.number as usize)
+    }
+
+    async fn failures(&self) -> Vec<Option<Failure>> {
+        self.seen.calls.lock().unwrap().push(self.number);
+        (0..self.number).map(|_| Some(Failure)).collect()
+    }
+
+    /// Looks for the data of a subscriber.
+    async fn sees(&self, ctx: &Context<'_>) -> Result<Option<String>> {
+        Ok(Some(ctx.data::<Viewer>()?.0.to_string()))
+    }
+
+    async fn tenant(&self, ctx: &Context<'_>) -> Result<&'static str> {
+        Ok(ctx.data::<Tenant>()?.0)
+    }
+
+    async fn made(&self, ctx: &Context<'_>) -> Result<String> {
+        Ok(ctx.data::<Made>()?.0.clone())
+    }
+
+    async fn of_schema(&self, ctx: &Context<'_>) -> Result<u8> {
+        Ok(*ctx.data::<u8>()?)
+    }
+
+    #[graphql(shared = false)]
+    async fn viewer(&self, ctx: &Context<'_>) -> Result<&'static str> {
+        Ok(ctx.data::<Viewer>()?.0)
+    }
+
+    #[graphql(guard = is_admin)]
+    async fn secret(&self) -> Option<i32> {
+        Some(self.number)
+    }
+
+    async fn as_node(&self) -> Node {
+        Node::Own(Own { id: self.number })
+    }
+
+    async fn open(&self) -> Open {
+        Open { id: self.number }
+    }
+
+    async fn panics(&self) -> i32 {
+        self.seen.calls.lock().unwrap().push(self.number);
+        assert!(self.number != 13, "this is what the test is about");
+        self.number
+    }
+}
+
+struct Failure;
+
+#[Object]
+impl Failure {
+    async fn of(&self) -> Result<i32> {
+        Err("no".into())
+    }
+}
+
+struct Open {
+    id: i32,
+}
+
+#[Object]
+impl Open {
+    async fn id(&self) -> i32 {
+        self.id
+    }
+}
+
+struct Own {
+    id: i32,
+}
+
+#[Object(shared = false)]
+impl Own {
+    async fn id(&self) -> i32 {
+        self.id
+    }
+}
+
+#[derive(Interface)]
+#[graphql(field(name = "id", ty = "i32"))]
+enum Node {
+    Own(Own),
+    Open(Open),
+}
+
+#[derive(SimpleObject)]
+#[graphql(complex, guard = is_admin)]
+struct Behind {
+    plain: i32,
+}
+
+#[ComplexObject]
+impl Behind {
+    async fn complex(&self) -> i32 {
+        1
+    }
+}
+
+#[derive(SimpleObject)]
+struct Parts {
+    open: i32,
+    #[graphql(flatten, shared = false)]
+    own: Own,
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn node(&self) -> Option<Node> {
+        None
+    }
+}
+
+#[derive(Clone)]
+struct Hubs {
+    jobs: SharedEvents<Job>,
+    topics: SharedTopics<i32, Job>,
+    behind: SharedEvents<Behind>,
+    parts: SharedEvents<Parts>,
+}
+
+struct Subscription(Hubs);
+
+#[Subscription]
+impl Subscription {
+    #[graphql(shared)]
+    async fn job(&self) -> SharedStream<Job> {
+        self.0.jobs.subscribe()
+    }
+
+    #[graphql(shared)]
+    async fn scoped(&self, ctx: &Context<'_>) -> Result<SharedStream<Job>> {
+        let tenant = ctx.data::<Tenant>()?.clone();
+        Ok(self.0.jobs.subscribe_scoped(tenant))
+    }
+
+    #[graphql(shared)]
+    async fn topic(&self, id: i32) -> SharedStream<Job> {
+        self.0.topics.subscribe(&id)
+    }
+
+    #[graphql(shared, guard = is_admin)]
+    async fn guarded(&self, at_most: Option<i32>) -> SharedStream<Job> {
+        let _ = at_most;
+        self.0.jobs.subscribe()
+    }
+
+    /// The same without the attribute.
+    async fn unshared(&self) -> SharedStream<Job> {
+        self.0.jobs.subscribe()
+    }
+
+    #[graphql(shared)]
+    async fn behind(&self) -> SharedStream<Behind> {
+        self.0.behind.subscribe()
+    }
+
+    #[graphql(shared)]
+    async fn parts(&self) -> SharedStream<Parts> {
+        self.0.parts.subscribe()
+    }
+}
+
+struct Test {
+    schema: Schema<Query, EmptyMutation, Subscription>,
+    hubs: Hubs,
+    seen: Arc<Seen>,
+    gate: Arc<Semaphore>,
+}
+
+type Responses = BoxStream<'static, Response>;
+type Builder = SchemaBuilder<Query, EmptyMutation, Subscription>;
+
+impl Test {
+    fn new() -> Self {
+        Self::with(SharedOptions::new(8, Lag::Skip), |schema| schema)
+    }
+
+    fn with(options: SharedOptions, set: impl FnOnce(Builder) -> Builder) -> Self {
+        let hubs = Hubs {
+            jobs: SharedEvents::with_options(options.clone()),
+            topics: SharedTopics::new(options),
+            behind: SharedEvents::new(1, Lag::Skip),
+            parts: SharedEvents::new(1, Lag::Skip),
+        };
+        let schema = Schema::build(Query, EmptyMutation, Subscription(hubs.clone()))
+            .document_cache(DocumentCacheOptions::default())
+            .data(5_u8);
+        Self {
+            schema: set(schema).finish().unwrap(),
+            hubs,
+            seen: Arc::default(),
+            gate: Arc::new(Semaphore::new(0)),
+        }
+    }
+
+    fn job(&self, number: i32) -> Job {
+        Job {
+            number,
+            seen: self.seen.clone(),
+            gate: self.gate.clone(),
+        }
+    }
+
+    fn send(&self, number: i32) {
+        self.hubs.jobs.send(self.job(number));
+    }
+
+    /// One that has subscribed, and waits for the first event.
+    fn subscribe(&self, request: impl Into<Request>) -> Responses {
+        let mut responses = self.schema.execute_stream(request).boxed();
+        assert!(poll(&mut responses).is_none());
+        responses
+    }
+
+    fn subscribe_all(&self, many: usize, request: &str) -> Vec<Responses> {
+        (0..many).map(|_| self.subscribe(request)).collect()
+    }
+
+    fn check(&self, request: impl Into<Request> + Send) -> Result<(), NotShared> {
+        let check = self.schema.check_shared_subscription(request);
+        check.now_or_never().expect("nothing in it waits")
+    }
+}
+
+/// Asks once. `None` if there is nothing yet.
+fn poll(responses: &mut Responses) -> Option<Response> {
+    let polled = responses.next().now_or_never()?;
+    Some(polled.expect("there is a next one"))
+}
+
+fn is_over(responses: &mut Responses) -> bool {
+    matches!(responses.next().now_or_never(), Some(None))
+}
+
+/// The data of the next response, which is there and has no errors.
+fn data(responses: &mut Responses) -> Value {
+    let response = poll(responses).expect("there is a response");
+    assert_eq!(response.errors, []);
+    // It is text, so that it can be compared.
+    read(&response)
+}
+
+fn read(response: &Response) -> Value {
+    serde_json::from_str(&serde_json::to_string(&response.data).unwrap()).unwrap()
+}
+
+fn number(field: &str, number: i32) -> Value {
+    from_json(serde_json::json!({ field: { "number": number } }))
+}
+
+fn from_json(json: serde_json::Value) -> Value {
+    serde_json::from_value(json).unwrap()
+}
+
+const NUMBER: &str = "subscription { job { number } }";
+
+#[test]
+fn an_event_is_resolved_once_for_all_who_ask_for_the_same() {
+    let test = Test::new();
+    // Nobody is there.
+    test.send(0);
+    let mut all = test.subscribe_all(50, NUMBER);
+    for event in 1..4 {
+        test.send(event);
+        for responses in &mut all {
+            assert_eq!(data(responses), number("job", event));
+        }
+        assert_eq!(test.seen.take_calls(), [event]);
+    }
+    assert!(all.iter_mut().all(|one| poll(one).is_none()));
+}
+
+/// The streams end when no more events can be sent, after those that were.
+#[test]
+fn the_streams_end_with_the_hub() {
+    let jobs = SharedEvents::new(4, Lag::Skip);
+    let mut events = jobs.subscribe();
+    let other = jobs.clone();
+    drop(jobs);
+    other.send(1);
+    drop(other);
+    let first = events.next().now_or_never().unwrap();
+    assert_eq!(*first.unwrap().unwrap(), 1);
+    assert!(events.next().now_or_never().unwrap().is_none());
+
+    let topics = SharedTopics::new(SharedOptions::new(4, Lag::Skip));
+    let mut events = topics.subscribe(&"a");
+    topics.send(&"a", 1);
+    topics.send(&"b", 2);
+    drop(topics);
+    let first = events.next().now_or_never().unwrap();
+    assert_eq!(*first.unwrap().unwrap(), 1);
+    assert!(events.next().now_or_never().unwrap().is_none());
+}
+
+/// Without the attribute it is a stream as any other.
+#[test]
+fn a_field_without_the_attribute_shares_nothing() {
+    let test = Test::new();
+    let mut all = test.subscribe_all(3, "subscription { unshared { number } }");
+    test.send(7);
+    for responses in &mut all {
+        assert_eq!(data(responses), number("unshared", 7));
+    }
+    assert_eq!(test.seen.take_calls(), [7, 7, 7]);
+}
+
+#[test]
+fn what_differs_is_resolved_on_its_own() {
+    let test = Test::new();
+    let plus = |by: Option<i32>, undeclared: i32| {
+        let query = "subscription($by: Int! = 1) { job { plus(more: $by) } }";
+        let variables = match by {
+            Some(by) => value!({ "by": by, "undeclared": undeclared }),
+            None => value!({ "undeclared": undeclared }),
+        };
+        Request::new(query).variables(Variables::from_value(variables))
+    };
+    let two = "query Q { node { id } } \
+               subscription A { job { number } } subscription B { job { number } }";
+    let named = |name: &str| Request::new(two).operation_name(name);
+    let requests = [
+        (Request::new(NUMBER), number("job", 1)),
+        // Another shape.
+        (
+            Request::new("subscription { job { a: number } }"),
+            value!({ "job": { "a": 1 } }),
+        ),
+        // Another name in the response.
+        (
+            Request::new("subscription { other: job { number } }"),
+            number("other", 1),
+        ),
+        (plus(Some(2), 1), value!({ "job": { "plus": 3 } })),
+        (plus(Some(3), 1), value!({ "job": { "plus": 4 } })),
+        // This is the default, whether it is written or not.
+        (plus(Some(1), 1), value!({ "job": { "plus": 2 } })),
+        (plus(None, 2), value!({ "job": { "plus": 2 } })),
+        (named("A"), number("job", 1)),
+        (named("B"), number("job", 1)),
+    ];
+    let subscribe = |(request, _): &(Request, Value)| {
+        let mut copy = Request::new(&request.query).variables(request.variables.clone());
+        copy.operation_name.clone_from(&request.operation_name);
+        test.subscribe(copy)
+    };
+    let mut twice: Vec<_> = requests.iter().chain(&requests).map(subscribe).collect();
+    test.send(1);
+    for (responses, (_, expected)) in twice.iter_mut().zip(requests.iter().chain(&requests)) {
+        assert_eq!(data(responses), *expected);
+    }
+    // The two of the default are one, and all the others are on their own.
+    assert_eq!(test.seen.take_calls(), [1; 8]);
+}
+
+#[test]
+fn scopes_do_not_mix() {
+    let options = SharedOptions::new(8, Lag::Skip)
+        .data(|tenant: &Tenant| {
+            let mut data = Data::default();
+            data.insert(Made(format!("for {}", tenant.0)));
+            data
+        })
+        .data(|(): &()| {
+            let mut data = Data::default();
+            data.insert(Made("for all".into()));
+            data
+        });
+    let test = Test::with(options, |schema| schema);
+    let query = "subscription { scoped { number tenant made ofSchema } }";
+    let request = |tenant| Request::new(query).data(Tenant(tenant));
+    let mut all: Vec<_> = ["a", "b", "a", "b", "a"]
+        .map(|tenant| (tenant, test.subscribe(request(tenant))))
+        .into();
+    test.send(1);
+    for (tenant, responses) in &mut all {
+        let expected = value!({ "scoped": {
+            "number": 1,
+            "tenant": (*tenant),
+            "made": (format!("for {tenant}")),
+            "ofSchema": 5,
+        } });
+        assert_eq!(data(responses), expected);
+    }
+    assert_eq!(test.seen.take_calls(), [1, 1]);
+
+    let mut whole = test.subscribe("subscription { job { made } }");
+    test.send(2);
+    assert_eq!(data(&mut whole), value!({ "job": { "made": "for all" } }));
+}
+
+/// Nothing that one subscriber has gets into the answer of another one.
+#[test]
+fn a_shared_event_has_no_data_of_a_request() {
+    let test = Test::new();
+    let query = "subscription { job { number sees } }";
+    let request = |name| Request::new(query).data(Viewer(name));
+    let mut session = Data::default();
+    session.insert(Viewer("session"));
+    let with_session = test
+        .schema
+        .execute_stream_with_session_data(query, Arc::new(session));
+    let mut all = vec![
+        test.subscribe(request("one")),
+        test.subscribe(request("two")),
+        with_session.boxed(),
+    ];
+    assert!(poll(&mut all[2]).is_none());
+    test.send(1);
+    for responses in &mut all {
+        let response = poll(responses).unwrap();
+        let expected = value!({ "job": { "number": 1, "sees": null } });
+        assert_eq!(read(&response), expected);
+        let [err] = &response.errors[..] else {
+            panic!("{:?}", response.errors)
+        };
+        // The error for data that nobody put there.
+        assert!(err.message.ends_with("Viewer` does not exist."), "{err}");
+        let path = [
+            PathSegment::Field("job".into()),
+            PathSegment::Field("sees".into()),
+        ];
+        assert_eq!(err.path(), path);
+    }
+    assert_eq!(test.seen.take_calls(), [1]);
+}
+
+/// Each of these is resolved for each subscriber, with its own data.
+#[test]
+fn what_is_not_the_same_for_all_is_not_shared() {
+    let test = Test::new();
+    for (selection, one, two) in [
+        ("viewer", value!("admin"), value!("two")),
+        // The guard.
+        ("secret", value!(1), value!(null)),
+        // Below a fragment and an interface, one of whose types is marked.
+        (
+            "asNode { ... { id } }",
+            value!({ "id": 1 }),
+            value!({ "id": 1 }),
+        ),
+    ] {
+        let query = format!("subscription {{ job {{ number of: {selection} }} }}");
+        let request = |name| Request::new(&query).data(Viewer(name));
+        let mut first = test.subscribe(request("admin"));
+        let mut second = test.subscribe(request("two"));
+        test.send(1);
+        let first = poll(&mut first).unwrap();
+        assert_eq!(first.errors, [], "{selection}");
+        let expected = value!({ "job": { "number": 1, "of": one } });
+        assert_eq!(read(&first), expected);
+        let second = poll(&mut second).unwrap();
+        let messages: Vec<_> = second.errors.iter().map(|err| &*err.message).collect();
+        let refused: &[&str] = if selection == "secret" {
+            &["not for you"]
+        } else {
+            &[]
+        };
+        assert_eq!(messages, refused);
+        let expected = value!({ "job": { "number": 1, "of": two } });
+        assert_eq!(read(&second), expected);
+        assert_eq!(test.seen.take_calls(), [1, 1], "{selection}");
+    }
+}
+
+#[test]
+fn the_check_says_what_is_shared() {
+    let test = Test::new();
+    let per_subscriber = |field: &str| {
+        Err(NotShared::PerSubscriber {
+            field: field.into(),
+        })
+    };
+    for (query, expected) in [
+        (NUMBER, Ok(())),
+        (
+            "subscription { job { __typename open { id } ofSchema } }",
+            Ok(()),
+        ),
+        // The guard of the field is asked for each subscriber anyway.
+        ("subscription { guarded(atMost: 1) { number } }", Ok(())),
+        ("subscription { job { number @skip(if: true) } }", Ok(())),
+        (
+            "subscription { job { viewer } }",
+            per_subscriber("Job.viewer"),
+        ),
+        (
+            "subscription { job { secret } }",
+            per_subscriber("Job.secret"),
+        ),
+        (
+            "subscription { job { ...A } } fragment A on Job { number ...B } \
+             fragment B on Job { viewer }",
+            per_subscriber("Job.viewer"),
+        ),
+        (
+            "subscription { job { asNode { id } } }",
+            per_subscriber("Node.id"),
+        ),
+        (
+            "subscription { job { asNode { ... on Open { id } } } }",
+            Ok(()),
+        ),
+        (
+            "subscription { job { asNode { ... on Own { id } } } }",
+            per_subscriber("Own.id"),
+        ),
+        // The guard of a struct is that of its `ComplexObject` too.
+        (
+            "subscription { behind { plain } }",
+            per_subscriber("Behind.plain"),
+        ),
+        (
+            "subscription { behind { complex } }",
+            per_subscriber("Behind.complex"),
+        ),
+        // A part is marked in the object that has it.
+        ("subscription { parts { open } }", Ok(())),
+        ("subscription { parts { id } }", per_subscriber("Parts.id")),
+        (
+            "subscription { unshared { number } }",
+            Err(NotShared::FieldNotShared {
+                field: "Subscription.unshared".into(),
+            }),
+        ),
+        ("{ node { id } }", Err(NotShared::NoSubscription)),
+    ] {
+        assert_eq!(test.check(query), expected, "{query}");
+    }
+    let Err(NotShared::Refused(errors)) = test.check("subscription { job { nothing } }") else {
+        panic!("there is no such field")
+    };
+    assert_eq!(errors[0].code, Some(ErrorCode::ValidationFailed));
+    assert_eq!(
+        per_subscriber("Job.viewer").unwrap_err().to_string(),
+        "the field `Job.viewer` is not the same for all subscribers"
+    );
+}
+
+/// The subscriptions that run have the document of a text together, also without a cache.
+#[test]
+fn a_document_cache_is_not_needed() {
+    let hubs = Test::new().hubs;
+    let test = Test {
+        schema: Schema::build(Query, EmptyMutation, Subscription(hubs.clone()))
+            .finish()
+            .unwrap(),
+        hubs,
+        ..Test::new()
+    };
+    assert_eq!(test.check(NUMBER), Ok(()));
+    let mut all = test.subscribe_all(3, NUMBER);
+    // Another text is another document.
+    all.push(test.subscribe("subscription { job { number  } }"));
+    test.send(1);
+    for responses in &mut all {
+        assert_eq!(data(responses), number("job", 1));
+    }
+    assert_eq!(test.seen.take_calls(), [1, 1]);
+}
+
+/// Gives a document of its own for each request.
+struct Replaces;
+
+impl ExtensionFactory for Replaces {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
+}
+
+impl Extension for Replaces {
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: NextParseQuery<'a>,
+    ) -> BoxFuture<'a, ServerResult<Arc<parser::types::ExecutableDocument>>> {
+        Box::pin(async move {
+            let document = next.run(ctx, query, variables).await?;
+            Ok(Arc::new((*document).clone()))
+        })
+    }
+}
+
+/// Nobody knows whether what an extension made is the same for the next request.
+#[test]
+fn a_document_of_an_extension_is_not_shared() {
+    let options = SharedOptions::new(8, Lag::Skip);
+    let test = Test::with(options, |schema| schema.extension(Replaces));
+    assert_eq!(test.check(NUMBER), Err(NotShared::DocumentNotKept));
+    let mut all = test.subscribe_all(2, NUMBER);
+    test.send(1);
+    for responses in &mut all {
+        assert_eq!(data(responses), number("job", 1));
+    }
+    assert_eq!(test.seen.take_calls(), [1, 1]);
+}
+
+/// The guard and the arguments of the field belong to one subscriber.
+#[test]
+fn the_field_itself_is_asked_for_each_subscriber() {
+    let test = Test::new();
+    let query = "subscription($n: Int) { guarded(atMost: $n) { number } }";
+    let request = |name| Request::new(query).data(Viewer(name));
+    let mut refused = test.schema.execute_stream(request("two")).boxed();
+    let response = poll(&mut refused).unwrap();
+    assert_eq!(response.errors[0].message, "not for you");
+    assert!(is_over(&mut refused));
+    let mut all = [
+        test.subscribe(request("admin")),
+        test.subscribe(request("admin")),
+    ];
+    test.send(3);
+    for responses in &mut all {
+        assert_eq!(data(responses), number("guarded", 3));
+    }
+    assert_eq!(test.seen.take_calls(), [3]);
+}
+
+const LATER: &str = "subscription { job { later } }";
+
+#[test]
+fn who_leaves_strands_nobody() {
+    let test = Test::new();
+    let mut all = test.subscribe_all(3, LATER);
+    test.send(1);
+    assert!(all.iter_mut().all(|one| poll(one).is_none()));
+    assert_eq!((test.seen.take_calls(), test.seen.waiting()), (vec![1], 1));
+    // This is the one that began.
+    drop(all.remove(0));
+    assert_eq!(test.seen.waiting(), 1);
+    test.gate.add_permits(1);
+    for responses in &mut all {
+        assert_eq!(data(responses), value!({ "job": { "later": 1 } }));
+    }
+    assert_eq!((test.seen.take_calls(), test.seen.waiting()), (vec![], 0));
+}
+
+#[test]
+fn the_work_is_dropped_with_the_last_who_waits() {
+    let test = Test::new();
+    let mut all = test.subscribe_all(3, LATER);
+    test.send(1);
+    // The third one has not asked for it.
+    assert!(all.iter_mut().take(2).all(|one| poll(one).is_none()));
+    assert_eq!(test.seen.waiting(), 1);
+    drop(all.remove(0));
+    drop(all.remove(0));
+    assert_eq!(test.seen.waiting(), 1);
+    drop(all);
+    assert_eq!((test.seen.take_calls(), test.seen.waiting()), (vec![1], 0));
+    // The hub goes on.
+    let mut next = test.subscribe(NUMBER);
+    test.send(2);
+    assert_eq!(data(&mut next), number("job", 2));
+}
+
+/// A slow one gets the events in their order, and holds up nobody.
+#[test]
+fn who_is_behind_skips_what_is_no_longer_kept() {
+    let test = Test::with(SharedOptions::new(3, Lag::Skip), |schema| schema);
+    let (mut fast, mut slow) = (test.subscribe(NUMBER), test.subscribe(NUMBER));
+    for event in 1..=6 {
+        test.send(event);
+        assert_eq!(data(&mut fast), number("job", event));
+    }
+    assert_eq!(test.seen.take_calls(), [1, 2, 3, 4, 5, 6]);
+    for event in 4..=6 {
+        assert_eq!(data(&mut slow), number("job", event));
+    }
+    assert!(poll(&mut slow).is_none());
+    // The answers were kept with the events.
+    assert!(test.seen.take_calls().is_empty());
+}
+
+#[test]
+fn who_is_behind_can_be_ended() {
+    let test = Test::with(SharedOptions::new(2, Lag::End), |schema| schema);
+    let own = "subscription { job { number of: ofSchema } }";
+    let viewer = "subscription { job { viewer } }";
+    let (mut fast, mut even) = (test.subscribe(NUMBER), test.subscribe(NUMBER));
+    let mut slow = [
+        test.subscribe(NUMBER),
+        test.subscribe(own),
+        // This one resolves its events itself.
+        test.subscribe(Request::new(viewer).data(Viewer("one"))),
+    ];
+    for event in 1..=3 {
+        test.send(event);
+        assert_eq!(data(&mut fast), number("job", event));
+        if event == 1 {
+            assert_eq!(data(&mut even), number("job", event));
+        }
+    }
+    // As far behind as there are events.
+    assert_eq!(data(&mut even), number("job", 2));
+    for responses in &mut slow {
+        let response = poll(responses).unwrap();
+        assert_eq!(response.data, Value::Null);
+        let [err] = &response.errors[..] else {
+            panic!("{:?}", response.errors)
+        };
+        assert_eq!(err.code, Some(ErrorCode::SubscriptionLagged));
+        assert_eq!(err.path(), [PathSegment::Field("job".into())]);
+        assert!(is_over(responses));
+    }
+    assert_eq!(data(&mut even), number("job", 3));
+    test.send(4);
+    assert_eq!(data(&mut fast), number("job", 4));
+}
+
+#[test]
+fn a_topic_has_so_many_groups() {
+    let options = SharedOptions::new(8, Lag::Skip).max_groups(2);
+    let test = Test::with(options, |schema| schema);
+    let query = |name: &str| format!("subscription {{ job {{ {name}: number }} }}");
+    let names = ["a", "b", "c", "c", "a"];
+    let mut all = names.map(|name| test.subscribe(query(name)));
+    test.send(1);
+    for (name, responses) in names.iter().zip(&mut all) {
+        let expected = serde_json::json!({ "job": { *name: 1 } });
+        assert_eq!(data(responses), from_json(expected));
+    }
+    // Both of `c` do it themselves.
+    assert_eq!(test.seen.take_calls(), [1; 4]);
+    // There is room again once a group is gone.
+    drop(all);
+    let mut all = ["c", "c"].map(|name| test.subscribe(query(name)));
+    test.send(2);
+    assert!(all.iter_mut().all(|responses| poll(responses).is_some()));
+    assert_eq!(test.seen.take_calls(), [2]);
+}
+
+#[test]
+fn there_are_so_many_topics() {
+    let options = SharedOptions::new(8, Lag::Skip).max_topics(2);
+    let test = Test::with(options, |schema| schema);
+    let topic = |id: i32| format!("subscription {{ topic(id: {id}) {{ number }} }}");
+    // Nobody sends anything to the second one.
+    let mut all = [1, 2, 1].map(|id| test.subscribe(topic(id)));
+    let mut refused = test.schema.execute_stream(topic(3)).boxed();
+    let response = poll(&mut refused).unwrap();
+    assert_eq!(
+        response.errors[0].code,
+        Some(ErrorCode::TooManySubscriptionTopics)
+    );
+    assert!(is_over(&mut refused));
+    let mut stream = test.hubs.topics.subscribe(&3);
+    let failed = stream.next().now_or_never().unwrap().unwrap();
+    assert!(failed.is_err());
+    assert!(stream.next().now_or_never().unwrap().is_none());
+
+    test.hubs.topics.send(&1, test.job(1));
+    test.hubs.topics.send(&3, test.job(3));
+    assert_eq!(data(&mut all[0]), number("topic", 1));
+    assert!(poll(&mut all[1]).is_none());
+    assert_eq!(data(&mut all[2]), number("topic", 1));
+    assert_eq!(test.seen.take_calls(), [1]);
+
+    // A topic is gone with its last subscriber.
+    let [first, second, third] = all;
+    drop(first);
+    assert!(is_refused(&test, &topic(3)));
+    drop(second);
+    let mut other = test.subscribe(topic(3));
+    assert!(is_refused(&test, &topic(4)));
+    test.hubs.topics.send(&3, test.job(4));
+    assert_eq!(data(&mut other), number("topic", 4));
+    drop((third, other));
+    drop(test.subscribe(topic(5)));
+}
+
+fn is_refused(test: &Test, query: &str) -> bool {
+    let mut responses = test.schema.execute_stream(query).boxed();
+    poll(&mut responses).is_some_and(|response| response.is_err())
+}
+
+/// Each member is held to the limits as if it had resolved the event, and no event counts for
+/// the next one.
+#[test]
+fn the_limits_are_those_of_each_member() {
+    let options = || SharedOptions::new(8, Lag::Skip);
+    let bytes = Test::with(options(), |schema| schema.limit_response_bytes(200));
+    let errors = Test::with(options(), |schema| schema.limit_execution_errors(3));
+    for (test, query, small, large, code) in [
+        (
+            &bytes,
+            "subscription { job { text } }",
+            100,
+            1_000,
+            ErrorCode::ResponseTooLarge,
+        ),
+        (
+            &errors,
+            "subscription { job { failures { of } } }",
+            3,
+            4,
+            ErrorCode::TooManyExecutionErrors,
+        ),
+    ] {
+        let mut all = test.subscribe_all(3, query);
+        for event in [small, large, small] {
+            test.send(event);
+            for responses in &mut all {
+                let response = poll(responses).unwrap();
+                let refused = response.errors.iter().any(|err| err.code == Some(code));
+                assert_eq!(refused, event == large, "{event}: {:?}", response.errors);
+            }
+        }
+        assert_eq!(test.seen.take_calls(), [small, large, small]);
+    }
+}
+
+#[test]
+fn the_errors_have_the_same_paths_for_all() {
+    let test = Test::new();
+    let mut all = test.subscribe_all(3, "subscription { a: job { b: failures { c: of } } }");
+    test.send(2);
+    for responses in &mut all {
+        let response = poll(responses).unwrap();
+        let expected = value!({ "a": { "b": [null, null] } });
+        assert_eq!(read(&response), expected);
+        let errors: Vec<_> = response.errors.iter().collect();
+        assert_eq!(errors.len(), 2);
+        for (at, err) in errors.into_iter().enumerate() {
+            assert_eq!(err.message, "no");
+            assert_eq!(
+                err.locations(),
+                [Pos {
+                    line: 1,
+                    column: 39
+                }]
+            );
+            let path = [
+                PathSegment::Field("a".into()),
+                PathSegment::Field("b".into()),
+                PathSegment::Index(at),
+                PathSegment::Field("c".into()),
+            ];
+            assert_eq!(err.path(), path);
+        }
+    }
+    assert_eq!(test.seen.take_calls(), [2]);
+}
+
+/// A panic is where it would be without the others, and none of them waits for good.
+#[test]
+fn a_panic_is_that_of_each_member() {
+    let test = Test::new();
+    let mut all = test.subscribe_all(2, "subscription { job { panics } }");
+    test.send(13);
+    for responses in &mut all {
+        let polled = std::panic::AssertUnwindSafe(|| poll(responses));
+        assert!(std::panic::catch_unwind(polled).is_err());
+    }
+    // Once together, and then for each.
+    assert_eq!(test.seen.take_calls(), [13, 13, 13]);
+}
+
+/// Counts the hooks of a request, which add to its response.
+#[derive(Clone, Default)]
+struct Hooks(Arc<(AtomicUsize, AtomicUsize)>);
+
+impl ExtensionFactory for Hooks {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(self.clone())
+    }
+}
+
+impl Extension for Hooks {
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        operation_name: Option<&'a str>,
+        next: NextExecute<'a>,
+    ) -> BoxFuture<'a, Response> {
+        let number = self.0.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            let response = next.run(ctx, operation_name).await;
+            response.extension("number", Value::from(number))
+        })
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        self.0.1.fetch_add(1, Ordering::SeqCst);
+        Box::pin(next.run(ctx, info))
+    }
+}
+
+#[test]
+fn an_extension_has_the_response_of_each_member() {
+    let hooks = Hooks::default();
+    let options = SharedOptions::new(8, Lag::Skip);
+    let test = Test::with(options, |schema| schema.extension(hooks.clone()));
+    let mut all = test.subscribe_all(2, NUMBER);
+    test.send(1);
+    for (at, responses) in all.iter_mut().enumerate() {
+        let response = poll(responses).unwrap();
+        assert_eq!(read(&response), number("job", 1));
+        assert_eq!(response.extensions["number"], Value::from(at));
+    }
+    assert_eq!(test.seen.take_calls(), [1]);
+    assert_eq!(hooks.0.1.load(Ordering::SeqCst), 0);
+}
+
+/// It is resolved once anyway, and in the order of the hub.
+#[test]
+fn events_at_once_change_nothing_for_a_shared_field() {
+    let options = SharedOptions::new(8, Lag::Skip);
+    let test = Test::with(options, |schema| schema.subscription_events_at_once(4));
+    let mut all = test.subscribe_all(2, LATER);
+    (1..=3).for_each(|event| test.send(event));
+    assert!(all.iter_mut().all(|one| poll(one).is_none()));
+    assert_eq!(test.seen.waiting(), 1);
+    test.gate.add_permits(3);
+    for responses in &mut all {
+        for event in 1..=3 {
+            assert_eq!(data(responses), value!({ "job": { "later": event } }));
+        }
+    }
+    assert_eq!(test.seen.take_calls(), [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn over_websockets() {
+    let test = Test::new();
+    let mut sockets = Vec::new();
+    for id in ["1", "2", "3"] {
+        let (sender, receiver) = futures_channel::mpsc::unbounded();
+        let send = |message: serde_json::Value| sender.unbounded_send(message.to_string());
+        send(serde_json::json!({ "type": "connection_init" })).unwrap();
+        let payload = serde_json::json!({ "query": NUMBER });
+        send(serde_json::json!({ "type": "subscribe", "id": id, "payload": payload })).unwrap();
+        let schema = test.schema.clone();
+        let mut socket = Socket::new(schema, receiver, WebSocketProtocols::GraphqlTransportWs);
+        let ack = socket.next().await.unwrap().into_text().unwrap();
+        assert_eq!(ack, r#"{"type":"connection_ack"}"#);
+        assert!(socket.next().now_or_never().is_none());
+        sockets.push((id, sender, socket));
+    }
+    for event in 1..=2 {
+        test.send(event);
+        for (id, _, socket) in &mut sockets {
+            let text = socket.next().await.unwrap().into_text().unwrap();
+            assert_eq!(
+                text,
+                format!(
+                    r#"{{"type":"next","id":"{id}","payload":{{"data":{{"job":{{"number":{event}}}}}}}}}"#
+                )
+            );
+        }
+        assert_eq!(test.seen.take_calls(), [event]);
+    }
+}
+
+/// Lets no time pass, and has nothing to spawn.
+struct Still;
+
+impl Spawn for Still {
+    fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        Err(SpawnError::shutdown())
+    }
+}
+
+impl Timer for Still {
+    fn delay(&self, _: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn over_multipart_responses() {
+    let test = Test::new();
+    let runtime = Runtime::new(Still, Still);
+    let mut answers = Vec::new();
+    for _ in 0..3 {
+        let headers = [
+            ("content-type", "application/json"),
+            (
+                "accept",
+                r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#,
+            ),
+        ];
+        let head = RequestHead::new("POST", "", headers);
+        let body = serde_json::json!({ "query": NUMBER }).to_string();
+        let body = || stream::iter([Ok(body.into())]).boxed();
+        let request = IncomingRequest::new(&head, RequestOptions::default(), &runtime, body);
+        let exchange = request.unwrap().exchange().await.unwrap();
+        let response = exchange.execute(test.schema.clone()).await;
+        let ResponseBody::Stream(parts) = response.into_body() else {
+            panic!("it has parts")
+        };
+        let mut parts = parts.boxed();
+        while parts.next().now_or_never().is_some() {}
+        answers.push(parts);
+    }
+    test.send(1);
+    for parts in &mut answers {
+        let mut text = Vec::new();
+        while let Some(part) = parts.next().now_or_never() {
+            text.extend_from_slice(part.unwrap().as_ref());
+        }
+        let text = String::from_utf8(text).unwrap();
+        let expected = r#"{"payload":{"data":{"job":{"number":1}}}}"#;
+        assert_eq!(text.matches(expected).count(), 1, "{text}");
+    }
+    assert_eq!(test.seen.take_calls(), [1]);
+}

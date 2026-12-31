@@ -402,6 +402,15 @@ impl Prepared {
         self.known.as_ref()?;
         Some(Arc::downgrade(&self.operation))
     }
+
+    /// The same once more, if other requests may have it as well.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn again(&self) -> Option<Self> {
+        Some(Self {
+            operation: self.operation.clone(),
+            known: Some(self.known.clone()?),
+        })
+    }
 }
 
 #[cfg(feature = "incremental-delivery")]

@@ -418,6 +418,9 @@ macro_rules! shared_setters {
         /// before, but those of several events may run at the same time. One that keeps
         /// something from one hook to the next, as `ApolloTracing` does, mixes them up.
         ///
+        /// A field whose events are shared, see the feature `shared-subscriptions`, does not
+        /// look at this: its events are resolved once anyway, in the order of the hub.
+        ///
         /// It can be 256 at most. With more, or with 0, [`finish`](Self::finish) returns
         /// [`SchemaError::EventsAtOnce`](crate::SchemaError::EventsAtOnce).
         #[cfg(feature = "resolvers")]

@@ -19,6 +19,7 @@ proc-macro = true
 # See the feature of the same name of `graphql-turbo`.
 default = ["resolvers"]
 resolvers = []
+shared-subscriptions = ["graphql-turbo-codegen/shared-subscriptions"]
 
 [dependencies]
 graphql-turbo-codegen.workspace = true

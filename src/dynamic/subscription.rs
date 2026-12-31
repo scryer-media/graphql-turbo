@@ -7,6 +7,9 @@ use futures_util::{
     Future, FutureExt, Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream,
 };
 
+#[cfg(feature = "shared-subscriptions")]
+use std::{any::Any, borrow::Cow};
+
 use super::{
     Directive,
     checks::Guards,
@@ -27,10 +30,24 @@ use crate::{
     registry::{ObjectBuilder, Registry},
     resolver_utils::{Told, resolve_output},
     schema::no_object,
-    subscription::{EventKind, Message, Messages, NotStarted, RootSubscription, Start},
+    subscription::{EventKind, Message, NotStarted, RootSubscription, Start, Started},
+};
+#[cfg(feature = "shared-subscriptions")]
+use crate::{
+    SchemaEnv,
+    shared_subscriptions::SharedStream,
+    subscription::{Messages, shared},
 };
 
-type BoxResolveFut<'a> = BoxFuture<'a, Result<BoxStream<'a, Result<FieldValue<'a>>>>>;
+type BoxResolveFut<'a> = BoxFuture<'a, Result<Events<'a>>>;
+
+/// What a resolver gives.
+pub(crate) enum Events<'a> {
+    Own(BoxStream<'a, Result<FieldValue<'a>>>),
+    /// Others may have them too.
+    #[cfg(feature = "shared-subscriptions")]
+    Shared(SharedStream<FieldValue<'static>>),
+}
 
 /// A future that returned from field resolver
 pub struct SubscriptionFieldFuture<'a>(pub(crate) BoxResolveFut<'a>);
@@ -58,10 +75,30 @@ impl<'a> SubscriptionFieldFuture<'a> {
         Self(
             async move {
                 let res = future.await?.map_ok(Into::into);
-                Ok(res.boxed())
+                Ok(Events::Own(res.boxed()))
             }
             .boxed(),
         )
+    }
+}
+
+/// A future that returns the events of a hub, for [`SubscriptionField::shared`]
+#[cfg(feature = "shared-subscriptions")]
+#[cfg_attr(docsrs, doc(cfg(feature = "shared-subscriptions")))]
+pub struct SharedFieldFuture<'a>(BoxResolveFut<'a>);
+
+#[cfg(feature = "shared-subscriptions")]
+impl<'a> SharedFieldFuture<'a> {
+    /// Create one from a future that subscribes to a hub
+    ///
+    /// # Errors
+    ///
+    /// An error of the future is the only response, as there is no stream.
+    pub fn new<Fut>(future: Fut) -> Self
+    where
+        Fut: Future<Output = Result<SharedStream<FieldValue<'static>>>> + Send + 'a,
+    {
+        Self(Box::pin(async move { Ok(Events::Shared(future.await?)) }))
     }
 }
 
@@ -75,6 +112,8 @@ pub struct SubscriptionField {
     guards: Guards,
     skip_object_guard: bool,
     complexity: Option<BoxComplexityFn>,
+    #[cfg(feature = "shared-subscriptions")]
+    is_shared: bool,
 }
 
 impl SubscriptionField {
@@ -91,6 +130,42 @@ impl SubscriptionField {
             guards: Guards::default(),
             skip_object_guard: false,
             complexity: None,
+            #[cfg(feature = "shared-subscriptions")]
+            is_shared: false,
+        }
+    }
+
+    /// Create a GraphQL subscription field whose events are resolved once for all subscribers
+    /// that ask for the same, as with `#[graphql(shared)]`. The events are those of a hub, see
+    /// [`shared_subscriptions`](crate::shared_subscriptions).
+    ///
+    /// ```
+    /// # #[cfg(feature = "resolvers")] {
+    /// use graphql_turbo::{dynamic::*, shared_subscriptions::*};
+    ///
+    /// let ticks: SharedEvents<FieldValue<'static>> = SharedEvents::new(16, Lag::Skip);
+    /// let hub = ticks.clone();
+    /// let field = SubscriptionField::shared("ticks", TypeRef::named_nn(TypeRef::INT), move |_| {
+    ///     let events = hub.subscribe();
+    ///     SharedFieldFuture::new(async move { Ok(events) })
+    /// });
+    /// ticks.send(FieldValue::value(1));
+    /// # let _ = field;
+    /// # }
+    /// ```
+    #[cfg(feature = "shared-subscriptions")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "shared-subscriptions")))]
+    pub fn shared<N, T, F>(name: N, ty: T, resolver_fn: F) -> Self
+    where
+        N: Into<String>,
+        T: Into<TypeRef>,
+        F: for<'a> Fn(ResolverContext<'a>) -> SharedFieldFuture<'a> + Send + Sync + 'static,
+    {
+        Self {
+            is_shared: true,
+            ..Self::new(name, ty, move |ctx| {
+                SubscriptionFieldFuture(resolver_fn(ctx).0)
+            })
         }
     }
 
@@ -161,6 +236,8 @@ impl Subscription {
 
     pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         let fields = self.fields.values_mut().map(|field| Registered {
+            #[cfg(feature = "shared-subscriptions")]
+            shared: field.is_shared,
             complexity: field.complexity.as_ref(),
             ..Registered::from(&mut field.parts)
         });
@@ -188,7 +265,7 @@ impl SubscriptionField {
         root: &'a Subscription,
         types: &'a Types,
         ctx: &'a Context<'a>,
-    ) -> Result<Messages<'a, NamedEvent<'a>>, NotStarted> {
+    ) -> Result<Started<'a, Named>, NotStarted> {
         if !self.skip_object_guard {
             root.guards.check(ctx).await?;
         }
@@ -202,12 +279,30 @@ impl SubscriptionField {
             args,
             parent_value: root_value(ctx.query_env),
         });
-        let stream = started.0.await?;
         let ty = &self.parts.ty;
-        Ok(Box::pin(stream.map(move |value| Message {
-            is_last: value.is_err(),
-            value: NamedEvent { ty, value },
-        })))
+        match started.0.await? {
+            Events::Own(stream) => Ok(Started::Own(Box::pin(stream.map(move |value| Message {
+                is_last: value.is_err(),
+                value: NamedEvent {
+                    ty,
+                    value: value.map(EventValue::Own),
+                },
+            })))),
+            #[cfg(feature = "shared-subscriptions")]
+            Events::Shared(stream) => {
+                let own = move |member| -> Messages<'a, NamedEvent<'a>> {
+                    let stream = SharedStream::<FieldValue<'static>>::new(member);
+                    Box::pin(stream.map(move |value| Message {
+                        is_last: value.is_err(),
+                        value: NamedEvent {
+                            ty,
+                            value: value.map(EventValue::Kept),
+                        },
+                    }))
+                };
+                shared(stream.member, (), Box::new(own))
+            }
+        }
     }
 }
 
@@ -232,7 +327,17 @@ pub(crate) enum Named {}
 
 pub(crate) struct NamedEvent<'a> {
     ty: &'a TypeRef,
-    value: Result<FieldValue<'a>>,
+    value: Result<EventValue<'a>>,
+}
+
+enum EventValue<'a> {
+    Own(FieldValue<'a>),
+    /// Others may have it too.
+    #[cfg(feature = "shared-subscriptions")]
+    Kept(Arc<FieldValue<'static>>),
+    /// The same for as long as it is resolved.
+    #[cfg(feature = "shared-subscriptions")]
+    Lent(&'a FieldValue<'static>),
 }
 
 impl EventKind for Named {
@@ -246,6 +351,30 @@ impl EventKind for Named {
     ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
         event.resolve(ctx, field, told)
     }
+
+    #[cfg(feature = "shared-subscriptions")]
+    type View = ();
+
+    #[cfg(feature = "shared-subscriptions")]
+    fn shared<'a>(
+        (): (),
+        schema_env: &'a SchemaEnv,
+        field: &'a Field,
+        event: &'a (dyn Any + Send + Sync),
+    ) -> NamedEvent<'a> {
+        const UNKNOWN: &TypeRef = &TypeRef::Named(Cow::Borrowed(""));
+        let name = schema_env.registry.subscription_type.as_ref();
+        let root = name.and_then(|name| schema_env.types.by_name.get(name));
+        let root = root.and_then(Type::as_subscription);
+        let field = root.and_then(|root| root.fields.get(field.name.node.as_str()));
+        // The subscriber came by that field, and a hub has events of one type.
+        NamedEvent {
+            ty: field.map_or(UNKNOWN, |field| &field.parts.ty),
+            value: Ok(EventValue::Lent(
+                event.downcast_ref().unwrap_or(&FieldValue::NULL),
+            )),
+        }
+    }
 }
 
 impl NamedEvent<'_> {
@@ -258,7 +387,11 @@ impl NamedEvent<'_> {
         told: &Told<'_>,
     ) -> ServerResult<Value> {
         let value = match &self.value {
-            Ok(value) => value,
+            Ok(EventValue::Own(value)) => value,
+            #[cfg(feature = "shared-subscriptions")]
+            Ok(EventValue::Kept(value)) => &**value,
+            #[cfg(feature = "shared-subscriptions")]
+            Ok(EventValue::Lent(value)) => *value,
             Err(err) => {
                 let err = err.clone().into_server_error(field.pos);
                 return Err(ctx.set_error_path(err));

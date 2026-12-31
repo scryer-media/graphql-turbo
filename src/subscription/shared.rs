@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! Events that are resolved once for all subscribers that ask for the same, see
+//! [`shared_subscriptions`](crate::shared_subscriptions).
+
+use std::{
+    fmt::Write,
+    future::{Future, poll_fn},
+    panic::AssertUnwindSafe,
+    pin::Pin,
+    sync::Arc,
+};
+
+use futures_util::FutureExt;
+
+use super::{
+    run::{MessageField, root_fields, root_name, told_of},
+    start::{EventKind, Messages, SharedSource},
+};
+use crate::{
+    Context, Data, Name, Positioned, QueryPathNode, QueryPathSegment, Response, SchemaEnv,
+    ServerError, Value, Variables,
+    budget::{Answer, Counters, Requested},
+    context::{QueryEnv, QueryEnvInner, Seldom, SharedData},
+    document_cache::{Prepared, PreparedOperation},
+    extensions::Extensions,
+    hash::HashSet,
+    parser::types::{Field, Selection, VariableDefinition},
+    registry::MetaTypeName,
+    resolver_utils::{Told, pin},
+    response_stream::send,
+    shared_subscriptions::{
+        AnyEvent, GroupKey, Member, Next, NotShared, Resolution, Resolve, ScopeValue, Taken,
+    },
+    validation::Limits,
+};
+
+/// What an event came to, for all members of a group.
+pub(crate) struct Payload {
+    /// The text is there once, see [`Value::share`].
+    data: Value,
+    errors: Vec<ServerError>,
+    counters: Counters,
+}
+
+/// A subscriber whose answers are made for all of its group.
+pub(super) struct Joined<K: EventKind> {
+    member: Member,
+    view: K::View,
+}
+
+impl<'a, K: EventKind> SharedSource<'a, K> {
+    /// Makes the subscriber one of a group, by what it asks for. If it cannot be, it has a
+    /// stream of its own, as without any of this.
+    pub(super) fn join(
+        self: Box<Self>,
+        ctx: &Context<'_>,
+    ) -> Result<Joined<K>, Messages<'a, K::Event<'a>>> {
+        let Self { member, view, own } = *self;
+        match may_share(ctx.schema_env, ctx.query_env, ctx.item).is_ok()
+            && join::<K>(&member, view, ctx)
+        {
+            true => Ok(Joined { member, view }),
+            false => Err(own(member)),
+        }
+    }
+}
+
+fn join<K: EventKind>(member: &Member, view: K::View, ctx: &Context<'_>) -> bool {
+    let env = ctx.query_env;
+    let (Some(scope), Some(prepared)) = (member.scope(), env.prepared.again()) else {
+        return false;
+    };
+    let key = ctx.item.node.response_key().node.clone();
+    let definitions = &env.prepared.operation.node.variable_definitions;
+    #[cfg(feature = "dynamic-schema")]
+    let is_unchecked = !env.is_checked();
+    #[cfg(not(feature = "dynamic-schema"))]
+    let is_unchecked = false;
+    let group = GroupKey {
+        scope: scope.clone(),
+        operation: std::ptr::from_ref::<PreparedOperation>(&prepared).addr(),
+        limits: Arc::as_ptr(&env.limits).addr(),
+        key: key.clone(),
+        variables: text_of(definitions, &env.variables),
+        is_unchecked,
+    };
+    member.join(group, || {
+        // The others may not have been sent by all of the group.
+        let mut variables = Variables::default();
+        for definition in definitions {
+            let name = &definition.node.name.node;
+            if let Some(value) = env.variables.get(name) {
+                variables.insert(name.clone(), value.clone());
+            }
+        }
+        Arc::new(GroupResolver::<K> {
+            schema_env: ctx.schema_env.clone(),
+            prepared,
+            variables,
+            limits: env.limits.clone(),
+            own_values: env.requested().own_values(),
+            has_many_fields: env.has_many_fields(),
+            is_unchecked,
+            key,
+            scope: scope.clone(),
+            data: member.data_factory(),
+            view,
+        })
+    })
+}
+
+/// The values of the variables of an operation. Those that it does not declare are nothing to
+/// it, and one that is not given is its default.
+fn text_of(definitions: &[Positioned<VariableDefinition>], variables: &Variables) -> String {
+    let mut out = String::new();
+    for definition in definitions {
+        let definition = &definition.node;
+        let default = definition.default_value.as_ref().map(|value| &value.node);
+        match variables.get(&definition.name.node).or(default) {
+            Some(value) => {
+                let value = value.to_string();
+                // With the length, one cannot look like two.
+                let _ = write!(out, "{}:{value}", value.len());
+            }
+            None => out.push('-'),
+        }
+    }
+    out
+}
+
+/// Whether all subscribers that send this get the same, as far as the schema and the request
+/// say. It is linear: each fragment is looked at once.
+fn may_share(
+    schema_env: &SchemaEnv,
+    env: &QueryEnv,
+    field: &Positioned<Field>,
+) -> Result<(), NotShared> {
+    if env.prepared.shared().is_none() {
+        return Err(NotShared::DocumentNotKept);
+    }
+    if !env.uploads().is_empty() {
+        return Err(NotShared::HasUploads);
+    }
+    let registry = &schema_env.registry;
+    let type_of = |parent: &str, field: &Field| {
+        let name = field.name.node.as_str();
+        let coordinate = || format!("{parent}.{name}");
+        let ty = registry.types.get(parent);
+        let Some(meta) = ty.and_then(|ty| ty.field_by_name(name)) else {
+            let field = coordinate();
+            return Err(NotShared::UnknownField { field });
+        };
+        if registry.is_unshared(meta) {
+            let field = coordinate();
+            return Err(NotShared::PerSubscriber { field });
+        }
+        Ok(MetaTypeName::concrete_typename(meta.ty()))
+    };
+    let no_directive = |field: &Field| {
+        let mut directives = field.directives.iter().map(|it| &it.node.name.node);
+        match directives.find(|name| !matches!(name.as_str(), "skip" | "include")) {
+            Some(name) => Err(NotShared::HasDirective {
+                directive: name.to_string(),
+            }),
+            None => Ok(()),
+        }
+    };
+
+    no_directive(&field.node)?;
+    // The guard of the field itself was asked for this subscriber.
+    let root = registry.types.get(root_name(schema_env));
+    let root = root.and_then(|root| root.field_by_name(&field.node.name.node));
+    let ty = root.map_or("", |root| MetaTypeName::concrete_typename(root.ty()));
+    let mut sets = vec![(ty, &field.node.selection_set.node)];
+    let mut fragments = HashSet::default();
+    while let Some((parent, set)) = sets.pop() {
+        for selection in &set.items {
+            match &selection.node {
+                Selection::Field(field) => {
+                    no_directive(&field.node)?;
+                    if field.node.name.node != "__typename" {
+                        let ty = type_of(parent, &field.node)?;
+                        sets.push((ty, &field.node.selection_set.node));
+                    }
+                }
+                Selection::InlineFragment(fragment) => {
+                    let condition = fragment.node.type_condition.as_ref();
+                    let ty = condition.map_or(parent, |condition| &condition.node.on.node);
+                    sets.push((ty, &fragment.node.selection_set.node));
+                }
+                Selection::FragmentSpread(spread) => {
+                    let name = &spread.node.fragment_name.node;
+                    if let Some(fragment) = env.prepared.fragments.get(name)
+                        && fragments.insert(name)
+                    {
+                        let ty = &fragment.node.type_condition.node.on.node;
+                        sets.push((ty, &fragment.node.selection_set.node));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The same for a request that has not subscribed, whose field may not have a hub at all.
+pub(crate) fn check_shared(schema_env: &SchemaEnv, env: &QueryEnv) -> Result<(), NotShared> {
+    let fields = root_fields(schema_env, env).map_err(|err| NotShared::Refused(vec![err]))?;
+    let [field] = &fields[..] else {
+        return Err(NotShared::NoSubscription);
+    };
+    let (parent, name) = (root_name(schema_env), &field.node.name.node);
+    let ty = schema_env.registry.types.get(parent);
+    let meta = ty.and_then(|ty| ty.field_by_name(name));
+    if !meta.is_some_and(|meta| meta.is_shared()) {
+        let field = format!("{parent}.{name}");
+        return Err(NotShared::FieldNotShared { field });
+    }
+    may_share(schema_env, env, field)
+}
+
+/// Resolves the events of a group. It has all that this takes, and nothing of a subscriber but
+/// what all of them have.
+struct GroupResolver<K: EventKind> {
+    schema_env: SchemaEnv,
+    prepared: Prepared,
+    variables: Variables,
+    limits: Arc<Limits>,
+    own_values: u32,
+    has_many_fields: bool,
+    is_unchecked: bool,
+    /// The name of the field in the response.
+    key: Name,
+    scope: Arc<dyn ScopeValue>,
+    data: Option<Arc<dyn Fn(&dyn ScopeValue) -> Data + Send + Sync>>,
+    view: K::View,
+}
+
+impl<K: EventKind> Resolve for GroupResolver<K> {
+    fn start(self: Arc<Self>, event: AnyEvent) -> Resolution {
+        let resolve = async move { self.resolve(&event).await };
+        // Those that wait for a future that panicked would do so for good.
+        let resolve = AssertUnwindSafe(resolve).catch_unwind();
+        let resolve = resolve.map(|payload| payload.ok().flatten().map(Arc::new));
+        resolve.boxed().shared()
+    }
+}
+
+impl<K: EventKind> GroupResolver<K> {
+    /// `None` cannot be, as the operation is that of a subscriber.
+    async fn resolve(&self, event: &AnyEvent) -> Option<Payload> {
+        let schema_env = &self.schema_env;
+        let env = &self.env()?;
+        let mut fields = root_fields(schema_env, env).ok()?.into_iter();
+        let field = fields.find(|field| field.node.response_key().node == self.key)?;
+        let path = QueryPathNode {
+            parent: None,
+            segment: QueryPathSegment::Name(&self.key),
+        };
+        let ctx = &env.create_context(schema_env, Some(path), &*field, None);
+        let told = told_of(ctx, root_name(schema_env));
+        let message = K::shared(self.view, schema_env, &field.node, &**event);
+        let field = MessageField { ctx, env, told };
+        let selection = field.context(None);
+        let result = K::resolve(&message, &selection, ctx.item, &told).await;
+        let response = field.response(&selection, result.map(Some));
+        let counters = Counters::default();
+        counters.count_as(env.counters());
+        Some(Payload {
+            data: response.data.share(),
+            errors: response.errors,
+            counters,
+        })
+    }
+
+    /// An event of a request without extensions, session or data of its own.
+    fn env(&self) -> Option<QueryEnv> {
+        let mut data = match &self.data {
+            Some(make) => make(&*self.scope),
+            None => Data::default(),
+        };
+        self.scope.put_into(&mut data);
+        let mut extensions = Extensions::new(&[], self.schema_env.clone(), SharedData::default());
+        extensions.attach_query_data(SharedData::from(data));
+        let requested = Requested::default();
+        requested.set_own_values(self.own_values);
+        let has_seldom = self.has_many_fields || self.is_unchecked;
+        let seldom = has_seldom.then(|| {
+            Box::new(Seldom {
+                has_many_fields: self.has_many_fields,
+                #[cfg(feature = "dynamic-schema")]
+                is_unchecked: self.is_unchecked,
+                ..Seldom::default()
+            })
+        });
+        let mut env = QueryEnv::new(QueryEnvInner {
+            extensions,
+            variables: self.variables.clone(),
+            prepared: self.prepared.again()?,
+            seldom,
+            http_headers: Default::default(),
+            limits: self.limits.clone(),
+            answer: Answer::default(),
+            requested,
+            peers: None,
+        });
+        env.start_event();
+        Some(env)
+    }
+}
+
+/// Answers a subscriber whose events are resolved for all of its group.
+///
+/// To drop it strands nobody: whoever else waits for the event goes on with it.
+pub(super) async fn run_shared<K: EventKind>(
+    ctx: &Context<'_>,
+    env: &QueryEnv,
+    told: Told<'_>,
+    joined: Joined<K>,
+) {
+    let Joined { mut member, view } = joined;
+    // Dropped last, see `Answering`.
+    let mut answering = env.room().is_some().then(|| env.answering());
+    let mut env = env.clone();
+    while let Some(next) = poll_fn(|cx| member.poll_next(cx)).await {
+        let is_last = matches!(next, Next::Failed(_));
+        env.start_event();
+        let mut respond = {
+            let env = &env;
+            let field = MessageField { ctx, env, told };
+            pin(field.respond_shared::<K>(next, view))
+        };
+        match &mut answering {
+            Some(answering) => answering.run(&env, Pin::new(&mut respond)).await,
+            None => (&mut respond).await,
+        }
+        if is_last {
+            break;
+        }
+    }
+}
+
+impl MessageField<'_> {
+    async fn respond_shared<K: EventKind>(self, next: Next, view: K::View) {
+        let (extensions, field) = (&self.env.extensions, &self);
+        let response = if extensions.is_empty() {
+            field.answer_shared::<K>(next, view, None).await
+        } else {
+            let run = |data: Option<Data>| async move {
+                field.answer_shared::<K>(next, view, data.as_ref()).await
+            };
+            let name = self.env.prepared.name.as_deref();
+            extensions.execute(name, run).await
+        };
+        send(response).await;
+    }
+
+    async fn answer_shared<K: EventKind>(
+        &self,
+        next: Next,
+        view: K::View,
+        execute_data: Option<&Data>,
+    ) -> Response {
+        let Taken { event, resolution } = match next {
+            Next::Event(taken) => taken,
+            Next::Failed(err) => {
+                let ctx = self.context(None);
+                let err = ctx.set_error_path(err.into_server_error(self.ctx.item.pos));
+                return self.response(&ctx, Err(err));
+            }
+        };
+        if let Some(resolution) = resolution
+            && let Some(payload) = resolution.await
+        {
+            let mut response = Response::new(payload.data.clone());
+            response.errors.clone_from(&payload.errors);
+            self.env.finish_shared(&payload.counters);
+            return response;
+        }
+        // It panicked, which is to happen where it would without the others.
+        let message = K::shared(view, self.ctx.schema_env, &self.ctx.item.node, &*event);
+        let own: Pin<Box<dyn Future<Output = Response> + Send + '_>> =
+            Box::pin(self.execute::<K>(&message, execute_data));
+        own.await
+    }
+}

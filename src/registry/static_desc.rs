@@ -372,6 +372,9 @@ pub struct ObjectDesc {
     pub subscription: bool,
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
+    /// Whether the fields in `complex` are not the same for all who may ask for them.
+    #[cfg(feature = "shared-subscriptions")]
+    pub complex_unshared: bool,
 }
 
 impl ObjectDesc {
@@ -389,6 +392,8 @@ impl ObjectDesc {
         subscription: false,
         tags: &[],
         requires_scopes: &[],
+        #[cfg(feature = "shared-subscriptions")]
+        complex_unshared: false,
     };
 }
 
@@ -704,6 +709,12 @@ pub struct FieldExtra {
     pub override_from: Option<&'static str>,
     pub compute_complexity: Option<ComputeComplexityFn>,
     pub requires_scopes: &'static [&'static str],
+    /// The answers of a subscription may be for several subscribers.
+    #[cfg(feature = "shared-subscriptions")]
+    pub shared: bool,
+    /// It is not the same for all who may ask for it.
+    #[cfg(feature = "shared-subscriptions")]
+    pub unshared: bool,
 }
 
 impl FieldExtra {
@@ -724,6 +735,10 @@ impl FieldExtra {
         override_from: None,
         compute_complexity: None,
         requires_scopes: &[],
+        #[cfg(feature = "shared-subscriptions")]
+        shared: false,
+        #[cfg(feature = "shared-subscriptions")]
+        unshared: false,
     };
 }
 
@@ -1215,6 +1230,11 @@ impl Registry {
                 };
                 if let Some(complex) = object.complex {
                     let more = complex.build(self);
+                    #[cfg(feature = "shared-subscriptions")]
+                    let more = match object.complex_unshared {
+                        true => super::unshared_fields(more),
+                        false => more,
+                    };
                     self.join_fields(&mut fields, more);
                 }
                 ObjectBuilder::new(name, fields)
@@ -1304,6 +1324,11 @@ impl Registry {
             field.set_override_from(extra.override_from.map(Text::Borrowed));
             field.set_compute_complexity(extra.compute_complexity);
             field.set_requires_scopes(strings(extra.requires_scopes));
+            #[cfg(feature = "shared-subscriptions")]
+            {
+                field.set_shared(extra.shared);
+                field.set_unshared(extra.unshared);
+            }
         }
     }
 

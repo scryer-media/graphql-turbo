@@ -180,6 +180,8 @@ impl Registry {
         self.inherit_secrets();
         self.find_cache_control();
         self.find_abstract_types();
+        #[cfg(feature = "shared-subscriptions")]
+        self.inherit_unshared();
         Ok(())
     }
 

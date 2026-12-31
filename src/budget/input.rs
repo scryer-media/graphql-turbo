@@ -24,6 +24,11 @@ impl Requested {
     pub(crate) fn set_own_values(&self, own_items: u32) {
         self.own_values.store(own_items, Ordering::Relaxed);
     }
+
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn own_values(&self) -> u32 {
+        self.own_values.load(Ordering::Relaxed)
+    }
 }
 
 impl Batch {

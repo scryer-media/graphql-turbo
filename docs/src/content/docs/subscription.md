@@ -134,7 +134,82 @@ assert_eq!(responses[2].data, value!({ "orders": { "total": 30 } }));
 
 The responses come in the order of the stream, so an event that takes long holds back those after it. An `Err` of the stream still is the last response. The server takes no more events than these before the client has the first of their responses. For each it may hold a whole response, and the [limits](limits.md) are for one event, so the number is also a factor of the memory that a subscription can take. It can be 256 at most, and `finish` returns an error for more, or for 0.
 
-The hooks of an [extension](extensions.md) run for each event, and with this those of several events at the same time. A dynamic schema has the same setting.
+The hooks of an [extension](extensions.md) run for each event, and with this those of several events at the same time. A dynamic schema has the same setting. It has no effect on a [shared field](#one-event-for-many-subscribers), whose events are resolved once anyway.
+
+## One event for many subscribers
+
+> **What is shared is seen by all who share it.** Share a field only if every client that may ask for it within one scope sees the same value. Give clients who see something else a scope of their own, or mark the field with `#[graphql(shared = false)]`.
+
+Each subscriber usually has a stream of its own, and each event is resolved for it alone. With 5,000 clients on one subscription, that is 5,000 times. With the feature `shared-subscriptions`, an event is resolved and written to JSON once for all who ask for the same. The events are sent to a hub of the module `shared_subscriptions`: `SharedEvents` has one topic, and `SharedTopics` has one for each key. The field has `#[graphql(shared)]` and returns the `SharedStream` of the hub:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+use graphql_turbo::{futures_util::StreamExt, shared_subscriptions::*, *};
+
+#[derive(SimpleObject)]
+struct Progress {
+    percent: u8,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Tenant(u32);
+
+struct Subscription {
+    jobs: SharedTopics<u32, Progress>,
+}
+
+#[Subscription]
+impl Subscription {
+    #[graphql(shared)]
+    async fn job_progress(&self, ctx: &Context<'_>, id: u32) -> Result<SharedStream<Progress>> {
+        let tenant = ctx.data::<Tenant>()?.clone();
+        Ok(self.jobs.subscribe_scoped(&id, tenant))
+    }
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+# #[tokio::main]
+# async fn main() {
+let jobs = SharedTopics::new(SharedOptions::new(32, Lag::Skip));
+let subscription = Subscription { jobs: jobs.clone() };
+let schema = Schema::new(Query, EmptyMutation, subscription).unwrap();
+let query = "subscription { jobProgress(id: 7) { percent } }";
+
+// Fails if someone adds a field to the query that cannot be shared.
+schema.check_shared_subscription(query).await.unwrap();
+
+let mut responses = schema.execute_stream(Request::new(query).data(Tenant(1))).boxed();
+# assert!(futures_util::FutureExt::now_or_never(responses.next()).is_none());
+// Without a subscriber to this key, it would only drop the event.
+jobs.send(&7, Progress { percent: 40 });
+let response = responses.next().await.unwrap();
+assert_eq!(response.data, value!({ "jobProgress": { "percent": 40 } }));
+# }
+```
+
+Subscribers of one topic share an event if they sent the same text, operation name and variables, and have the same scope. `subscribe` has one scope for everyone, and `subscribe_scoped` takes a value, such as a tenant or a role.
+
+The resolvers below the field see the data of the schema and the scope, as `ctx.data::<Tenant>()`. They never see the data of a request or a connection: asking for it is the usual error for data that does not exist. `SharedOptions::data` makes data for each resolution, such as a `DataLoader`. The subscription field itself, with its guard and its arguments, runs for each subscriber and has its data.
+
+A subscriber resolves its events itself, and gets the result that it would have had without any of this, if
+
+- its selection has a field with a [guard](field_guard.md), or a field or type with `shared = false`, also behind an interface;
+- its selection has a [custom directive](custom_directive.md);
+- the topic has more groups than `SharedOptions::max_groups` allows, which is 64 by default;
+- it came with files, or an [extension](extensions.md) replaced its document.
+
+`Schema::check_shared_subscription` tells which of these it is, except for the number of groups. Use it in the tests of your application, as nothing else says that a query is no longer shared.
+
+A hub keeps the events that some subscriber has yet to take, up to the capacity in its `SharedOptions`. `send` waits for nobody. `Lag` says what happens to a subscriber that is further behind: with `Lag::Skip` it goes on with the oldest event that is kept, and with `Lag::End` its subscription ends with the error `SUBSCRIPTION_LAGGED`. A `SharedTopics` has a topic for a key only while someone is subscribed to it, and at most `max_topics` of them. More are refused with `TOO_MANY_SUBSCRIPTION_TOPICS`.
+
+- A resolver with side effects runs once for all who share the event.
+- An [extension](extensions.md) has its `execute` called for each subscriber, around the shared answer. Its `resolve` is not called for a shared event, so do not share fields that an extension guards there.
+- What an answer uses up of the [limits](limits.md) counts for each subscriber, as if it had resolved the event itself.
+- `subscription_events_at_once` has no effect on a field with `shared`. The events are resolved and sent in the order of the hub.
+- In a dynamic schema, `SubscriptionField::shared` is such a field, and `Field::not_shared` marks one that differs between subscribers.
 
 ## Serving them
 

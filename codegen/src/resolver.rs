@@ -17,7 +17,7 @@ use crate::{
     Mode,
     args::{
         Argument, DerivedField, ObjectField, RenameRule, RenameRuleExt, RenameTarget,
-        TypeDirectiveLocation,
+        TypeDirectiveLocation, Unshared,
     },
     code::code,
     entry::{Field, FieldCode, InputMap, InputValue},
@@ -169,6 +169,8 @@ pub struct Resolvers<'a> {
     pub complex: bool,
     /// The guard that is for all fields.
     pub guard: Option<&'a Expr>,
+    /// What the type says of all fields.
+    pub unshared: Unshared,
     pub names: Names,
     pub table: Table,
     /// What was read, for an object that needs code to register itself.
@@ -179,8 +181,8 @@ pub struct Resolvers<'a> {
 
 /// What a method adds to the fields.
 pub enum Read {
-    /// The fields of this type.
-    Flattened(Box<Type>),
+    /// The fields of this type, and whether they are marked, see [`Unshared::marks`].
+    Flattened(Box<Type>, bool),
     Field(Box<ReadField>),
 }
 
@@ -201,10 +203,11 @@ impl Resolvers<'_> {
         self.fields
             .iter()
             .map(|read| match read {
-                Read::Flattened(ty) => Ok(register_flattened(
+                Read::Flattened(ty, unshared) => Ok(register_flattened(
                     self.crate_name,
                     &quote!(#ty),
                     self.complex,
+                    *unshared,
                 )),
                 Read::Field(field) => self.register_field(field),
             })
@@ -221,7 +224,7 @@ impl Resolvers<'_> {
             args,
             cfg,
         } = read;
-        let register = field.entry(name).register(
+        let register = field.entry(name, self.marks(field)).register(
             crate_name,
             ty,
             FieldCode {
@@ -237,6 +240,13 @@ impl Resolvers<'_> {
             },
         );
         Ok(quote!(#(#cfg)* #register))
+    }
+
+    /// See [`Unshared::marks`].
+    fn marks(&self, field: &ObjectField) -> bool {
+        let of_type = self.guard.is_some() && !field.skip_object_guard;
+        let is_guarded = field.guard.is_some() || of_type;
+        field.unshared.marks(self.unshared, is_guarded, self.mode)
     }
 
     /// What a field costs, which only matters to a query.
@@ -265,7 +275,9 @@ impl Resolvers<'_> {
             },
             field.guards(),
         );
-        self.fields.push(Read::Flattened(Box::new(ty.value_type())));
+        let unshared = self.marks(field);
+        self.fields
+            .push(Read::Flattened(Box::new(ty.value_type()), unshared));
         Ok(())
     }
 
@@ -325,12 +337,13 @@ impl Resolvers<'_> {
             }
             Err(()) => (None, get_rustdoc(&Docs::of(&method.attrs))?),
         };
+        let unshared = self.marks(&field);
         if let Some(entries) = &mut self.entries {
             let entry = arguments.entries.as_ref().and_then(|args| {
                 let ty = static_desc::static_type(&schema_ty, self.self_type.map(|ty| ty as _))?;
                 static_desc::field(
                     crate_name,
-                    &field.entry(&name),
+                    &field.entry(&name, unshared),
                     &ty,
                     literal.as_ref()?.as_deref(),
                     args,
@@ -401,7 +414,7 @@ impl ObjectField {
         }
     }
 
-    fn entry<'a>(&'a self, name: &'a str) -> Field<'a> {
+    fn entry<'a>(&'a self, name: &'a str, unshared: bool) -> Field<'a> {
         Field {
             name,
             deprecation: &self.deprecation,
@@ -415,34 +428,50 @@ impl ObjectField {
             tags: &self.tags,
             override_from: self.override_from.as_deref(),
             requires_scopes: &self.requires_scopes,
+            shared: false,
+            unshared,
         }
     }
 }
 
 /// The statements that add the fields of another object, to a map or a list.
-pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream, to_list: bool) -> TokenStream {
+pub fn register_flattened(
+    crate_name: &syn::Path,
+    ty: &TokenStream,
+    to_list: bool,
+    unshared: bool,
+) -> TokenStream {
     let add = match to_list {
         true => quote!(::std::iter::Extend::extend(&mut fields, more);),
         false => quote!(registry.join_fields(&mut fields, more);),
     };
-    code! {[crate_name, ty, add]
+    let mark = unshared.then(|| mark_unshared(crate_name));
+    code! {[crate_name, ty, mark, add]
         #crate_name::__private::assertions::object::<#ty>();
         {
             let more = registry.flattened_fields::<#ty>();
+            #mark
             #add
         }
     }
 }
 
+/// Marks the fields in `more`, see [`Unshared::marks`].
+pub fn mark_unshared(crate_name: &syn::Path) -> TokenStream {
+    quote!(let more = #crate_name::__private::unshared_fields(more);)
+}
+
 /// The same for an object that a struct holds with no guard before it, if there are others
 /// with one. `flattened_fields` counts those: they are asked for as a resolver is.
-pub fn register_part(crate_name: &syn::Path, ty: &TokenStream) -> TokenStream {
-    code! {[crate_name, ty]
+pub fn register_part(crate_name: &syn::Path, ty: &TokenStream, unshared: bool) -> TokenStream {
+    let mark = unshared.then(|| mark_unshared(crate_name));
+    code! {[crate_name, ty, mark]
         #crate_name::__private::assertions::object::<#ty>();
         if let ::std::option::Option::Some(#crate_name::__private::MetaType::Object { fields: more, .. }) =
             registry.create_fake_output_type::<#ty>()
         {
             let more = ::std::iter::Iterator::collect(::std::iter::IntoIterator::into_iter(more));
+            #mark
             registry.join_fields(&mut fields, more);
         }
     }

@@ -56,6 +56,8 @@ use crate::{
     dynamic::{Named, root_value},
     subscription::RootSubscription,
 };
+#[cfg(feature = "shared-subscriptions")]
+use crate::{shared_subscriptions::NotShared, subscription::check_shared};
 
 impl<Query, Mutation, Subscription> Schema<Query, Mutation, Subscription>
 where
@@ -129,6 +131,27 @@ impl SchemaInner {
         // No request marks a list, so it is held to what the schema says.
         let in_force = checks.in_force(&self.env, None);
         checks.persisted.load(manifest, in_force)
+    }
+
+    /// Whether subscribers with this request have their answers together.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) async fn check_shared_subscription(
+        &self,
+        mut request: Request,
+    ) -> Result<(), NotShared> {
+        let (schema_env, checks) = (&self.env, &self.checks);
+        let extensions = self.create_extensions(SharedData::default());
+        let prepared = prepare_request(extensions, &mut request, schema_env, checks, true);
+        let (env, _) = OwnRules::new(Box::pin(prepared))
+            .await
+            .map_err(|refusal| NotShared::Refused(refusal.into_response().errors))?;
+        if env.prepared.operation.node.ty != OperationType::Subscription
+            || schema_env.registry.subscription_type.is_none()
+            || introspection_only(schema_env, &env)
+        {
+            return Err(NotShared::NoSubscription);
+        }
+        check_shared(schema_env, &env)
     }
 
     fn create_extensions(&self, session_data: SharedData) -> Extensions {

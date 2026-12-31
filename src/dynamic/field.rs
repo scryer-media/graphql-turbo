@@ -416,4 +416,16 @@ impl Field {
     impl_set_cache_control!();
     impl_guard!();
     impl_set_complexity!();
+
+    /// Say that the field may be another for each of those who ask for it, as with
+    /// `#[graphql(shared = false)]`. Then a subscriber whose selection has it resolves each
+    /// event itself, see [`shared_subscriptions`](crate::shared_subscriptions). A field with a
+    /// guard is so without this.
+    #[cfg(feature = "shared-subscriptions")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "shared-subscriptions")))]
+    #[inline]
+    pub fn not_shared(mut self) -> Self {
+        self.parts.unshared = true;
+        self
+    }
 }

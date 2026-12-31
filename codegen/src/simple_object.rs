@@ -12,11 +12,12 @@ use crate::{
     Mode,
     args::{
         self, RenameRuleExt, RenameTarget, Resolvability, SimpleObjectField, TypeDirectiveLocation,
+        Unshared,
     },
     assertion::{Also, Derived},
     code::code,
     entry::{Field, FieldCode, Object},
-    resolver::{register_flattened, register_part},
+    resolver::{mark_unshared, register_flattened, register_part},
     static_desc::{self, FieldTable},
     table::{FieldGuard, Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
@@ -183,6 +184,9 @@ fn expand(
             field.owned
         };
 
+        let unshared = field
+            .unshared
+            .marks(object_args.unshared, is_guarded(field), mode);
         let entry = Field {
             name: &field_name,
             deprecation: &field.deprecation,
@@ -196,6 +200,8 @@ fn expand(
             tags: &field.tags,
             override_from: field.override_from.as_deref(),
             requires_scopes: &field.requires_scopes,
+            shared: false,
+            unshared,
         };
         // What a field costs only matters to a query.
         let complexity = field.complexity.as_ref().filter(|_| mode == Mode::Full);
@@ -240,8 +246,8 @@ fn expand(
         if !tabled {
             schema_fields.push(if field.flatten {
                 match has_guarded_part && !is_guarded(field) {
-                    true => register_part(&crate_name, &quote!(#ty)),
-                    false => register_flattened(&crate_name, &quote!(#ty), false),
+                    true => register_part(&crate_name, &quote!(#ty), unshared),
+                    false => register_flattened(&crate_name, &quote!(#ty), false, unshared),
                 }
             } else {
                 entry.register(
@@ -371,6 +377,9 @@ fn expand(
             Some(names.join(" "))
         }
     };
+    // The guard of the struct is asked before the fields of its `ComplexObject` as well.
+    let complex_unshared = object_args.complex
+        && (object_args.unshared).marks(Unshared(false), object_args.guard.is_some(), mode);
     let object = Object {
         cache_control: &object_args.cache_control,
         extends: object_args.extends,
@@ -383,6 +392,7 @@ fn expand(
         subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
+        complex_unshared,
     };
     let complex = object_args
         .complex
@@ -413,13 +423,16 @@ fn expand(
     let mut concat_complex_fields = quote!();
     let mut add_complex_fields = quote!();
     if object_args.complex {
-        concat_complex_fields = code! {[crate_name]
+        let mark = complex_unshared.then(|| mark_unshared(&crate_name));
+        concat_complex_fields = code! {[crate_name, mark]
             let more = <Self as #crate_name::__private::ComplexObject>::fields(registry);
+            #mark
             registry.join_fields(&mut fields, more);
         };
         // There the fields are borrowed already.
-        add_complex_fields = code! {[crate_name]
+        add_complex_fields = code! {[crate_name, mark]
             let more = <Self as #crate_name::__private::ComplexObject>::fields(registry);
+            #mark
             registry.join_fields(fields, more);
         };
     }

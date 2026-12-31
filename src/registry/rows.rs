@@ -132,6 +132,10 @@ more! {
         complexity: Option<Complexity> = None,
         directive_invocations: Vec<MetaDirectiveInvocation> = Vec::new(),
         requires_scopes: Vec<Text> = Vec::new(),
+        #[cfg(feature = "shared-subscriptions")]
+        shared: bool = false,
+        #[cfg(feature = "shared-subscriptions")]
+        unshared: bool = false,
     }
 
     /// What few values of enums have.
@@ -354,6 +358,35 @@ impl MetaField {
     pub(crate) fn set_complexity(&mut self, complexity: Option<Complexity>) {
         if complexity.is_some() || self.has_more() {
             self.more_mut().complexity = complexity;
+        }
+    }
+
+    /// Whether it is a subscription whose subscribers may have their answers together.
+    #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+    pub(crate) fn is_shared(&self) -> bool {
+        self.more().shared
+    }
+
+    #[cfg(feature = "shared-subscriptions")]
+    #[doc(hidden)] // For the macros.
+    pub fn set_shared(&mut self, shared: bool) {
+        if shared || self.has_more() {
+            self.more_mut().shared = shared;
+        }
+    }
+
+    /// Whether the field itself says that it is not the same for all who may ask for it. See
+    /// [`Registry::is_unshared`](super::Registry::is_unshared).
+    #[cfg(feature = "shared-subscriptions")]
+    pub(super) fn is_unshared(&self) -> bool {
+        self.more().unshared
+    }
+
+    #[cfg(feature = "shared-subscriptions")]
+    #[doc(hidden)] // For the macros.
+    pub fn set_unshared(&mut self, unshared: bool) {
+        if unshared || self.has_more() {
+            self.more_mut().unshared = unshared;
         }
     }
 

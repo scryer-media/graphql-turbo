@@ -49,6 +49,20 @@ Nothing in this version asks an application on 2.0.0 for a change.
   the SDL, and run around the resolvers as one of `#[Directive]` is. A definition without the
   location `FIELD` is refused with the new `SchemaError::NotOnFields`. This is upstream issue
   1740.
+- The feature `shared-subscriptions`, off by default: an event of a subscription is resolved
+  and written to JSON once for all subscribers that ask for the same. An application sends the
+  events to a `SharedEvents`, or to a key of a `SharedTopics`, and a subscription field with
+  `#[graphql(shared)]` returns the `SharedStream` of it. Subscribers share an answer if they
+  sent the same text, operation name and variables, and have the same scope, a value that the
+  field gives to `subscribe_scoped`. **All of them see what is shared**, so share only what is
+  the same for all who may ask for it within a scope. `#[graphql(shared = false)]` on an object
+  or a field of one says that it is not, and then each subscriber resolves the event itself. So
+  it does for a field with a guard or with a custom directive. The resolvers of a shared event
+  have no data of a request or a connection. The number of events that are kept, of groups and
+  of topics is bounded, and `Lag` says what becomes of a subscriber that is too far behind.
+  `Schema::check_shared_subscription` is for tests, and tells why a query is not shared. The
+  new error codes are `TOO_MANY_SUBSCRIPTION_TOPICS` and `SUBSCRIPTION_LAGGED`.
+- `SubscriptionField::shared` and `Field::not_shared` of a dynamic schema, for the same.
 
 #### Macros and tests
 

@@ -79,6 +79,7 @@ pub fn generate(
         rename_args: object_args.rename_args,
         complex: false,
         guard: object_args.guard.as_ref(),
+        unshared: object_args.unshared,
         names: Names::of(Named::Field),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
@@ -305,6 +306,7 @@ pub fn generate(
         subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
+        complex_unshared: false,
     };
 
     let find_entity = if find_entities.is_empty() {

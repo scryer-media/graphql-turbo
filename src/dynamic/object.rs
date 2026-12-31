@@ -194,10 +194,16 @@ impl Object {
                 interface: interface.to_string(),
             });
         }
+        #[cfg(feature = "shared-subscriptions")]
+        let is_guarded = !self.guards.is_empty();
         let fields = self.fields.values_mut().map(|field| Registered {
-            parts: &mut field.parts,
+            #[cfg(feature = "shared-subscriptions")]
+            unshared: field.parts.unshared
+                || !field.guards.is_empty()
+                || (is_guarded && !field.skip_object_guard),
             complexity: field.complexity.as_ref(),
             cache_control: field.cache_control,
+            ..Registered::from(&mut field.parts)
         });
         let fields = register_fields(&self.name, self.duplicate.as_ref(), fields)?;
 

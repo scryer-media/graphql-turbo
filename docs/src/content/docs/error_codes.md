@@ -80,6 +80,8 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
 | `TOO_MANY_OPERATIONS` | — | `max_operations` of the `WebSocketOptions` |
 | `OPERATIONS_TOO_LARGE` | — | `max_operations_size` of the `WebSocketOptions` |
+| `TOO_MANY_SUBSCRIPTION_TOPICS` | — | `max_topics` of the `SharedOptions` |
+| `SUBSCRIPTION_LAGGED` | — | The capacity in the `SharedOptions`, with `Lag::End` |
 
 ## HTTP
 

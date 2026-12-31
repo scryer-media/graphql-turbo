@@ -72,6 +72,43 @@ impl Counters {
         self.errors.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Counts what an answer took that was made once for several, as if it was made here.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn count_as(&self, other: &Self) {
+        // Destructured, so that nothing new is left out.
+        let Self {
+            bytes,
+            errors,
+            values,
+            held_values,
+            sure_values,
+            refused_values,
+            ahead,
+            looked_at,
+            is_made,
+            #[cfg(feature = "incremental-delivery")]
+                parts: _,
+        } = other;
+        for (own, other) in [
+            (&self.bytes, bytes),
+            (&self.values, values),
+            (&self.held_values, held_values),
+            (&self.sure_values, sure_values),
+            (&self.refused_values, refused_values),
+        ] {
+            own.store(other.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        for (own, other) in [
+            (&self.errors, errors),
+            (&self.ahead, ahead),
+            (&self.looked_at, looked_at),
+        ] {
+            own.store(other.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        self.is_made
+            .store(is_made.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
     pub(crate) fn bytes_left(&self, limits: &Limits) -> usize {
         let limit = limits.response_bytes;
         limit.saturating_sub(self.bytes.load(Ordering::Relaxed))

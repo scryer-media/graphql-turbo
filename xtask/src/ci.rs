@@ -405,6 +405,16 @@ fn build(chosen: &Chosen) -> bool {
             "graphql-turbo",
             "--no-default-features",
         ]])
+        // The one feature for subscriptions that such a program can have.
+        & cargo(&[&[
+            "build",
+            "--locked",
+            "-p",
+            "graphql-turbo",
+            "--no-default-features",
+            "--features",
+            "shared-subscriptions",
+        ]])
         & cargo(&[&[
             "build",
             "--locked",

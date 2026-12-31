@@ -56,6 +56,8 @@ use crate::{
 
 /// What the macros name of this module, for [`__private`](crate::__private).
 pub(crate) mod macros {
+    #[cfg(feature = "shared-subscriptions")]
+    pub use super::unshared_fields;
     pub use super::{
         CacheControl, Deprecation, EntityParam, EnumBuilder, EnumValueDef, InputObjectBuilder,
         InterfaceBuilder, MetaDirective, MetaDirectiveInvocation, MetaField, MetaType, MetaTypeId,
@@ -70,6 +72,16 @@ pub(crate) mod macros {
         types::ScalarParts,
     };
     pub use crate::model::{__DirectiveLocation, location_traits};
+}
+
+/// Marks the fields of a part of an object that are not the same for all who may ask for them.
+#[cfg(feature = "shared-subscriptions")]
+#[doc(hidden)]
+pub fn unshared_fields(mut fields: Vec<(Text, MetaField)>) -> Vec<(Text, MetaField)> {
+    for (_, field) in &mut fields {
+        field.set_unshared(true);
+    }
+    fields
 }
 
 /// The names of what federation adds to a schema.

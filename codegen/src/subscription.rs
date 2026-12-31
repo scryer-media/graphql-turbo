@@ -108,6 +108,14 @@ pub fn generate(
                 .into());
             }
 
+            if field.shared && !cfg!(feature = "shared-subscriptions") {
+                return Err(Error::new_spanned(
+                    &ident,
+                    "`shared` needs the feature `shared-subscriptions` of `graphql-turbo`",
+                )
+                .into());
+            }
+
             allow_async(method);
             let args = extract_input_args(&crate_name, method)?;
             refuse_arguments(subscription_args.guard.as_ref(), &ident, &args)?;
@@ -150,6 +158,8 @@ pub fn generate(
                 tags: &[],
                 override_from: None,
                 requires_scopes: &[],
+                shared: field.shared && mode == Mode::Full,
+                unshared: false,
             };
             if let Some(fields) = &mut entries {
                 let field = (cfg_attrs.is_empty()
@@ -231,7 +241,10 @@ pub fn generate(
                         .partition(|arg| mentions(asked.clone(), &arg.ident.ident));
                     let (first, rest) = (read("NotStarted", &first), read("NotStarted", &rest));
                     let check = check(&crate_name, guard);
-                    let constructor = constructor("subscribe_guarded");
+                    let constructor = constructor(match field.shared {
+                        true => "subscribe_guarded_shared",
+                        false => "subscribe_guarded",
+                    });
                     let result = if fallible {
                         code! {[call, crate_name]
                             #call.await.map_err(|err| {
@@ -253,10 +266,11 @@ pub fn generate(
                     }
                 }
                 None => {
-                    let constructor = constructor(if fallible {
-                        "try_subscribe"
-                    } else {
-                        "subscribe"
+                    let constructor = constructor(match (fallible, field.shared) {
+                        (true, false) => "try_subscribe",
+                        (false, false) => "subscribe",
+                        (true, true) => "try_subscribe_shared",
+                        (false, true) => "subscribe_shared",
                     });
                     let read_args = read("Subscribed", &params);
                     code!([read_args, constructor, its, call]

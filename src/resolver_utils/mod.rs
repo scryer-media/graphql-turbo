@@ -108,6 +108,11 @@ pub(crate) mod macros {
         },
     };
 
+    #[cfg(feature = "shared-subscriptions")]
+    pub use crate::subscription::{
+        subscribe_guarded_shared, subscribe_shared, try_subscribe_shared,
+    };
+
     /// These alone, for the macros to import, with names that a type of the user has not.
     /// Nothing that is `unsafe` may be in here.
     pub mod places {

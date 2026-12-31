@@ -411,6 +411,17 @@ impl QueryEnv {
         }
     }
 
+    /// Counts an event that was resolved once for several subscribers, as if this one had done
+    /// it.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn finish_shared(&self, counters: &Counters) {
+        self.answer().counters.count_as(counters);
+        let seldom = self.seldom.as_deref();
+        if let Some(used) = seldom.and_then(|seldom| seldom.limits_used.as_ref()) {
+            self.tell_limits_used(used);
+        }
+    }
+
     #[cfg(feature = "incremental-delivery")]
     fn limits_used(&self) -> Option<&LimitsUsed> {
         self.seldom.as_deref()?.limits_used.as_deref()

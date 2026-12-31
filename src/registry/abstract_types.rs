@@ -157,6 +157,39 @@ impl Registry {
             })
     }
 
+    /// Whether a field may be another for each of those who ask for it, for all that its type
+    /// and the types that implement it say.
+    #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+    pub(crate) fn is_unshared(&self, field: &MetaField) -> bool {
+        field.is_unshared()
+    }
+
+    /// Marks the fields of an interface that are not the same for all subscribers in one of
+    /// the types that implement it: what is selected on the interface may be that.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(super) fn inherit_unshared(&mut self) {
+        let mut unshared = Vec::new();
+        for (name, ty) in &self.types {
+            let MetaType::Interface { fields, .. } = ty else {
+                continue;
+            };
+            for object in ty.possible_types().into_iter().flatten() {
+                let object = self.types.get(object).and_then(MetaType::fields);
+                let Some(object) = object else { continue };
+                let differs = |field: &&Text| object.get(*field).is_some_and(|it| it.is_unshared());
+                let found = fields.keys().filter(differs);
+                unshared.extend(found.map(|field| (name.clone(), field.clone())));
+            }
+        }
+        for (interface, field) in unshared {
+            if let Some(MetaType::Interface { fields, .. }) = self.types.get_mut(&interface)
+                && let Some(field) = fields.get_mut(&field)
+            {
+                field.set_unshared(true);
+            }
+        }
+    }
+
     /// Marks the arguments of an interface as secret that are so for one of the types
     /// that implement it: a value that is written for the interface goes to these.
     pub(super) fn inherit_secrets(&mut self) {

@@ -69,6 +69,9 @@ pub use scalar::Scalar;
 pub use schema::{Schema, SchemaBuilder};
 pub(crate) use seam::{NamedObject, Types};
 pub(crate) use subscription::Named;
+#[cfg(feature = "shared-subscriptions")]
+#[cfg_attr(docsrs, doc(cfg(feature = "shared-subscriptions")))]
+pub use subscription::SharedFieldFuture;
 pub use subscription::{Subscription, SubscriptionField, SubscriptionFieldFuture};
 pub use r#type::Type;
 pub use type_ref::TypeRef;

@@ -37,6 +37,9 @@ pub(crate) struct FieldParts {
     pub(super) override_from: Option<Text>,
     pub(super) directives: Vec<Directive>,
     pub(super) requires_scopes: Vec<Text>,
+    /// Whether it says itself that it is not the same for all subscribers.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(super) unshared: bool,
 }
 
 impl FieldParts {
@@ -58,6 +61,8 @@ impl FieldParts {
             override_from: None,
             directives: Vec::new(),
             requires_scopes: Vec::new(),
+            #[cfg(feature = "shared-subscriptions")]
+            unshared: false,
         }
     }
 }
@@ -67,6 +72,12 @@ pub(super) struct Registered<'a> {
     pub parts: &'a mut FieldParts,
     pub complexity: Option<&'a BoxComplexityFn>,
     pub cache_control: CacheControl,
+    /// Whether it may be another for each subscriber: it says so, or a guard is asked before.
+    #[cfg(feature = "shared-subscriptions")]
+    pub unshared: bool,
+    /// Whether its subscribers may have their answers together.
+    #[cfg(feature = "shared-subscriptions")]
+    pub shared: bool,
 }
 
 impl<'a> From<&'a mut FieldParts> for Registered<'a> {
@@ -75,6 +86,10 @@ impl<'a> From<&'a mut FieldParts> for Registered<'a> {
             parts,
             complexity: None,
             cache_control: CacheControl::default(),
+            #[cfg(feature = "shared-subscriptions")]
+            unshared: false,
+            #[cfg(feature = "shared-subscriptions")]
+            shared: false,
         }
     }
 }
@@ -125,6 +140,11 @@ pub(super) fn register_fields<'a>(
         meta.set_requires_scopes(take(&mut parts.requires_scopes));
         meta.set_complexity(compute_complexity(field.complexity, type_name, &name));
         meta.set_directive_invocations(to_meta_directive_invocation(take(&mut parts.directives)));
+        #[cfg(feature = "shared-subscriptions")]
+        {
+            meta.set_unshared(field.unshared);
+            meta.set_shared(field.shared);
+        }
         metas.insert(name, meta);
     }
     Ok(metas)

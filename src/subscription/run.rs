@@ -14,7 +14,9 @@ use futures_util::{
 use indexmap::map::Entry;
 
 use super::ahead::respond_ahead;
-use super::start::{EventKind, Message, Messages, NotStarted, RootSubscription, Start};
+#[cfg(feature = "shared-subscriptions")]
+use super::shared::run_shared;
+use super::start::{EventKind, Message, NotStarted, RootSubscription, Start, Started};
 use crate::{
     Context, ContextSelectionSet, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, Response, SchemaEnv, ServerError, ServerResult, Value,
@@ -29,7 +31,7 @@ use crate::{
 
 impl<'a, K: EventKind> Start<'a, K> {
     /// Waits for the resolver to return its stream.
-    async fn messages(self, ctx: &Context<'_>) -> ServerResult<Messages<'a, K::Event<'a>>> {
+    async fn started(self, ctx: &Context<'_>) -> ServerResult<Started<'a, K>> {
         let err = match self {
             Self::Unknown => ServerError::coded(
                 ErrorCode::ValidationFailed,
@@ -42,7 +44,7 @@ impl<'a, K: EventKind> Start<'a, K> {
             ),
             Self::Failed(err) => *err,
             Self::Later(future) => match future.await {
-                Ok(messages) => return Ok(messages),
+                Ok(started) => return Ok(started),
                 Err(NotStarted::Refused(err)) => err.into_server_error(ctx.item.pos),
                 Err(NotStarted::Argument(err)) => *err,
             },
@@ -52,7 +54,7 @@ impl<'a, K: EventKind> Start<'a, K> {
 }
 
 /// The name of the root. A request that came this far has one.
-fn root_name(schema_env: &SchemaEnv) -> &str {
+pub(super) fn root_name(schema_env: &SchemaEnv) -> &str {
     let name = &schema_env.registry.subscription_type;
     name.as_deref().unwrap_or_default()
 }
@@ -117,9 +119,17 @@ fn run_field<'a, K: EventKind>(
         };
         let ctx = env.create_context(schema_env, Some(path), &*field, None);
         let mut messages = {
-            let started = pin(root.subscribe(&ctx).messages(&ctx)).await;
+            let started = pin(root.subscribe(&ctx).started(&ctx)).await;
             match started {
-                Ok(messages) => messages,
+                Ok(Started::Own(messages)) => messages,
+                #[cfg(feature = "shared-subscriptions")]
+                Ok(Started::Shared(source)) => match source.join(&ctx) {
+                    Ok(shared) => {
+                        let told = told_of(&ctx, root_name(schema_env));
+                        return pin(run_shared::<K>(&ctx, env, told, shared)).await;
+                    }
+                    Err(messages) => messages,
+                },
                 Err(err) => {
                     // There is no stream, so this is the only response.
                     let send = pin(async {
@@ -162,7 +172,7 @@ fn run_field<'a, K: EventKind>(
 
 /// A field of the operation, or what several with one name in the response make
 /// together.
-enum RootField<'a> {
+pub(super) enum RootField<'a> {
     Written(&'a Positioned<Field>),
     Merged(Box<Positioned<Field>>),
 }
@@ -190,7 +200,10 @@ impl RootField<'_> {
     }
 }
 
-fn root_fields<'a>(schema_env: &SchemaEnv, env: &'a QueryEnv) -> ServerResult<Vec<RootField<'a>>> {
+pub(super) fn root_fields<'a>(
+    schema_env: &SchemaEnv,
+    env: &'a QueryEnv,
+) -> ServerResult<Vec<RootField<'a>>> {
     let mut fields = IndexMap::default();
     collect_root_fields(
         env,
@@ -251,7 +264,7 @@ fn collect_root_fields<'a>(
 }
 
 /// The type of the field in the schema, and which extensions do not want it.
-fn told_of<'a>(ctx: &Context<'a>, parent_type: &str) -> Told<'a> {
+pub(super) fn told_of<'a>(ctx: &Context<'a>, parent_type: &str) -> Told<'a> {
     let registry = &ctx.schema_env.registry;
     let ty = registry.types.get(parent_type);
     let field = ty.and_then(|ty| ty.field_by_name(&ctx.item.node.name.node));
@@ -294,7 +307,7 @@ impl MessageField<'_> {
     }
 
     /// Resolves a message through the extensions and the directives of the field.
-    async fn execute<K: EventKind>(
+    pub(super) async fn execute<K: EventKind>(
         &self,
         message: &K::Event<'_>,
         execute_data: Option<&Data>,
@@ -306,7 +319,7 @@ impl MessageField<'_> {
     }
 
     #[inline]
-    fn context<'c>(&'c self, execute_data: Option<&'c Data>) -> ContextSelectionSet<'c> {
+    pub(super) fn context<'c>(&'c self, execute_data: Option<&'c Data>) -> ContextSelectionSet<'c> {
         self.env.create_context(
             self.ctx.schema_env,
             self.ctx.path_node,
@@ -317,7 +330,7 @@ impl MessageField<'_> {
 
     /// The response with what became of the field.
     #[inline]
-    fn response(
+    pub(super) fn response(
         &self,
         ctx: &ContextSelectionSet<'_>,
         result: ServerResult<Option<Value>>,

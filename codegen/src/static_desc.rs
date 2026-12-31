@@ -638,6 +638,8 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         tags,
         override_from,
         requires_scopes,
+        shared,
+        unshared,
     } = field;
     let cc = cache_control(crate_name, cc);
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
@@ -650,7 +652,9 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         || *inaccessible
         || !tags.is_empty()
         || override_from.is_some()
-        || !requires_scopes.is_empty();
+        || !requires_scopes.is_empty()
+        || *shared
+        || *unshared;
     if !has_extra {
         return Some(None);
     }
@@ -662,23 +666,26 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
     let tags = str_slice(tags);
     let override_from = opt_str(*override_from);
     let requires_scopes = str_slice(requires_scopes);
-    Some(Some(entry(
-        quote!(#crate_name::__private::FieldExtra),
-        &[
-            ("deprecation", dep),
-            ("cache_control", cc),
-            ("external", quote!(#external)),
-            ("requires", requires),
-            ("provides", provides),
-            ("visible", vis),
-            ("shareable", quote!(#shareable)),
-            ("inaccessible", quote!(#inaccessible)),
-            ("tags", tags),
-            ("override_from", override_from),
-            ("compute_complexity", opt_str(None)),
-            ("requires_scopes", requires_scopes),
-        ],
-    )))
+    let mut parts = vec![
+        ("deprecation", dep),
+        ("cache_control", cc),
+        ("external", quote!(#external)),
+        ("requires", requires),
+        ("provides", provides),
+        ("visible", vis),
+        ("shareable", quote!(#shareable)),
+        ("inaccessible", quote!(#inaccessible)),
+        ("tags", tags),
+        ("override_from", override_from),
+        ("compute_complexity", opt_str(None)),
+        ("requires_scopes", requires_scopes),
+    ];
+    // Only the library of the feature has these.
+    if cfg!(feature = "shared-subscriptions") {
+        parts.extend([("shared", quote!(#shared)), ("unshared", quote!(#unshared))]);
+    }
+    let extra = quote!(#crate_name::__private::FieldExtra);
+    Some(Some(entry(extra, &parts)))
 }
 
 /// A field, or `None` when it cannot be static. `ty` is already rewritten by
@@ -740,6 +747,7 @@ pub fn object_desc(
         subscription,
         tags,
         requires_scopes,
+        complex_unshared,
     } = object;
     let more = complex.is_some()
         || *extends
@@ -773,26 +781,31 @@ pub fn object_desc(
     let vis = visible(vis)?;
     let tags = str_slice(tags);
     let requires_scopes = str_slice(requires_scopes);
+    let mut parts = vec![
+        ("complex", complex),
+        ("cache_control", cc),
+        ("extends", quote!(#extends)),
+        ("shareable", quote!(#shareable)),
+        ("not_resolvable", quote!(#not_resolvable)),
+        ("keys", keys),
+        ("visible", vis),
+        ("inaccessible", quote!(#inaccessible)),
+        ("interface_object", quote!(#interface_object)),
+        ("subscription", quote!(#subscription)),
+        ("tags", tags),
+        ("requires_scopes", requires_scopes),
+    ];
+    // Only the library of the feature has this, and only a `ComplexObject` needs it.
+    if *complex_unshared {
+        parts.push(("complex_unshared", quote!(true)));
+    }
     Some(Desc::new(
         crate_name,
         names,
         description,
         "Object",
         Some(fields),
-        &[
-            ("complex", complex),
-            ("cache_control", cc),
-            ("extends", quote!(#extends)),
-            ("shareable", quote!(#shareable)),
-            ("not_resolvable", quote!(#not_resolvable)),
-            ("keys", keys),
-            ("visible", vis),
-            ("inaccessible", quote!(#inaccessible)),
-            ("interface_object", quote!(#interface_object)),
-            ("subscription", quote!(#subscription)),
-            ("tags", tags),
-            ("requires_scopes", requires_scopes),
-        ],
+        &parts,
     ))
 }
 

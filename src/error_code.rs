@@ -189,6 +189,12 @@ wire_names! {
     /// A client opens more operations over one connection than `max_operations` of
     /// a WebSocket allows. The extensions have the `limit`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
+    /// A subscription to a shared topic, when as many of them have subscribers as
+    /// `max_topics` of its `SharedOptions` allows.
+    TooManySubscriptionTopics = "TOO_MANY_SUBSCRIPTION_TOPICS",
+    /// A subscriber of shared events is so far behind that some that it has not got are no
+    /// longer kept, and `Lag::End` ends its subscription.
+    SubscriptionLagged = "SUBSCRIPTION_LAGGED",
     /// The requests of the operations over one connection hold more bytes than
     /// `max_operations_size` of a WebSocket allows. The extensions have the `limit`.
     OperationsTooLarge = "OPERATIONS_TOO_LARGE",
@@ -334,6 +340,8 @@ macro_rules! limit_kinds {
                     | Self::InternalServerError
                     | Self::ServerShuttingDown
                     | Self::TooManyOperations
+                    | Self::TooManySubscriptionTopics
+                    | Self::SubscriptionLagged
                     | Self::OperationsTooLarge
                     | Self::BatchTooLarge
                     | Self::BatchNotSupported
@@ -447,6 +455,8 @@ impl ErrorCode {
             | Self::TooManyLookaheadSelections
             | Self::TooManyInputValues
             | Self::TooManyOperations
+            | Self::TooManySubscriptionTopics
+            | Self::SubscriptionLagged
             | Self::OperationsTooLarge
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded

@@ -12,6 +12,10 @@ exclude = ["/tests/", "/benches/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
 version = "2.0.0"
 
+[features]
+# See the feature of the same name of `graphql-turbo`.
+shared-subscriptions = []
+
 [dependencies]
 proc-macro2 = "1.0.79"
 quote = "1.0.35"
