@@ -583,7 +583,7 @@ type Query {
 }
 ```
 
-`cost` 可用于对象、枚举、标量、字段、参数和输入对象的字段。`list_size` 用于字段，它有：
+`cost` 可用于对象、枚举、标量、字段、参数（包括接口字段的参数）和输入对象的字段。`list_size` 用于字段，它有：
 
 - `assumed_size`：没有参数说明时的项数。
 - `slicing_arguments`：说明项数的参数。
@@ -712,6 +712,8 @@ extend schema @link(
 | `context`, `from_context` | 2.8 | 1.48.0 |
 | `cost`, `list_size` | 2.9 | 1.53.0 |
 | `cache_tag` | 2.12 | 2.8.0 |
+
+除 `requires_scopes` 外，`MergedObject` 具有与其他对象相同的这些属性。有名称的 `NewType` 具有 `authenticated`、`policy` 和 `cost`。它们都不能用于被展平的字段，也不能用于订阅及其字段。
 
 路由器至少要是表中的版本，组合超图所用的版本也是如此。
 

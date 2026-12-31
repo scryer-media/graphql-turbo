@@ -293,6 +293,126 @@ fn where_the_macros_put_them() {
     );
 }
 
+/// What is merged, a scalar around another, the arguments of an interface, and those of a
+/// directive.
+#[test]
+fn where_the_other_macros_put_them() {
+    #[derive(NewType)]
+    #[graphql(name, authenticated, policy = "meters", cost = 1)]
+    struct Meters(i32);
+
+    #[derive(SimpleObject)]
+    struct Size {
+        height: Meters,
+    }
+
+    #[derive(SimpleObject)]
+    struct Weight {
+        weight: i32,
+    }
+
+    #[derive(MergedObject)]
+    #[graphql(
+        authenticated,
+        policy = "body",
+        cost = 2,
+        cache_tag = "body",
+        cache_tag = "size",
+        context = "body"
+    )]
+    struct Body(Size, Weight);
+
+    /// One that needs code.
+    #[derive(MergedObject)]
+    #[graphql(name_type, cost = 3)]
+    struct Other(Weight);
+
+    impl TypeName for Other {
+        fn type_name() -> std::borrow::Cow<'static, str> {
+            "OtherAtRunTime".into()
+        }
+    }
+
+    struct Dog;
+
+    #[Object]
+    impl Dog {
+        async fn walks(&self, first: Option<i32>, of: Option<ID>) -> i32 {
+            1
+        }
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(
+        name = "walks",
+        ty = "i32",
+        arg(name = "first", ty = "Option<i32>", cost = 4),
+        arg(name = "of", ty = "Option<ID>", from_context = "$body { id }")
+    ))]
+    enum Walker {
+        Dog(Dog),
+    }
+
+    #[TypeDirective(location = "Object")]
+    fn marked(#[graphql(cost = 5)] by: i32) {}
+
+    #[derive(SimpleObject)]
+    #[graphql(directive = marked::apply(1))]
+    struct Marked {
+        id: ID,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn body(&self) -> Option<Body> {
+            None
+        }
+
+        async fn other(&self) -> Option<Other> {
+            None
+        }
+
+        async fn walker(&self) -> Option<Walker> {
+            None
+        }
+
+        async fn marked(&self) -> Option<Marked> {
+            None
+        }
+    }
+
+    let sdl = federated(Query);
+    for expected in [
+        "scalar Meters @authenticated @policy(policies: [[\"meters\"]]) @cost(weight: 1)\n",
+        "type Body @authenticated @policy(policies: [[\"body\"]]) @cost(weight: 2) \
+         @cacheTag(format: \"body\") @cacheTag(format: \"size\") @context(name: \"body\") {\n",
+        "type OtherAtRunTime @cost(weight: 3) {\n",
+        "interface Walker {\n\twalks(first: Int @cost(weight: 4), \
+         of: ID @fromContext(field: \"$body { id }\")): Int!\n",
+        "directive @marked(by: Int! @cost(weight: 5)) on OBJECT\n",
+    ] {
+        assert!(sdl.contains(expected), "{expected}\n{sdl}");
+    }
+}
+
+/// An argument of a directive has it, and nothing else does.
+#[test]
+fn what_the_argument_of_a_directive_has_is_imported() {
+    #[TypeDirective(location = "Object")]
+    fn marked(#[graphql(cost = 1)] by: i32) {}
+
+    #[derive(SimpleObject)]
+    #[graphql(name = "Query", directive = marked::apply(1))]
+    struct Marked {
+        id: ID,
+    }
+
+    let sdl = federated(Marked { id: ID::from("a") });
+    assert_eq!(linked(&sdl), ("2.9", ", \"@cost\""));
+}
+
 /// They are for the router: neither the SDL for a client nor introspection has one. An
 /// argument that the router fills in is an argument like any other.
 #[tokio::test]

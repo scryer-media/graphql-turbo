@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use proc_macro2::{Span, TokenStream};
-use quote::{ToTokens, quote};
+use quote::quote;
 use syn::{Attribute, Error, Ident, ImplItem, Index, ItemImpl, Type, ext::IdentExt};
 
 use crate::{
@@ -11,6 +11,7 @@ use crate::{
     checked::{Checked, Variable},
     code::code,
     entry::Object,
+    federation::no_use,
     item::Docs,
     output_type::OutputType,
     resolver::{
@@ -591,10 +592,4 @@ fn description(
         ))));
     }
     Ok(get_rustdoc(&Docs::of(attrs))?.map(|docs| some_text(Some(&docs))))
-}
-
-/// An error for what is given a value that nothing reads.
-fn no_use(at: impl ToTokens, whose: &str, name: &str) -> Error {
-    let message = format!("{whose} has no use for `{name}`: it is not in the schema.");
-    Error::new_spanned(at, message)
 }

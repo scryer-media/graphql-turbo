@@ -250,6 +250,8 @@ impl Resolvers<'_> {
 
     /// Adds the fields of what a method returns.
     pub fn flatten(&mut self, method: &mut ImplItemFn, field: &ObjectField) -> GeneratorResult<()> {
+        let whose = "A flattened field";
+        field.federation().refuse(&method.sig.ident, whose)?;
         self.entries = None;
         // Only used to inject the context placeholder if required.
         extract_input_args(self.crate_name, method)?;

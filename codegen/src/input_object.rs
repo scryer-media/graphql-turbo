@@ -135,6 +135,8 @@ fn expand(
         }
         if !field.flatten {
             names.add(&name, ident)?;
+        } else {
+            field.federation().refuse(ident, "A flattened field")?;
         }
 
         let input_value = |ty: &Ty| -> GeneratorResult<_> {

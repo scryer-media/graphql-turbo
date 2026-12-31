@@ -281,6 +281,11 @@ impl Registry {
     /// What the types that are written use of the federation directives.
     fn federation_used(&self, options: &SDLExportOptions) -> Used {
         let mut used = Used::new(options.federation_version);
+        for directive in self.directives.values() {
+            for argument in directive.args.values() {
+                used.add(argument.federation());
+            }
+        }
         for ty in self.exported_types(options) {
             used.add(ty.federation());
             for field in ty.fields().into_iter().flat_map(|fields| fields.values()) {

@@ -19,7 +19,10 @@ use syn::{
     token::{Brace, Bracket, Paren},
 };
 
-use crate::item::{self, Arguments, Ty};
+use crate::{
+    federation,
+    item::{self, Arguments, Ty},
+};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -711,6 +714,27 @@ impl Reader {
         }
     }
 
+    /// Refuses the arguments of these names where no macro reads any. The others are let
+    /// through, as they have always been.
+    pub fn refuse(&mut self, attrs: &[Arguments], names: &[&str]) {
+        for attr in attrs {
+            let Arguments::List(list) = attr else {
+                continue;
+            };
+            for item in NestedMeta::parse_list(list.clone()).unwrap_or_default() {
+                let NestedMeta::Meta(item) = item else {
+                    continue;
+                };
+                let name = path_name(item.path());
+                if names.contains(&name.as_str()) {
+                    let known = Vec::new();
+                    let unknown = Problem::UnknownField(Unknown { name, known });
+                    self.push(Error::new(unknown).with_span(&item));
+                }
+            }
+        }
+    }
+
     pub fn push(&mut self, err: Error) {
         self.problems.extend(err.0);
     }
@@ -784,6 +808,9 @@ impl<S> FromItem<S> for Ignored {
 
 impl FromItem<item::Field> for Ty {
     fn from_item(field: item::Field) -> Result<Self> {
+        let mut reader = Reader::default();
+        reader.refuse(&field.attrs.graphql, federation::NAMES);
+        reader.finish()?;
         Ok(field.ty)
     }
 }
@@ -858,6 +885,7 @@ macro_rules! key {
 /// - `needs` are arguments that have to be there, `one` are given at most once
 ///   and are otherwise the `Default` of their type, and `many` can be repeated.
 ///   A name in parentheses is that of the argument.
+/// - `refuses` are the names of arguments that are an error. All others are let through.
 /// - `any` is `one` for a macro that lets the type have arguments it does not know.
 /// - `body` is what is inside the item. It is read last.
 macro_rules! attributes {
@@ -911,6 +939,7 @@ macro_rules! attributes {
             one { $($(#[$one_meta:meta])* $one:ident $(($one_key:literal))?: $one_ty:ty,)* }
             many { $($(#[$many_meta:meta])* $many:ident $(($many_key:literal))?: $many_ty:ty,)* }
         )?
+        $(refuses $refused:expr;)?
         $(any { $($any:ident $(($any_key:literal))?: $any_ty:ty,)* })?
     ) => {
         $(#[$meta])*
@@ -936,6 +965,7 @@ macro_rules! attributes {
                         $(($crate::attrs::key!($many $($many_key)?), &mut $many),)*
                     ]);
                 )?
+                $(reader.refuse(&$input.attrs.graphql, $refused);)?
                 $(
                     $(let mut $any = <$any_ty>::default();)*
                     reader.read_known(&$input.attrs.graphql, &mut [

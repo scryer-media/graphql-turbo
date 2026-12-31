@@ -11,7 +11,6 @@ use crate::{
     assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
     entry::{About, Field, FieldCode, InputMap, InputValue, calls, text_list, yes},
-    federation::Federation,
     output_type::OutputType,
     static_desc,
     utils::{
@@ -168,7 +167,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                 tags: &arg.tags,
                 secret: arg.secret,
                 pattern: None,
-                federation: Federation::default(),
+                federation: arg.federation(),
             };
             schema_args.push(value.register(
                 &crate_name,
