@@ -1212,14 +1212,16 @@ impl Joined {
             return Poll::Ready(Some(Next::Failed(err)));
         }
         drop(self.join_again());
-        let mut after = After::default();
+        // Dropped once the topic is not locked, see `After`.
+        let mut dropped = Dropped::default();
+        let _waited;
         let mut state = self.topic.state();
         let state = &mut *state;
         let settings = &self.topic.settings;
         let mut gap = Gap::default();
         let number = {
             let events = &mut state.events;
-            events.next(&mut self.reader, &mut gap, &mut after.dropped)
+            events.next(&mut self.reader, &mut gap, &mut dropped)
         };
         if gap != Gap::default() {
             let counts = &settings.counts;
@@ -1230,7 +1232,7 @@ impl Joined {
                     // It is taken, though nobody gets it.
                     let group = state.places.get(self.number).and_then(Option::as_ref);
                     let group = group.and_then(|place| place.group);
-                    state.events.take(number, group, &mut after.dropped);
+                    state.events.take(number, group, &mut dropped);
                 }
                 return Poll::Ready(Some(Next::Failed(too_far_behind())));
             }
@@ -1250,7 +1252,7 @@ impl Joined {
             if state.life != Life::Open {
                 return Poll::Ready(None);
             }
-            after.waker = state.wait(self.number, cx.waker());
+            _waited = state.wait(self.number, cx.waker());
             return Poll::Pending;
         };
         let Some(Some(place)) = state.places.get(self.number) else {
@@ -1281,7 +1283,7 @@ impl Joined {
             }
             slot.clone().map(Resolution::wait)
         });
-        state.events.take(number, group, &mut after.dropped);
+        state.events.take(number, group, &mut dropped);
         Poll::Ready(Some(Next::Event(Taken {
             event,
             resolution,

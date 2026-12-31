@@ -16,7 +16,7 @@ use std::{
     mem::{replace, take},
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
     task::{Context, Poll, Waker},
 };
 
@@ -32,6 +32,9 @@ pub(crate) type Work<T> = BoxFuture<'static, Option<T>>;
 pub(crate) type Spawner = Arc<dyn Spawn + Send + Sync>;
 
 pub(crate) struct Resolution<T> {
+    /// `None` if the work panicked, was dropped or could not be spawned. It is set while the
+    /// state is locked, and then nobody waits any more. To read it takes no lock.
+    outcome: OnceLock<Option<Arc<T>>>,
     state: Mutex<State<T>>,
     /// Of the task, which has nothing to do once nobody waits.
     task: AtomicWaker,
@@ -47,14 +50,14 @@ struct State<T> {
 enum Stage<T> {
     /// Nobody has waited for it yet.
     New(Work<T>, Spawner),
-    Running,
-    /// `None` if the work panicked, was dropped or could not be spawned.
-    Done(Option<Arc<T>>),
+    /// It was spawned, or needs not be.
+    Begun,
 }
 
 impl<T: Send + Sync + 'static> Resolution<T> {
     pub(crate) fn new(work: Work<T>, spawner: Spawner) -> Arc<Self> {
         Arc::new(Self {
+            outcome: OnceLock::new(),
             state: Mutex::new(State {
                 stage: Stage::New(work, spawner),
                 waiting: Vec::new(),
@@ -67,8 +70,9 @@ impl<T: Send + Sync + 'static> Resolution<T> {
     /// One that has no answer.
     pub(crate) fn failed() -> Arc<Self> {
         Arc::new(Self {
+            outcome: OnceLock::from(None),
             state: Mutex::new(State {
-                stage: Stage::Done(None),
+                stage: Stage::Begun,
                 waiting: Vec::new(),
                 free: Vec::new(),
             }),
@@ -93,10 +97,9 @@ impl<T: Send + Sync + 'static> Resolution<T> {
     fn finish(&self, outcome: Option<T>) {
         let waiting = {
             let mut state = self.state();
-            if matches!(state.stage, Stage::Done(_)) {
+            if self.outcome.set(outcome.map(Arc::new)).is_err() {
                 return;
             }
-            state.stage = Stage::Done(outcome.map(Arc::new));
             state.free = Vec::new();
             take(&mut state.waiting)
         };
@@ -168,18 +171,23 @@ impl<T: Send + Sync + 'static> Future for Wait<T> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let Self { resolution, place } = &mut *self;
+        if let Some(outcome) = resolution.outcome.get() {
+            // Nobody has a place any more.
+            *place = None;
+            return Poll::Ready(outcome.clone());
+        }
         // A waker may be the last of its task, so it is dropped once nothing is locked.
         let _waited;
         let new = {
             let mut state = resolution.state();
             let state = &mut *state;
-            if let Stage::Done(outcome) = &state.stage {
+            if let Some(outcome) = resolution.outcome.get() {
                 return Poll::Ready(outcome.clone());
             }
             _waited = state.wait(place, cx.waker());
-            match replace(&mut state.stage, Stage::Running) {
+            match replace(&mut state.stage, Stage::Begun) {
                 Stage::New(work, spawner) => Some((work, spawner)),
-                Stage::Running | Stage::Done(_) => None,
+                Stage::Begun => None,
             }
         };
         let Some((work, spawner)) = new else {
@@ -191,9 +199,9 @@ impl<T: Send + Sync + 'static> Future for Wait<T> {
         };
         // A task that is refused is dropped, which says so.
         let _ = spawner.spawn_obj(FutureObj::new(Box::pin(task)));
-        match &resolution.state().stage {
-            Stage::Done(outcome) => Poll::Ready(outcome.clone()),
-            Stage::New(..) | Stage::Running => Poll::Pending,
+        match resolution.outcome.get() {
+            Some(outcome) => Poll::Ready(outcome.clone()),
+            None => Poll::Pending,
         }
     }
 }
@@ -387,8 +395,12 @@ mod tests {
         drop(dropped);
         for member in &mut all {
             assert_eq!(member.wakes.count(), 1);
-            member.poll();
-            assert_eq!(member.outcome, Some(None));
+            // It is the same when it is asked again.
+            for _ in 0..2 {
+                member.outcome = None;
+                member.poll();
+                assert_eq!(member.outcome, Some(None));
+            }
         }
     }
 
