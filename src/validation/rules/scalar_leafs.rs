@@ -13,7 +13,7 @@ pub struct ScalarLeafs;
 impl<'a> Visitor<'a> for ScalarLeafs {
     fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
         if let Some(ty) = ctx.current_type() {
-            if ty.is_leaf() && !field.node.selection_set.node.items.is_empty() {
+            if ty.is_leaf() && field.node.selection_set.node.is_given() {
                 ctx.report_error(
                     vec![field.pos],
                     format!(
@@ -22,7 +22,7 @@ impl<'a> Visitor<'a> for ScalarLeafs {
                         ty.name()
                     ),
                 )
-            } else if !ty.is_leaf() && field.node.selection_set.node.items.is_empty() {
+            } else if !ty.is_leaf() && !field.node.selection_set.node.is_given() {
                 ctx.report_error(
                     vec![field.pos],
                     format!(
@@ -51,6 +51,29 @@ mod tests {
             r#"
           fragment scalarSelection on Dog {
             barks
+          }
+          { __typename }
+        "#,
+        );
+    }
+
+    #[test]
+    fn an_empty_selection_set_is_one() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query directQueryOnObjectWithEmptySelection {
+            human {}
+            pet {}
+            catOrDog {}
+          }
+        "#,
+        );
+        expect_fails_rule!(
+            factory,
+            r#"
+          fragment scalarEmptySelectionsNotAllowedOnInt on Dog {
+            barkVolume {}
           }
           { __typename }
         "#,

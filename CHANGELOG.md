@@ -19,6 +19,17 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### GraphQL specification
 
+- A selection set may be empty, as the September 2026 edition of the specification has it.
+  `{ human {} }` resolves the object, and the answer is `{"human":{}}`; so do lists,
+  interfaces and unions, and `{}` may be what an operation or a fragment has. It was a syntax
+  error. A field of a scalar or an enum must still have no selection set, so `name {}` is an
+  error, and a field of an object must still have one. A subscription without a root field is
+  the error `Subscription "A" must select one root field.`
+- `SelectionSet::is_given` and `SelectionSet::empty` of `graphql-turbo-parser` tell `{}` from
+  the selection set that a field does not have, and make one. Both have no `items`. With the
+  feature `serde` a document with `{}` is written as one with `{ ... {} }`, which means the
+  same to a version that does not know it, and is read again as `{}`.
+
 #### Requests over HTTP and WebSockets
 
 #### Federation directives

@@ -302,6 +302,13 @@ impl<'a> Walk<'a, '_> {
             return Err(too_many_nested_selections(self.limits, selection_set.pos));
         }
         self.cache_object(place);
+        if selection_set.node.items.is_empty()
+            && self.ctx.registry.uses_cache_control
+            && let Some(ty) = place.ty
+        {
+            // No field says what the objects do that an interface can be.
+            self.cache(self.ctx.registry.cache_control_of_objects(ty, "__typename"));
+        }
 
         let aliases_before = self.aliases;
         let selections_before = self.selections;
@@ -493,7 +500,7 @@ impl<'a> Walk<'a, '_> {
             self.aliases = self.aliases.saturating_add(1);
         }
 
-        let has_selections = !node.selection_set.node.items.is_empty();
+        let has_selections = node.selection_set.node.is_given();
         let is_typename = node.name.node == "__typename";
         let meta_field = place
             .ty
@@ -845,6 +852,22 @@ mod tests {
             }"#,
             7 * 5 + 2,
         );
+    }
+
+    #[test]
+    fn an_empty_selection_set_is_a_level() {
+        check_complexity("{ obj {} }", 1);
+        check_complexity("{ simpleObjs(count: 7) {} }", 2);
+        check_complexity("{}", 0);
+        check_depth("{ obj { c {} } }", 2);
+        check_depth("{}", 0);
+        let limits = Limits {
+            recursive_depth: 1,
+            ..NO_LIMITS
+        };
+        assert!(costs_of("{ obj {} }", None, &limits).is_ok());
+        let err = costs_of("{ obj { c {} } }", None, &limits).err().unwrap();
+        assert_eq!(err.code, Some(ErrorCode::RecursionLimitExceeded));
     }
 
     #[test]
