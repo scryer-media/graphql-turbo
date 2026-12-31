@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.1.0]
 
-Three things can ask an application on 2.0.0 for a change. If you relied on the guard of one
+Four things can ask an application on 2.0.0 for a change. If you relied on the guard of one
 `#[graphql(flatten)]` field to cover the flattened fields after it, put that guard on those
 too, as they are answered without it now: see [Execution](#execution). The names of the new
 federation attributes, such as `cost`, are compile errors where they would do nothing and
-2.0.0 ignored them: see [Federation directives](#federation-directives). And a request whose
+2.0.0 ignored them: see [Federation directives](#federation-directives). A request whose
 resolvers read more than 10,000,000 input values in all has errors for the fields beyond
-that, unless the schema raises `limit_input_reads`: see [Limits](#limits).
+that, unless the schema raises `limit_input_reads`: see [Limits](#limits). And a program that
+reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDDEN` in the
+`code` of an error, and not in its extensions: see [Macros and tests](#macros-and-tests).
 
 ### Fixed
 
@@ -180,10 +182,14 @@ that, unless the schema raises `limit_input_reads`: see [Limits](#limits).
 
 - `ErrorCode::Unauthenticated` and `ErrorCode::Forbidden`, sent as `UNAUTHENTICATED` and
   `FORBIDDEN`, for a guard or a resolver that does not know who the client is, or knows and
-  refuses it. The names are those of Apollo Server. They change no HTTP status. An application
-  that sets one of these strings as the `code` in the extensions sends the same JSON as before.
-  An error that is read from JSON with one of them has it in `ServerError::code` too, and still
-  in its extensions.
+  refuses it. The names are those of Apollo Server. They change no HTTP status, and an
+  application that sets one of these strings as the `code` in the extensions sends the same
+  JSON as before. **A program that reads a `Response` or a `ServerError` from JSON** has them
+  where every other code of the library is, in `code` and not in the extensions:
+  - before: `err.extensions().get("code") == Some(&Value::from("FORBIDDEN"))`
+  - after: `err.code == Some(ErrorCode::Forbidden)`
+
+  `err.sent_code() == Some("FORBIDDEN")` is true with both versions.
 - `Error::into_std()` makes an `Error` a `StdError`, which implements `std::error::Error`, for
   `Box<dyn std::error::Error + Send + Sync>` and crates that take any such error. It keeps the
   code, the extensions and the source, and `?` makes it the same `Error` again.

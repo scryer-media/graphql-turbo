@@ -498,21 +498,44 @@ fn the_codes_of_a_guard_are_sent_as_an_application_writes_them() {
     }
 }
 
-/// A program that passes on what it read, or looks for the code in the extensions, finds
-/// it where it was, and has the typed one as well.
+/// They are read as every other code of the library: out of the extensions, into the typed
+/// one, which is written first.
 #[test]
-fn the_codes_of_a_guard_stay_where_they_are_read() {
-    for (wire, code) in [
-        ("UNAUTHENTICATED", ErrorCode::Unauthenticated),
-        ("FORBIDDEN", ErrorCode::Forbidden),
+fn the_codes_of_a_guard_are_read_as_every_other_code() {
+    for (code, read, written) in [
+        (
+            ErrorCode::Unauthenticated,
+            r#"{"message":"no","extensions":{"actual":1,"code":"UNAUTHENTICATED","limit":2}}"#,
+            r#"{"message":"no","extensions":{"code":"UNAUTHENTICATED","actual":1,"limit":2}}"#,
+        ),
+        (
+            ErrorCode::Forbidden,
+            r#"{"message":"no","extensions":{"actual":1,"code":"FORBIDDEN","limit":2}}"#,
+            r#"{"message":"no","extensions":{"code":"FORBIDDEN","actual":1,"limit":2}}"#,
+        ),
+        (
+            ErrorCode::QueryTooDeep,
+            r#"{"message":"no","extensions":{"actual":1,"code":"QUERY_TOO_DEEP","limit":2}}"#,
+            r#"{"message":"no","extensions":{"code":"QUERY_TOO_DEEP","actual":1,"limit":2}}"#,
+        ),
     ] {
-        let text =
-            format!(r#"{{"message":"no","extensions":{{"actual":1,"code":"{wire}","limit":2}}}}"#);
-        let err: ServerError = serde_json::from_str(&text).unwrap();
+        let err: ServerError = serde_json::from_str(read).unwrap();
         assert_eq!(err.code, Some(code));
-        assert_eq!(err.sent_code(), Some(wire));
-        assert_eq!(err.extensions().get("code"), Some(&Value::from(wire)));
-        assert_eq!(serde_json::to_string(&err).unwrap(), text);
+        assert_eq!(err.sent_code(), Some(code.as_str()));
+        assert_eq!(err.extensions().get("code"), None);
+        assert_eq!(err.extensions().get("actual"), Some(&Value::from(1)));
+        assert_eq!(err.extensions().get("limit"), Some(&Value::from(2)));
+        assert_eq!(serde_json::to_string(&err).unwrap(), written);
+
+        // One with the typed code is the same after it was sent and read. One that has the
+        // string in its extensions is not, as the code is at another place then.
+        let numbers = Error::new("no")
+            .with_extension("actual", 1)
+            .with_extension("limit", 2);
+        let typed = numbers.clone().with_code(code);
+        assert_eq!(typed.into_server_error_without_position(), err);
+        let by_hand = numbers.with_extension("code", code.as_str());
+        assert_ne!(by_hand.into_server_error_without_position(), err);
     }
 }
 

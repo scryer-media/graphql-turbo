@@ -545,6 +545,30 @@ mod tests {
 
     use super::*;
 
+    /// The page has these two, and the status that a refusal with them has.
+    #[cfg(feature = "resolvers")]
+    #[test]
+    fn the_table_of_the_codes_of_guards_is_that_of_the_code() {
+        let text = crate::book::page("error_codes.md");
+        let (_, section) = text
+            .split_once("\n## Guards\n")
+            .expect("it has the section");
+        let (section, _) = section.split_once("\n## ").expect("others are after it");
+        let rows: Vec<_> = section
+            .lines()
+            .filter(|line| line.starts_with("| `"))
+            .collect();
+        let codes = [ErrorCode::Unauthenticated, ErrorCode::Forbidden];
+        assert_eq!(rows.len(), codes.len(), "{section}");
+        for (row, code) in rows.iter().zip(codes) {
+            let status = code.refusal_status().as_u16();
+            assert!(
+                row.starts_with(&format!("| `{code}` | {status} | ")),
+                "{row}"
+            );
+        }
+    }
+
     #[test]
     fn codes_are_distinct_and_read_back() {
         let mut seen = HashSet::new();
