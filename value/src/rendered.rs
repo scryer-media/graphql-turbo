@@ -1349,6 +1349,24 @@ impl ConstValue {
         }
     }
 
+    /// Whether a client gets the same text for both. Nothing is read as JSON for it. Two
+    /// values of [`ConstValue::share`] are the same at once if one is a copy of the other, and
+    /// differ at once if one is longer.
+    #[cfg(feature = "shared-text")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_same_text(&self, other: &Self) -> bool {
+        if let (Self::Rendered(one), Self::Rendered(other)) = (self, other)
+            && let (Holes::Shared(one), Holes::Shared(other)) = (&one.0.holes, &other.0.holes)
+        {
+            return Arc::ptr_eq(one, other) || one == other;
+        }
+        let [mut one, mut two] = [Vec::new(), Vec::new()];
+        self.write_json(&mut one);
+        other.write_json(&mut two);
+        one == two
+    }
+
     /// Takes how much of the text was not noted, and forgets what was. The value may
     /// become part of another response.
     #[doc(hidden)]
@@ -2091,6 +2109,30 @@ mod tests {
             assert_eq!(json(&shared), text);
         }
         assert_eq!(ConstValue::from(1).share(), ConstValue::from(1));
+    }
+
+    #[cfg(feature = "shared-text")]
+    #[test]
+    fn texts_are_compared_byte_by_byte() {
+        let shared = |text| written_value(text).share();
+        let one = shared("{\"a\":1}");
+        assert!(one.is_same_text(&one.clone()));
+        for (text, is_same) in [
+            ("{\"a\":1}", true),
+            ("{\"a\":2}", false),
+            ("{\"a\":1 }", false),
+            ("{\"a\":10}", false),
+            ("{}", false),
+        ] {
+            assert_eq!(one.is_same_text(&shared(text)), is_same, "{text}");
+            assert_eq!(shared(text).is_same_text(&one), is_same, "{text}");
+            // Also if only one of them is shared.
+            assert_eq!(one.is_same_text(&written_value(text)), is_same, "{text}");
+        }
+        assert!(shared("null").is_same_text(&ConstValue::Null));
+        assert!(!one.is_same_text(&ConstValue::Null));
+        // It has another text for the same value.
+        assert!(!shared("1.0").is_same_text(&ConstValue::from(1)));
     }
 
     #[cfg(feature = "shared-text")]
