@@ -23,6 +23,10 @@ Nothing in this version asks an application on 2.0.0 for a change.
   of one flattened object for the fields of the ones after it, give each of them that guard,
   or give it to the type with `#[Object(guard = "...")]` or `#[ComplexObject(guard = "...")]`.
   The guard of the object that has the field is asked as before, and so is that of the type.
+- A resolver of a dynamic schema that reports an error with `ctx.add_error` and returns
+  `null` for a field that may not be `null` has one error in the response, its own. The
+  library added `internal: non-null types require a return value` for the same place. It
+  still does if the resolver reported nothing, or an error without the path of the field.
 
 ### Added
 
