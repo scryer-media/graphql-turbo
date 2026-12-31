@@ -64,7 +64,9 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
 - `RequestOptions::persisted_query_status(true)` answers with status 422 for
   `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED`, which have 200 without it.
 - `RequestOptions::allow_head(true)` takes a request with the method `HEAD` as one with `GET`:
-  the same status and headers, and no body. It is refused with 405 without it.
+  the same status and headers, and no body. It is refused with 405 without it. The refusal of
+  another method, `ParseRequestError::UnsupportedMethodBesidesHead`, then has
+  `Allow: GET, HEAD, POST`.
 - `http::WebSocketHandle` ends WebSocket connections, for a token that expires or a user who
   logs out. Put one into the data that `on_connection_init` returns, or into that of the HTTP
   request. `close_after` sets the time that the connection has left, again if needed, and

@@ -272,7 +272,7 @@ impl RequestOptions {
     }
 
     /// Set whether a request with the method `HEAD` is taken as one with `GET`. It is refused
-    /// with 405 by default.
+    /// with 405 by default. The header `Allow` of such a refusal has `HEAD` if this is on.
     ///
     /// The query is executed as with `GET`, so that the status and the headers are the same,
     /// and it has to pass the same checks. The response has its body here, as its length is a
@@ -497,6 +497,7 @@ fn check(
                 boundary: needed(boundary)?,
             }),
         },
+        _ if opts.allow_head => Err(ParseRequestError::UnsupportedMethodBesidesHead),
         _ => Err(ParseRequestError::UnsupportedMethod),
     }
 }

@@ -272,6 +272,10 @@ pub enum ParseRequestError {
     /// The HTTP method is neither `GET` nor `POST`.
     UnsupportedMethod,
 
+    /// The HTTP method is none of `GET`, `HEAD` and `POST`, for a server with
+    /// [`RequestOptions::allow_head`](crate::http::RequestOptions::allow_head).
+    UnsupportedMethodBesidesHead,
+
     /// Any web page could have made a browser send this request, and no header
     /// shows that it was not so. See
     /// [`RequestOptions::preflight_check`](crate::http::RequestOptions::preflight_check).
@@ -286,8 +290,9 @@ impl ParseRequestError {
     /// The status of the HTTP response to a request that is refused with this
     /// error. It is that of its [`code`](ParseRequestError::code).
     ///
-    /// The response with the status 405 also needs the header `Allow` with
-    /// [`ParseRequestError::ALLOWED_METHODS`].
+    /// The response with the status 405 also needs the header `Allow`, which
+    /// [`to_response`](ParseRequestError::to_response) sets: it has
+    /// [`ParseRequestError::ALLOWED_METHODS`], and `HEAD` if the server takes that.
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         self.code().refusal_status()
@@ -334,7 +339,9 @@ impl ParseRequestError {
                 ErrorCode::UnsupportedMediaType
             }
             Self::UnsupportedContentEncoding => ErrorCode::UnsupportedContentEncoding,
-            Self::UnsupportedMethod => ErrorCode::MethodNotAllowed,
+            Self::UnsupportedMethod | Self::UnsupportedMethodBesidesHead => {
+                ErrorCode::MethodNotAllowed
+            }
             Self::MissingPreflightHeader => ErrorCode::PreflightRequired,
             Self::NotAcceptable => ErrorCode::NotAcceptable,
         }
@@ -404,6 +411,7 @@ impl ParseRequestError {
         let mut response = Response::refused_with(err).format(format);
         let header = match self {
             Self::UnsupportedMethod => Some((http::header::ALLOW, Self::ALLOWED_METHODS)),
+            Self::UnsupportedMethodBesidesHead => Some((http::header::ALLOW, "GET, HEAD, POST")),
             Self::UnsupportedContentEncoding => Some((http::header::ACCEPT_ENCODING, "identity")),
             _ => None,
         };
@@ -451,6 +459,9 @@ impl Display for ParseRequestError {
                 "The body has a content encoding, which this server does not decode"
             }
             Self::UnsupportedMethod => "GraphQL only supports GET and POST requests",
+            Self::UnsupportedMethodBesidesHead => {
+                "GraphQL only supports GET, HEAD and POST requests"
+            }
             Self::MissingPreflightHeader => {
                 "This request could come from any web page. Send a header that needs a CORS \
                  preflight request, such as x-graphql-turbo-preflight or the one this server is \
