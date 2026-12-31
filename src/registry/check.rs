@@ -104,14 +104,6 @@ pub enum SchemaError {
         /// Its type.
         ty: String,
     },
-    /// The fields of a oneof input object are made arguments of a field. A request would have
-    /// to give one of them alone, which nothing in the schema says.
-    FlattenedOneof {
-        /// The field.
-        at: String,
-        /// The input object.
-        ty: String,
-    },
     /// The member of a union is not an object.
     NotObject {
         /// The union.
@@ -310,6 +302,24 @@ pub enum SchemaError {
         /// The directive.
         at: String,
     },
+    /// A setter of the builder allows requests that are nested deeper than there is stack
+    /// for.
+    LimitTooLarge {
+        /// The limit.
+        limit: LimitKind,
+        /// What the setter was given.
+        value: usize,
+        /// The most that it can be given.
+        most: usize,
+    },
+    /// The fields of a oneof input object are made arguments of a field. A request would have
+    /// to give one of them alone, which nothing in the schema says.
+    FlattenedOneof {
+        /// The field.
+        at: String,
+        /// The input object.
+        ty: String,
+    },
     /// A directive for the operations of a dynamic schema that cannot be on a field, which is
     /// the only thing it would run for.
     NotOnFields {
@@ -321,16 +331,6 @@ pub enum SchemaError {
     GuardOnInterface {
         /// The argument.
         at: String,
-    },
-    /// A setter of the builder allows requests that are nested deeper than there is stack
-    /// for.
-    LimitTooLarge {
-        /// The limit.
-        limit: LimitKind,
-        /// What the setter was given.
-        value: usize,
-        /// The most that it can be given.
-        most: usize,
     },
     /// The builder says that no event of a subscription is resolved at a time, or too many.
     EventsAtOnce {

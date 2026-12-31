@@ -19,6 +19,13 @@ use crate::dynamic::InputGuards as DynamicGuards;
 /// What a macro writes for a guard: it asks it.
 pub type InputGuardFn = for<'a> fn(&'a Context<'a>) -> Call<'a>;
 
+// With a guard or without one, these are unwind safe, as they were in 2.0.
+const _: fn() = || {
+    fn unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    unwind_safe::<super::MetaInputValue>();
+    unwind_safe::<super::MetaDirective>();
+};
+
 /// The guard of a field of an input object.
 #[derive(Clone)]
 pub(crate) enum InputGuard {
