@@ -1319,6 +1319,10 @@ impl<K> Topics<K> {
         self.all.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.all().is_closed
+    }
+
     /// Ends the streams of all topics, and lets go of them. There are none after this.
     pub(super) fn close(&self) {
         let (topics, idle) = {

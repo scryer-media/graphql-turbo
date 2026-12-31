@@ -1118,6 +1118,41 @@ fn a_timer_that_is_too_early_lets_nothing_out() {
     assert!(asked.iter().all(|it| *it > INTERVAL / 2 && *it <= INTERVAL));
 }
 
+/// An event that is sent while the topics are closed is refused as one after that.
+#[test]
+fn an_event_that_meets_the_end_is_given_back() {
+    type Prices = SharedTopics<i32, i32>;
+    let topics = Arc::new(std::sync::OnceLock::<Prices>::new());
+    let closes = topics.clone();
+    // This is after the topic was found, and before the event is in it.
+    let key = move |event: &i32| {
+        match *event {
+            2 => closes.get().unwrap().close(),
+            3 => assert!(closes.get().unwrap().close_topic(&1)),
+            _ => {}
+        }
+        0
+    };
+    let options = SharedOptions::new(1, Lag::Skip).delivery(Delivery::latest_by_key(1, key));
+    topics.set(Prices::new(Tasks, NoTimer, options)).unwrap();
+    let topics = topics.get().unwrap();
+    let mut subscriber = topics.subscribe(&1);
+    assert_eq!(topics.send(&1, 1).unwrap().subscribers(), 1);
+    // The end of one topic is not that of all.
+    assert_eq!(topics.send(&1, 3).unwrap().subscribers(), 0);
+    assert_eq!(
+        *subscriber.next().now_or_never().unwrap().unwrap().unwrap(),
+        1
+    );
+    assert!(subscriber.next().now_or_never().unwrap().is_none());
+    let mut subscriber = topics.subscribe(&1);
+    match topics.send(&1, 2) {
+        Err(NotSent::Closed(event)) => assert_eq!(event, 2),
+        sent => panic!("{sent:?}"),
+    }
+    assert!(subscriber.next().now_or_never().unwrap().is_none());
+}
+
 #[test]
 fn nothing_is_kept_for_those_who_left() {
     for options in [

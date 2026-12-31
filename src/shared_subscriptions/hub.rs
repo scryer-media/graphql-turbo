@@ -633,8 +633,8 @@ where
     ///
     /// # Errors
     ///
-    /// All of the topics are closed, or the event has one key too many of
-    /// [`Delivery::latest_by_key`]. The error has the event.
+    /// All of the topics are closed, also if that was done while the event was sent, or the event
+    /// has one key too many of [`Delivery::latest_by_key`]. The error has the event.
     pub fn send(&self, key: &K, event: T) -> Result<Sent, NotSent<T>> {
         let mut event = Some(event);
         loop {
@@ -644,8 +644,9 @@ where
                 Ok(Some(topic)) => match topic.send(&mut event) {
                     // Its last subscriber left after it was found. There may be another one.
                     Err(Refused::Gone) => continue,
-                    // Only this one was, by `close_topic`. To whom it was sent is over.
-                    Err(Refused::Closed) => Ok(0),
+                    // Only this one was, by `close_topic`. To whom it was sent is over. If all
+                    // are closed, that is said before the first of them is.
+                    Err(Refused::Closed) if !self.topics.0.is_closed() => Ok(0),
                     sent => sent,
                 },
             };

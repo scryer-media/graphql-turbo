@@ -107,6 +107,11 @@
 //! The spawner itself is called in the task of a subscriber, so `parent: None` keeps the span
 //! of that one out.
 //!
+//! All of this holds for a spawner that starts a task, as each runtime does. A `Spawn` that runs
+//! the future inside of `spawn_obj` runs the resolvers in the task of whichever subscriber was
+//! first, with its task-locals, and they end up in the answer of all others. **A hub must not be
+//! given such a spawner**, nor one whose tasks take over the task-locals of whoever spawns them.
+//!
 //! The resolver of the subscription field itself, its arguments and the guards of both belong
 //! to one subscriber as with any other subscription, and see its data.
 //!
