@@ -798,9 +798,9 @@ impl JsonWriter {
     /// A writer with room for `capacity` bytes.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        let mut parts = SPARE
-            .with(|spare| spare.borrow_mut().take())
-            .unwrap_or_default();
+        // There are none any more for what is written while the thread ends.
+        let spare = SPARE.try_with(|spare| spare.borrow_mut().take());
+        let mut parts = spare.ok().flatten().unwrap_or_default();
         if parts.text.capacity() < capacity {
             // There is nothing in it that would have to be moved.
             parts.text = Vec::with_capacity(capacity);
@@ -1215,7 +1215,8 @@ fn keep_spare(mut parts: Box<Parts>) {
     parts.text.clear();
     parts.beside = 0;
     parts.charged = 0;
-    SPARE.with(|spare| {
+    // While the thread ends there is nowhere to keep it, and it is dropped.
+    let _ = SPARE.try_with(|spare| {
         let mut spare = spare.borrow_mut();
         if spare.parts.len() < SPARE_MAX && spare.bytes + memory <= SPARE_ALL {
             spare.bytes += memory;
@@ -1891,6 +1892,53 @@ mod tests {
                 assert!(JsonWriter::with_capacity(0).is_empty());
             });
         });
+    }
+
+    #[test]
+    fn json_is_written_while_a_thread_ends() {
+        use std::sync::mpsc::{Sender, channel};
+
+        /// Writes a value when its thread ends.
+        struct AtTheEnd(Sender<(bool, String)>);
+
+        impl Drop for AtTheEnd {
+            fn drop(&mut self) {
+                let is_gone = SPARE.try_with(|_| ()).is_err();
+                let mut inner = JsonWriter::with_capacity(8);
+                inner.raw("1");
+                let mut list = JsonWriter::default();
+                list.raw("[");
+                list.put(inner.finish());
+                list.raw("]");
+                let mut out = Vec::new();
+                let mut pieces = JsonPieces::new(&mut out);
+                pieces.value(&list.finish());
+                pieces.finish().unwrap();
+                let text = String::from_utf8(out).unwrap();
+                self.0.send((is_gone, text)).unwrap();
+            }
+        }
+
+        impl AsRef<[u8]> for AtTheEnd {
+            fn as_ref(&self) -> &[u8] {
+                &[]
+            }
+        }
+
+        let (sender, texts) = channel();
+        let thread = std::thread::spawn(move || {
+            // In which order the values of a thread go is up to the platform. This one is
+            // inside the buffers, so it goes with them on every platform, and they are gone
+            // for it by then.
+            let mut parts = Box::<Parts>::default();
+            parts.holes.list().push(Hole {
+                at: 0,
+                value: Some(ConstValue::Binary(bytes::Bytes::from_owner(AtTheEnd(sender)))),
+            });
+            SPARE.with(|spare| spare.borrow_mut().parts.push(parts));
+        });
+        thread.join().unwrap();
+        assert_eq!(Vec::from_iter(texts), [(true, "[1]".to_owned())]);
     }
 
     #[test]
