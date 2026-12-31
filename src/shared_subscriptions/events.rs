@@ -52,6 +52,8 @@ struct Slot {
     left: usize,
     /// `None` if no member asked for it yet, or if there was no room to keep it.
     resolution: Option<Arc<Resolution>>,
+    /// Which one that is, or was, by the number that [`Entry::resolution`] gave it.
+    asked: u64,
     known: Known,
 }
 
@@ -73,6 +75,7 @@ impl Slot {
             group,
             left,
             resolution: None,
+            asked: 0,
             known: Known::Nothing,
         }
     }
@@ -144,13 +147,26 @@ impl Entry {
         }
     }
 
-    /// What it comes to for a group, once a member asked for that.
-    pub(super) fn resolution(&mut self, group: u64) -> Option<&mut Option<Arc<Resolution>>> {
+    /// What it comes to for a group. The first member to ask has it resolved by `start`, which
+    /// gets the number of the resolution, for [`Events::resolved`]. `asked` is that of the last
+    /// one of the topic.
+    pub(super) fn resolution(
+        &mut self,
+        group: u64,
+        asked: &mut u64,
+        start: impl FnOnce(u64) -> Option<Arc<Resolution>>,
+    ) -> Option<Arc<Resolution>> {
         let slot = self.slot(group)?;
-        if slot.known == Known::Panicked && slot.resolution.is_none() {
-            slot.resolution = Some(Resolution::failed());
+        if slot.resolution.is_none() {
+            slot.resolution = if slot.known == Known::Panicked {
+                Some(Resolution::failed())
+            } else {
+                *asked += 1;
+                slot.asked = *asked;
+                start(*asked)
+            };
         }
-        Some(&mut slot.resolution)
+        slot.resolution.clone()
     }
 
     /// Lets go of the answers that nobody has yet to take.
@@ -611,10 +627,15 @@ impl Events {
     /// any case.
     ///
     /// That a resolver panicked has no length, and stays for as long as the event does.
+    ///
+    /// `asked` says which resolution it was. The event may have been resolved again meanwhile,
+    /// and then the answer that is there, or will be, is that of the later one. Nothing of an
+    /// older one changes that, but it is still true of it that a resolver panicked.
     pub(super) fn resolved(
         &mut self,
         number: u64,
         group: u64,
+        asked: u64,
         outcome: Outcome,
         dropped: &mut Dropped,
     ) {
@@ -624,15 +645,16 @@ impl Events {
         let Some(slot) = entry.slot(group) else {
             return;
         };
+        let is_last = slot.asked == asked;
         if let Outcome::Panicked = outcome {
             slot.known = Known::Panicked;
-            if slot.left == 0 {
+            if is_last && slot.left == 0 {
                 dropped.resolutions.extend(slot.forget());
             }
             self.panicked_before = self.panicked_before.max(number + 1);
             return;
         }
-        if slot.resolution.is_none() {
+        if !is_last || slot.resolution.is_none() {
             return;
         }
         if slot.known != Known::Panicked {
@@ -901,6 +923,51 @@ mod tests {
         },
         *,
     };
+
+    /// The later one is there for those who come later, and counted. An older one that ends after
+    /// it neither takes its place nor has it uncounted.
+    #[test]
+    fn an_older_resolution_leaves_the_later_one_as_it_is() {
+        let answer = |bytes| Outcome::Answer {
+            bytes,
+            has_errors: false,
+        };
+        for (older, panicked) in [
+            (Outcome::Dropped, vec![]),
+            (answer(9), vec![]),
+            (Outcome::Panicked, vec![0]),
+        ] {
+            let budget = Budget::new(100);
+            let share = Share::new(&budget, std::sync::Weak::<Topic>::new());
+            let mut events = Events::new(&Mode::Every, 4, Answers::new(100, share), true);
+            let (mut dropped, mut asked) = (Dropped::default(), 0);
+            let entry = Entry::new(Arc::new(1), 1, std::iter::once((1, 1)));
+            events.add(&ConflationKey::WHOLE_TOPIC, entry, &mut dropped);
+            let mut ask = |events: &mut Events, number| {
+                let entry = events.get(0).unwrap();
+                let resolution = entry.resolution(1, &mut asked, |it| {
+                    assert_eq!(it, number);
+                    Some(Resolution::failed())
+                });
+                resolution.unwrap()
+            };
+            let first = ask(&mut events, 1);
+            // The group is gone, and there is one again.
+            assert_eq!(events.forget_group(1, &mut dropped), [0; 0]);
+            events.get(0).unwrap().add(1);
+            let second = ask(&mut events, 2);
+            assert!(!Arc::ptr_eq(&first, &second));
+            events.take(0, Some(1), &mut dropped);
+            events.resolved(0, 1, 2, answer(5), &mut dropped);
+            assert_eq!(budget.bytes(), 5);
+
+            events.resolved(0, 1, 1, older, &mut dropped);
+            assert_eq!(budget.bytes(), 5);
+            assert!(Arc::ptr_eq(&second, &ask(&mut events, 3)));
+            assert_eq!(events.forget_group(1, &mut dropped), panicked);
+            assert_eq!(budget.bytes(), 0);
+        }
+    }
 
     /// Random steps against what the documentation says: a member lags once for each key whose
     /// newest event it can not have any more, and each other event that it is not given had a

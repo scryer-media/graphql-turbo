@@ -262,6 +262,8 @@ struct Keep {
     /// Of the event.
     number: u64,
     group: u64,
+    /// The number of the resolution.
+    asked: u64,
     outcome: Outcome,
 }
 
@@ -283,7 +285,7 @@ impl Keep {
 impl Drop for Keep {
     fn drop(&mut self) {
         if let Some(topic) = self.topic.upgrade() {
-            topic.keep(self.number, self.group, self.outcome);
+            topic.keep(self);
         }
     }
 }
@@ -352,6 +354,8 @@ struct State {
     members: usize,
     /// The last number of a group.
     last_group: u64,
+    /// The last number of a resolution, see [`Entry::resolution`].
+    asked: u64,
     groups: BTreeMap<u64, Group>,
     by_key: HashMap<Arc<HashedKey>, u64>,
     /// The oldest one is the first.
@@ -417,6 +421,7 @@ impl State {
             waiting: Vec::new(),
             members: 0,
             last_group: 0,
+            asked: 0,
             groups: BTreeMap::new(),
             by_key: HashMap::default(),
             panicked: VecDeque::new(),
@@ -857,10 +862,18 @@ impl Topic {
     }
 
     /// Takes note of what an event came to for a group.
-    fn keep(&self, number: u64, group: u64, outcome: Outcome) {
+    fn keep(&self, keep: &Keep) {
+        let Keep {
+            number,
+            group,
+            asked,
+            outcome,
+            ..
+        } = *keep;
         let mut dropped = Dropped::default();
         let mut state = self.state();
-        state.events.resolved(number, group, outcome, &mut dropped);
+        let events = &mut state.events;
+        events.resolved(number, group, asked, outcome, &mut dropped);
         drop(state);
         self.settings.budget.make_room();
     }
@@ -1288,19 +1301,19 @@ impl Joined {
         let event = entry.event.clone();
         let of_group = group.and_then(|id| Some((id, state.groups.get(&id)?)));
         let resolution = of_group.and_then(|(id, group)| {
-            let slot = entry.resolution(id)?;
-            if slot.is_none() {
+            let resolution = entry.resolution(id, &mut state.asked, |asked| {
                 let keep = || Keep {
                     topic: Arc::downgrade(&self.topic),
                     number,
                     group: id,
+                    asked,
                     outcome: Outcome::Dropped,
                 };
                 let connection = self.connection.as_ref();
                 let spawner = &settings.spawner;
-                *slot = start(&group.resolver, event.clone(), connection, spawner, keep);
-            }
-            slot.clone().map(Resolution::wait)
+                start(&group.resolver, event.clone(), connection, spawner, keep)
+            });
+            resolution.map(Resolution::wait)
         });
         _panicked = state.take(number, group, &mut dropped);
         Poll::Ready(Some(Next::Event(Taken {
