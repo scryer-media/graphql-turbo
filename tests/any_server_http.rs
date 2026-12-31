@@ -533,6 +533,7 @@ fn a_persisted_query_that_is_missing_can_have_the_status_of_an_error() {
     let off = RequestOptions::default();
     let on = RequestOptions::default().persisted_query_status(true);
     let with_legacy = on.clone().legacy_status(true);
+    #[cfg_attr(not(feature = "persisted-queries"), allow(unused_mut))]
     let mut servers = vec![(server(), "PERSISTED_QUERY_NOT_SUPPORTED")];
     #[cfg(feature = "persisted-queries")]
     {
