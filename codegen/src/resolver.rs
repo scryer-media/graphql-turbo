@@ -140,6 +140,7 @@ impl<'a> InputValue<'a> {
             tags: &arg.tags,
             secret: arg.secret,
             pattern: crate::validators::pattern(&arg.validator),
+            federation: arg.federation(),
         })
     }
 }
@@ -288,6 +289,10 @@ impl Resolvers<'_> {
             Named::Field.check(&name, &method.sig.ident)?;
         }
 
+        field
+            .federation()
+            .check(Some(&method.sig.ident), &field.override_from)?;
+
         // The first parameter of a batch resolver is the objects instead of
         // `self`.
         let objects = match field.batch {
@@ -415,6 +420,7 @@ impl ObjectField {
             tags: &self.tags,
             override_from: self.override_from.as_deref(),
             requires_scopes: &self.requires_scopes,
+            federation: self.federation(),
         }
     }
 }

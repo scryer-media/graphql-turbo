@@ -535,6 +535,15 @@ impl FromMeta for usize {
     }
 }
 
+impl FromMeta for i32 {
+    fn from_value(value: &Lit) -> Result<Self> {
+        match value {
+            Lit::Int(value) => Ok(value.base10_parse()?),
+            _ => Err(Error::unexpected_lit(value)),
+        }
+    }
+}
+
 impl FromMeta for LitStr {
     fn from_value(value: &Lit) -> Result<Self> {
         match value {

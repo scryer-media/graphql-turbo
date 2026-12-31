@@ -5,9 +5,11 @@
 //! and read with the functions of [`MetaType`]. As in a row, its texts are borrowed from
 //! its table and what few types have is in a box.
 
+use std::borrow::Cow;
+
 use super::{
-    CacheControl, MetaDirectiveInvocation, MetaEnumValue, MetaField, MetaInputValue, MetaVisibleFn,
-    ScalarCheckFn, Text, federation,
+    CacheControl, FederationDirective, MetaDirectiveInvocation, MetaEnumValue, MetaField,
+    MetaInputValue, MetaVisibleFn, ScalarCheckFn, Text, federation, federation_directives::List,
 };
 #[cfg(feature = "resolvers")]
 use super::{Context, is_visible};
@@ -53,6 +55,7 @@ more! {
         resolvable: bool = true,
         interface_object: bool = false,
         specified_by_url: Option<Text> = None,
+        federation: List<FederationDirective> = Cow::Borrowed(&[]),
     }
 }
 
@@ -176,6 +179,13 @@ macro_rules! builders {
                 directive_invocations: Vec<MetaDirectiveInvocation> => set_directive_invocations
                 $(, $part: $ty => $set)*
             );
+
+            #[doc(hidden)] // For the macros.
+            #[must_use]
+            pub fn federation(mut self, directives: List<FederationDirective>) -> Self {
+                self.0.set_federation(directives);
+                self
+            }
 
             #[must_use]
             pub fn build(self) -> MetaType {
@@ -429,6 +439,15 @@ impl MetaType {
         /// Provide a specification URL for a scalar, it must link to a human-readable
         /// specification of the data format, serialization and coercion rules for it.
         text specified_by_url set_specified_by_url;
+    }
+
+    federation_part!();
+
+    #[doc(hidden)] // For the macro of a scalar, which has no builder.
+    #[must_use]
+    pub fn with_federation(mut self, directives: List<FederationDirective>) -> Self {
+        self.set_federation(directives);
+        self
     }
 
     pub(super) fn add_key(&mut self, key: Text) {

@@ -6,6 +6,7 @@ mod cache_control;
 mod check;
 mod coordinate;
 mod export_sdl;
+mod federation_directives;
 #[macro_use]
 mod rows;
 #[allow(unsafe_code)]
@@ -28,6 +29,7 @@ pub use check::SchemaError;
 use check::{INTROSPECTION_TYPES, is_of_introspection};
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
+pub use federation_directives::{FederationDirective, FederationVersion};
 pub(crate) use macros::*;
 pub use rows::{MetaEnumValue, MetaField, MetaInputValue};
 pub(crate) use static_desc::{Kept, Texts, name_in_list};
@@ -57,10 +59,10 @@ use crate::{
 /// What the macros name of this module, for [`__private`](crate::__private).
 pub(crate) mod macros {
     pub use super::{
-        CacheControl, Deprecation, EntityParam, EnumBuilder, EnumValueDef, InputObjectBuilder,
-        InterfaceBuilder, MetaDirective, MetaDirectiveInvocation, MetaField, MetaType, MetaTypeId,
-        ObjectBuilder, Registry, Text, UnionBuilder, add_directive_argument, add_input,
-        enum_values, refuse_directive_argument, scalar_check,
+        CacheControl, Deprecation, EntityParam, EnumBuilder, EnumValueDef, FederationDirective,
+        InputObjectBuilder, InterfaceBuilder, MetaDirective, MetaDirectiveInvocation, MetaField,
+        MetaType, MetaTypeId, ObjectBuilder, Registry, Text, UnionBuilder, add_directive_argument,
+        add_input, enum_values, refuse_directive_argument, scalar_check,
         static_desc::{
             Both, Columns, DefaultValue, EnumDesc, EnumValues, FieldExtra, FieldList, FieldMore,
             InputFields, InputMore, InputObjectDesc, InputTypes, InputValueExtra, Joined,

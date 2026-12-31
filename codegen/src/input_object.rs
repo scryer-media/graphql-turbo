@@ -152,6 +152,7 @@ fn expand(
                 tags: &field.tags,
                 secret: field.secret,
                 pattern: crate::validators::pattern(&field.validator),
+                federation: field.federation(),
             })
         };
         if only_table {

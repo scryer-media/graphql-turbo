@@ -305,6 +305,7 @@ pub fn generate(
         subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
+        federation: object_args.federation(),
     };
 
     let find_entity = if find_entities.is_empty() {

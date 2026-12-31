@@ -23,7 +23,7 @@ let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
 assert!(sdl.contains("https://specs.apollo.dev/federation/v2.5"));
 ```
 
-路由器从字段 `_service` 读取模式，从 `_entities` 读取实体。`SDLExportOptions::federation` 把同一个模式写入文件：它不包含这两个字段，并带有 Federation 指令 2.5 版的 [`@link`](https://www.apollographql.com/docs/graphos/reference/federation/directives#link)。
+路由器从字段 `_service` 读取模式，从 `_entities` 读取实体。`SDLExportOptions::federation` 把同一个模式写入文件：它不包含这两个字段，并带有 Federation 指令 2.5 版[或更高版本](#federation-的版本)的 [`@link`](https://www.apollographql.com/docs/graphos/reference/federation/directives#link)。
 
 ## 实体和 `@key`
 
@@ -258,6 +258,21 @@ type Product {
 }
 ```
 
+`override_label` 只迁移一部分请求。对于标签所指定的比例，路由器从这里获取该字段，其余的从 `Products` 获取：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+struct Product {
+  id: ID,
+  #[graphql(override_from = "Products", override_label = "percent(10)")]
+  in_stock: bool,
+}
+```
+
+该字段带有 `@override(from: "Products", label: "percent(10)")`。
+
 ## `@external`
 
 [`@external`](https://www.apollographql.com/docs/graphos/reference/federation/directives#external) 标记由另一个子图解析、而这个子图因 `@requires` 或 `@provides` 需要的字段。
@@ -466,6 +481,169 @@ struct User {
 }
 ```
 
+## `@authenticated`、`@requiresScopes` 和 `@policy`
+
+使用这些指令时，路由器会拒绝不满足条件的请求：
+
+- [`@authenticated`](https://www.apollographql.com/docs/graphos/reference/federation/directives#authenticated) 要求请求经过身份验证。
+- [`@requiresScopes`](https://www.apollographql.com/docs/graphos/reference/federation/directives#requiresscopes) 要求令牌中有相应的 scope。
+- [`@policy`](https://www.apollographql.com/docs/graphos/reference/federation/directives#policy) 要求满足策略，由路由器的脚本或协处理器求值。
+
+每个 `requires_scopes` 或 `policy` 是一组用空格分隔的名称，请求需要满足其中一组的全部名称：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+#[graphql(authenticated)]
+struct Account {
+    id: ID,
+    #[graphql(requires_scopes = "read:email", requires_scopes = "admin read:all")]
+    email: String,
+    #[graphql(policy = "billing")]
+    balance: i32,
+}
+```
+
+模式为：
+
+```graphql
+type Account @authenticated {
+  id: ID!
+  email: String! @requiresScopes(scopes: [["read:email"], ["admin", "read:all"]])
+  balance: Int! @policy(policies: [["billing"]])
+}
+```
+
+它们可用于对象、接口、枚举、标量和字段。子图本身不检查它们：不经过路由器的请求不会被拒绝。为此请使用[守卫](field_guard.md)。
+
+## `@cost` 和 `@listSize`
+
+路由器可以在执行操作之前计算它的成本。[`@cost`](https://www.apollographql.com/docs/graphos/reference/federation/directives#cost) 说明某项计多少，[`@listSize`](https://www.apollographql.com/docs/graphos/reference/federation/directives#listsize) 说明列表有多少项：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(SimpleObject)]
+# struct Product { id: ID }
+struct Query;
+
+#[Object]
+impl Query {
+    #[graphql(list_size(assumed_size = 20, slicing_arguments("first", "last")))]
+    async fn products(&self, first: Option<i32>, last: Option<i32>) -> Vec<Product> {
+        vec![]
+    }
+
+    #[graphql(cost = 5)]
+    async fn best(&self, #[graphql(cost = 2)] near: Option<String>) -> Option<Product> {
+        None
+    }
+}
+```
+
+模式为：
+
+```graphql
+type Query {
+  products(first: Int, last: Int): [Product!]! @listSize(assumedSize: 20, slicingArguments: ["first", "last"])
+  best(near: String @cost(weight: 2)): Product @cost(weight: 5)
+}
+```
+
+`cost` 可用于对象、枚举、标量、字段、参数和输入对象的字段。`list_size` 用于字段，它有：
+
+- `assumed_size`：没有参数说明时的项数。
+- `slicing_arguments`：说明项数的参数。
+- `sized_fields`：包含各项的字段，用于返回带有列表的对象（例如 connection）的字段。
+- `require_one_slicing_argument`：如果请求可以不带这些参数或带多个，则为 `false`。否则必须恰好带一个。
+
+它们不影响子图自身的[限制](limits.md)。
+
+## `@cacheTag`
+
+[`@cacheTag`](https://www.apollographql.com/docs/graphos/reference/federation/directives#cachetag) 为路由器缓存的内容命名，之后可以用这个名称将其从缓存中移除。它用于实体和查询的字段，可以有多个：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+#[graphql(cache_tag = "product", cache_tag = "product-{$key.id}")]
+struct Product {
+    id: ID,
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    #[graphql(entity)]
+    async fn product(&self, id: ID) -> Product {
+        Product { id }
+    }
+
+    #[graphql(cache_tag = "top-{$args.first}")]
+    async fn top(&self, first: i32) -> Vec<Product> {
+        vec![]
+    }
+}
+```
+
+在文本中，`{$key.id}` 是实体的键的字段，`{$args.first}` 是字段的参数。子图不检查它们是否存在。
+
+## `@context` 和 `@fromContext`
+
+字段可能需要其上层对象的值。[`@context`](https://www.apollographql.com/docs/graphos/reference/federation/directives#context) 为该对象命名，[`@fromContext`](https://www.apollographql.com/docs/graphos/reference/federation/directives#fromcontext) 从中为参数取值：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+#[graphql(context = "user")]
+struct User {
+    id: ID,
+    currency: String,
+    account: Account,
+}
+
+struct Account {
+    id: ID,
+}
+
+#[Object]
+impl Account {
+    async fn id(&self) -> &ID {
+        &self.id
+    }
+
+    async fn balance(
+        &self,
+        #[graphql(from_context = "$user { currency }")] currency: Option<String>,
+    ) -> String {
+        currency.unwrap_or_default()
+    }
+}
+```
+
+模式为：
+
+```graphql
+type User @context(name: "user") {
+  id: ID!
+  currency: String!
+  account: Account!
+}
+
+type Account {
+  id: ID!
+  balance(currency: String @fromContext(field: "$user { currency }")): String!
+}
+```
+
+`from_context` 由带 `$` 的上下文名称和选择一个字段的选择集组成。`context` 可用于对象、接口和联合，可以有多个。
+
+参数由路由器填写，路由器的客户端所见的模式中没有它。在子图中，它与其他参数一样，在内省中也是如此。组合有一些子图不检查的规则：参数的类型必须允许 `null`，选择集中不能有 `@skip` 和 `@include`，并且到达该字段的每条路径都必须经过该上下文。
+
 ## `@composeDirective`
 
 [`@composeDirective`](https://www.apollographql.com/docs/graphos/reference/federation/directives#composedirective) 把[你自己的指令](custom_directive.md#类型系统指令)保留在超图中，否则超图会去掉它。请加上 `composable` 和其规范的 URL：
@@ -488,4 +666,38 @@ extend schema @link(
 	import: ["@custom"]
 )
 	@composeDirective(name: "@custom")
+```
+
+## Federation 的版本
+
+`@link` 的版本是 2.5，除非模式使用了更新的指令。这时它是包含所有这些指令的最低[版本](https://www.apollographql.com/docs/graphos/reference/federation/versions)，并导入所用到的指令：
+
+| 属性 | 版本 | 路由器 |
+|---|---|---|
+| `authenticated`, `requires_scopes` | 2.5 | 1.29.1 |
+| `policy` | 2.6 | 1.35.0 |
+| `override_label` | 2.7 | 1.39.0 |
+| `context`, `from_context` | 2.8 | 1.48.0 |
+| `cost`, `list_size` | 2.9 | 1.53.0 |
+| `cache_tag` | 2.12 | 2.8.0 |
+
+路由器至少要是表中的版本，组合超图所用的版本也是如此。
+
+更高的版本可能带来自己的规则。从 2.9 开始，组合会拒绝接口、接口的字段以及接口对象上的 `@authenticated`、`@requiresScopes` 和 `@policy`。因此，在接口上使用 `requires_scopes` 的模式，要先把它移到对象类型上，才能使用 `cost`、`list_size` 或 `cache_tag`。
+
+`SDLExportOptions::federation_version` 为写入文件的模式指定版本。如果某个指令需要更高的版本，则使用更高的版本。字段 `_service` 总是使用指令所需要的版本。
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query {
+#    async fn hello(&self) -> String { "Hello".to_string() }
+# }
+# let schema = Schema::build(Query, EmptyMutation, EmptySubscription).enable_federation().finish().unwrap();
+let options = SDLExportOptions::new()
+    .federation()
+    .federation_version(FederationVersion::V2_9);
+assert!(schema.sdl_with_options(options).contains("https://specs.apollo.dev/federation/v2.9"));
 ```

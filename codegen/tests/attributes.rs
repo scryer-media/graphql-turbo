@@ -814,3 +814,69 @@ fn arguments_of_directives() {
         }
     }
 }
+
+/// The directives of federation that few things have.
+#[test]
+fn arguments_of_federation_directives() {
+    let field = |attribute: &str| format!("struct A {{ #[graphql({attribute})] a: i32 }}");
+    let object = |attribute: &str| {
+        format!("impl A {{ #[graphql({attribute})] async fn a(&self, b: i32) -> i32 {{ 1 }} }}")
+    };
+    let missing = "`override_label` is a part of `override_from`, which is missing.";
+    for (attribute, expected) in [
+        (
+            "authenticated, cost = -1, policy = \"a\", policy = \"b\"",
+            None,
+        ),
+        ("list_size", Some("Unexpected meta-item format `word`")),
+        (
+            "list_size(slicing_arguments(\"b\"), assumed_size = 1)",
+            None,
+        ),
+        ("override_from = \"b\", override_label = \"c\"", None),
+        ("override_label = \"c\"", Some(missing)),
+        ("cost = \"1\"", Some("Unexpected type `string`")),
+        ("cost = 1, cost = 2", Some("Duplicate field `cost`")),
+        (
+            "list_size(size = 1)",
+            Some(
+                "Unknown option: `size`. Available values: `assumed_size`, \
+                 `require_one_slicing_argument`, `sized_fields`, `slicing_arguments`",
+            ),
+        ),
+    ] {
+        for (kind, item) in [
+            (MacroKind::SimpleObject, field(attribute)),
+            (MacroKind::Object, object(attribute)),
+        ] {
+            let found = errors(kind, "", &item);
+            let found: Vec<_> = found.iter().map(String::as_str).collect();
+            assert_eq!(found, Vec::from_iter(expected), "{item}");
+        }
+    }
+
+    // What no router reads there.
+    for (kind, item) in [
+        (MacroKind::Union, "#[graphql(cost = 1)] enum A { B(B) }"),
+        (
+            MacroKind::InputObject,
+            "#[graphql(cost = 1)] struct A { a: i32 }",
+        ),
+        (
+            MacroKind::Interface,
+            "#[graphql(cost = 1, field(name = \"a\", ty = \"i32\"))] enum A { B(B) }",
+        ),
+    ] {
+        assert_eq!(errors(kind, "", item), ["Unknown option: `cost`"], "{item}");
+    }
+
+    // An entity resolver is not in the schema, and neither are its arguments.
+    let entity = "impl A { #[graphql(entity, cost = 1)] async fn a(&self, b: i32) -> B { B } }";
+    let expected = "An entity resolver has no use for `cost`: it is not in the schema.";
+    assert_eq!(errors(MacroKind::Object, "", entity), [expected]);
+    let entity = "impl A { #[graphql(entity)]
+        async fn a(&self, #[graphql(from_context = \"$b { c }\")] b: i32) -> B { B } }";
+    let expected =
+        "An argument of an entity resolver has no use for `from_context`: it is not in the schema.";
+    assert_eq!(errors(MacroKind::Object, "", entity), [expected]);
+}

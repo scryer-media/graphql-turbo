@@ -9,7 +9,7 @@ use crate::{
     CustomValidator, InputType, Name, Value,
     dynamic::TypeRef,
     hash::IndexMap,
-    registry::{Deprecation, MetaInputValue, Text},
+    registry::{Deprecation, FederationDirective, MetaInputValue, Text},
 };
 
 /// A GraphQL input value type
@@ -23,6 +23,7 @@ pub struct InputValue {
     pub(crate) inaccessible: bool,
     pub(crate) tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
+    federation: Vec<FederationDirective>,
     pub(crate) deprecation: Deprecation,
     pub(super) secret: bool,
     pub(super) steps: Steps,
@@ -44,6 +45,7 @@ impl InputValue {
             inaccessible: false,
             tags: Vec::new(),
             directives: vec![],
+            federation: Vec::new(),
             deprecation: Deprecation::NoDeprecated,
             secret: false,
             steps: Steps::default(),
@@ -56,6 +58,18 @@ impl InputValue {
     impl_set_tags!();
     impl_directive!();
     impl_set_deprecation!();
+    impl_set_cost!();
+
+    /// The router gives the argument a value from an object above the field when using
+    /// Apollo Federation. This is the name of a context with a `$`, and a selection of one
+    /// field: `$user { id }`. Only for an argument of a field, whose type has to allow null.
+    ///
+    /// Reference: <https://www.apollographql.com/docs/graphos/reference/federation/directives#fromcontext>
+    #[inline]
+    pub fn from_context(mut self, field: impl Into<String>) -> Self {
+        FederationDirective::FromContext(Text::Owned(field.into())).add_to(&mut self.federation);
+        self
+    }
 
     /// Set the default value
     #[inline]
@@ -156,6 +170,7 @@ impl InputValue {
             take(&mut self.deprecation),
             take(&mut self.tags),
             take(&mut self.directives),
+            take(&mut self.federation),
         );
         self.meta(shown)
     }
@@ -167,16 +182,18 @@ impl InputValue {
             self.deprecation.clone(),
             self.tags.clone(),
             self.directives.clone(),
+            self.federation.clone(),
         ))
     }
 
     fn meta(
         &self,
-        (description, deprecation, tags, directives): (
+        (description, deprecation, tags, directives, federation): (
             Option<Text>,
             Deprecation,
             Vec<Text>,
             Vec<Directive>,
+            Vec<FederationDirective>,
         ),
     ) -> MetaInputValue {
         let mut meta = MetaInputValue::described(self.name.clone(), description, self.ty.to_text());
@@ -188,6 +205,7 @@ impl InputValue {
         meta.set_inaccessible(self.inaccessible);
         meta.set_tags(tags);
         meta.set_directive_invocations(to_meta_directive_invocation(directives));
+        meta.set_federation(federation.into());
         meta
     }
 

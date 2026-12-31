@@ -13,6 +13,7 @@ use quote::{ToTokens, quote};
 use crate::{
     args::{CacheControl, Deprecation, Visible},
     code::code,
+    federation::Federation,
     static_desc,
     utils::{gen_deprecation, some_text, texts, visible_fn},
 };
@@ -101,6 +102,7 @@ pub struct InputValue<'a> {
     pub secret: bool,
     /// That of its `regex` validator.
     pub pattern: Option<&'a str>,
+    pub federation: Federation<'a>,
 }
 
 impl InputValue<'_> {
@@ -153,6 +155,7 @@ impl InputValue<'_> {
                 ("is_secret", yes(self.secret)),
                 ("pattern", text_option(self.pattern)),
                 ("directive_invocations", list(directives)),
+                ("federation", self.federation.value(crate_name)),
             ],
         )
     }
@@ -182,6 +185,7 @@ pub struct Field<'a> {
     pub tags: &'a [String],
     pub override_from: Option<&'a str>,
     pub requires_scopes: &'a [String],
+    pub federation: Federation<'a>,
 }
 
 /// What only the code that puts a field in the registry can have.
@@ -241,6 +245,7 @@ impl Field<'_> {
                 ("compute_complexity", code.complexity),
                 ("directive_invocations", list(code.directives)),
                 ("requires_scopes", text_list(self.requires_scopes)),
+                ("federation", self.federation.value(crate_name)),
             ],
         )
     }
@@ -259,6 +264,7 @@ pub struct Object<'a> {
     pub subscription: bool,
     pub tags: &'a [String],
     pub requires_scopes: &'a [String],
+    pub federation: Federation<'a>,
 }
 
 impl<'a> Object<'a> {
@@ -282,6 +288,7 @@ impl<'a> Object<'a> {
             subscription: true,
             tags: &[],
             requires_scopes: &[],
+            federation: Federation::default(),
         }
     }
 
@@ -317,6 +324,7 @@ impl<'a> Object<'a> {
             ("tags", text_list(self.tags)),
             ("directive_invocations", list(directives)),
             ("requires_scopes", text_list(self.requires_scopes)),
+            ("federation", self.federation.value(crate_name)),
         ])
     }
 }

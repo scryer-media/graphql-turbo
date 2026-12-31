@@ -20,6 +20,7 @@ use crate::{
     dynamic::{InputValue, ObjectAccessor, TypeRef},
     hash::IndexMap,
     registry::Complexity,
+    registry::FederationDirective,
     registry::Text,
 };
 
@@ -416,4 +417,108 @@ impl Field {
     impl_set_cache_control!();
     impl_guard!();
     impl_set_complexity!();
+    impl_set_cost!(parts);
+    impl_set_cache_tag!(parts);
+
+    /// Say how many items the list of the field has, for the cost that the router counts when
+    /// using Apollo Federation.
+    ///
+    /// Reference: <https://www.apollographql.com/docs/graphos/reference/federation/directives#listsize>
+    #[inline]
+    pub fn list_size(mut self, size: ListSize) -> Self {
+        size.0.add_to(&mut self.parts.federation);
+        self
+    }
+
+    /// Set the label of the `@override`, which says for how many of the requests the field is
+    /// taken over: `percent(10)`. It has no effect without
+    /// [`override_from`](Self::override_from).
+    ///
+    /// Reference: <https://www.apollographql.com/docs/graphos/reference/federation/directives#override>
+    #[inline]
+    pub fn override_label(mut self, label: impl Into<String>) -> Self {
+        FederationDirective::OverrideLabel(Text::Owned(label.into()))
+            .add_to(&mut self.parts.federation);
+        self
+    }
+}
+
+/// How many items the list of a field has, for [`Field::list_size`].
+///
+/// ```
+/// use graphql_turbo::dynamic::*;
+///
+/// let users = Field::new("users", TypeRef::named_nn_list("User"), |_| {
+///     FieldFuture::from_value(None)
+/// })
+/// .argument(InputValue::new("first", TypeRef::named(TypeRef::INT)))
+/// .list_size(ListSize::new().slicing_arguments(["first"]));
+/// ```
+#[derive(Debug, Clone)]
+pub struct ListSize(FederationDirective);
+
+impl Default for ListSize {
+    fn default() -> Self {
+        Self(FederationDirective::ListSize {
+            assumed_size: None,
+            slicing_arguments: Vec::new().into(),
+            sized_fields: Vec::new().into(),
+            require_one_slicing_argument: None,
+        })
+    }
+}
+
+impl ListSize {
+    /// One that says nothing yet
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The most items that there are, if no slicing argument says it
+    #[must_use]
+    pub fn assumed_size(mut self, size: i32) -> Self {
+        if let FederationDirective::ListSize { assumed_size, .. } = &mut self.0 {
+            *assumed_size = Some(size);
+        }
+        self
+    }
+
+    /// The arguments of the field that say how many items are asked for
+    #[must_use]
+    pub fn slicing_arguments<I: IntoIterator<Item = T>, T: Into<String>>(
+        mut self,
+        names: I,
+    ) -> Self {
+        if let FederationDirective::ListSize {
+            slicing_arguments, ..
+        } = &mut self.0
+        {
+            *slicing_arguments = names.into_iter().map(|it| Text::Owned(it.into())).collect();
+        }
+        self
+    }
+
+    /// The fields that have the items, if the field returns an object with these lists
+    #[must_use]
+    pub fn sized_fields<I: IntoIterator<Item = T>, T: Into<String>>(mut self, names: I) -> Self {
+        if let FederationDirective::ListSize { sized_fields, .. } = &mut self.0 {
+            *sized_fields = names.into_iter().map(|it| Text::Owned(it.into())).collect();
+        }
+        self
+    }
+
+    /// Whether a request has to have exactly one of the slicing arguments, as it does
+    /// without this
+    #[must_use]
+    pub fn require_one_slicing_argument(mut self, require: bool) -> Self {
+        if let FederationDirective::ListSize {
+            require_one_slicing_argument,
+            ..
+        } = &mut self.0
+        {
+            *require_one_slicing_argument = Some(require);
+        }
+        self
+    }
 }

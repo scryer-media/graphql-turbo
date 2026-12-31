@@ -30,6 +30,24 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### Federation directives
 
+- `authenticated` and `policy = "a b"` for `@authenticated` and `@policy`, in the places that
+  `requires_scopes` has: an object, an interface, an enum, a scalar and a field.
+- `override_label` beside `override_from`, for `@override(from:, label:)`.
+- `cost = 5` for `@cost`, on an object, an enum, a scalar, a field, an argument and a field of
+  an input object. `list_size(..)` for `@listSize` on a field, with `assumed_size`,
+  `slicing_arguments("first", "last")`, `sized_fields("edges")` and
+  `require_one_slicing_argument`.
+- `cache_tag = "product-{$key.id}"` for `@cacheTag`, on an object and a field. There can be
+  several.
+- `context = "user"` for `@context`, on an object, an interface and a union, and
+  `from_context = "$user { id }"` for `@fromContext` on an argument.
+- The builders of a dynamic schema have setters with the same names, and
+  `dynamic::ListSize` for `list_size`.
+- The SDL for federation links the first version that has all directives that the schema
+  uses, and imports these. It is 2.5, and the same text as before, for a schema that uses
+  none of the new ones. `SDLExportOptions::federation_version` asks for a higher one, with
+  the new enum `FederationVersion`.
+
 #### Subscriptions and dynamic schemas
 
 #### Macros and tests
