@@ -850,7 +850,7 @@ fn a_suffix_for_the_name_of_an_input() {
             args,
             "impl<T> A<T> { fn a(&self) -> i32 { 1 } }"
         ),
-        ["`input_name` is for the derive macros, not for `#[Object]`."]
+        ["`input_name_suffix` is for the derive macros, not for `#[Object]`."]
     );
 }
 

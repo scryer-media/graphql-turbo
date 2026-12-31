@@ -370,9 +370,15 @@ pub fn refuse_suffix_of_name_type(name_type: bool, suffix: Option<&LitStr>) -> s
 }
 
 impl ConcreteType {
+    /// The attribute that only the derive macro of an input object reads, if it has one.
+    pub fn for_input(&self) -> Option<&'static str> {
+        let suffix = self.input_name_suffix.as_ref().map(|_| "input_name_suffix");
+        self.input_name.as_ref().map(|_| "input_name").or(suffix)
+    }
+
     /// Whether it has something that only the derive macro of an input object reads.
-    pub fn is_for_input(&self) -> bool {
-        self.input_name.is_some() || self.input_name_suffix.is_some()
+    fn is_for_input(&self) -> bool {
+        self.for_input().is_some()
     }
 
     /// Its name as an input type. The `suffix` is that of the generic type.
