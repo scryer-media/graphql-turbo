@@ -107,6 +107,9 @@ impl WebSocketOptions {
     /// You can get something from the payload of [`GQL_CONNECTION_INIT` message](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md#gql_connection_init) to create [`Data`].
     /// It is added to what the connection has from the HTTP request, and takes the place
     /// of what has the same type. The connection is closed if there is an error.
+    ///
+    /// With a [`WebSocketHandle`](crate::http::WebSocketHandle) in this data, the connection
+    /// ends after a time, or when something else ends it.
     #[must_use]
     pub fn on_connection_init<F, R>(mut self, callback: F) -> Self
     where

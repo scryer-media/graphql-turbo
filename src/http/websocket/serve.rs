@@ -349,7 +349,8 @@ impl WebSocketConnection {
                 Phase::Open => {}
                 Phase::Closing => self.connection.is_closing = true,
                 Phase::Over => {
-                    self.end(transport, cx);
+                    let last = (!self.connection.is_closed()).then(|| self.connection.go_away());
+                    self.outgoing.end(last, transport, cx);
                     return Poll::Ready(());
                 }
             }
@@ -362,7 +363,25 @@ impl WebSocketConnection {
             ..
         } = self;
         let max_values = connection.max_json_values;
+        // Once in each turn is enough, as the task is woken for it.
+        let mut is_watched = false;
         loop {
+            if !is_watched
+                && !connection.is_closed()
+                && let Some(ending) = &mut connection.ending
+            {
+                is_watched = true;
+                if let Poll::Ready(ended) = ending.poll(cx) {
+                    let last = connection.expire(ended);
+                    if outgoing.is_sending {
+                        // The client may never take what waits for it.
+                        outgoing.end(Some(last), transport, cx);
+                        return Poll::Ready(());
+                    }
+                    outgoing.message = Some(last);
+                    outgoing.is_sending = true;
+                }
+            }
             match ready!(outgoing.poll(transport, cx)) {
                 Ok(Sent::AtOnce) => {}
                 // A client that takes something is there. What it said meanwhile is not
@@ -396,19 +415,6 @@ impl WebSocketConnection {
     }
 }
 
-impl WebSocketConnection {
-    /// Closes the connection with what the socket takes now, and waits for nothing.
-    fn end(&mut self, transport: &mut dyn WsTransport, cx: &mut Context<'_>) {
-        let sent = self.outgoing.poll(transport, cx);
-        if matches!(sent, Poll::Ready(Ok(_))) && !self.connection.is_closed() {
-            self.outgoing.message = Some(self.connection.go_away());
-            self.outgoing.is_sending = true;
-            // Nobody is there to tell that this could not be sent.
-            let _ = self.outgoing.poll(transport, cx);
-        }
-    }
-}
-
 /// How the last message went out.
 enum Sent {
     AtOnce,
@@ -416,6 +422,22 @@ enum Sent {
 }
 
 impl Outgoing {
+    /// Sends the last message if the socket takes it now, and waits for nothing.
+    fn end(
+        &mut self,
+        last: Option<WsMessage>,
+        transport: &mut dyn WsTransport,
+        cx: &mut Context<'_>,
+    ) {
+        let sent = self.poll(transport, cx);
+        if matches!(sent, Poll::Ready(Ok(_))) && last.is_some() {
+            self.message = last;
+            self.is_sending = true;
+            // Nobody is there to tell that this could not be sent.
+            let _ = self.poll(transport, cx);
+        }
+    }
+
     /// Sends the last message if it is not out yet. What was done of that stays done when
     /// this has to wait. It is an error if the client is gone, or took nothing for too long.
     fn poll(

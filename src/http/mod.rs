@@ -79,6 +79,6 @@ pub use websocket::{
     DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_OPERATIONS,
     DEFAULT_MAX_OPERATIONS_SIZE, DEFAULT_WRITE_TIMEOUT, MessageTransport,
     Protocols as WebSocketProtocols, ServeWebSocket, UnknownWebSocketProtocol, WebSocketConnection,
-    WebSocketOptions, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart,
-    WsTransport,
+    WebSocketHandle, WebSocketOptions, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage,
+    WsPart, WsTransport,
 };

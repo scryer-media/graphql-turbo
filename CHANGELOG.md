@@ -40,6 +40,10 @@ Nothing in this version asks an application on 2.0.0 for a change.
   `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED`, which have 200 without it.
 - `RequestOptions::allow_head(true)` takes a request with the method `HEAD` as one with `GET`:
   the same status and headers, and no body. It is refused with 405 without it.
+- `http::WebSocketHandle` ends WebSocket connections, for a token that expires or a user who
+  logs out. Put one into the data that `on_connection_init` returns, or into that of the HTTP
+  request. `close_after` sets the time that the connection has left, again if needed, and
+  `close` ends it at once. Its operations end then, and it is closed with the code 4403.
 
 #### Federation directives
 
