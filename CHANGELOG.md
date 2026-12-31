@@ -43,6 +43,11 @@ Nothing in this version asks an application on 2.0.0 for a change.
   the stream. The default is 1, as it was. It can be 256 at most, and for more, or for 0,
   `finish` returns the new `SchemaError::EventsAtOnce`. The idea is that of upstream pull
   request 1833.
+- `executable_directive` of the builder of a dynamic schema: a directive that operations can
+  use, with a `DirectiveDefinition` that is made while the program runs and a function that
+  makes the `CustomDirective` from its arguments. It is checked, listed in introspection and
+  the SDL, and run around the resolvers as one of `#[Directive]` is. This is upstream issue
+  1740.
 
 #### Macros and tests
 

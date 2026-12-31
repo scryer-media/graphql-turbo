@@ -755,6 +755,27 @@ impl<'a, T> ContextBase<'a, T> {
         self.query_env.values(self.limits())
     }
 
+    /// The value of one of the `arguments` for one who keeps it, and its position in
+    /// `argument`. That is `pos` if it is left out.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn lend_argument(
+        &self,
+        (arguments, pos): (&'a Arguments, Pos),
+        name: &str,
+        argument: &mut Argument,
+    ) -> Result<(Source<'a>, Charged), Box<ServerError>> {
+        let mut arguments = arguments.iter();
+        let Some((_, value)) = arguments.find(|(it, _)| is_same_name(it.node.as_str(), name))
+        else {
+            argument.pos = pos;
+            return Ok((Source::Absent, Charged::ELSEWHERE));
+        };
+        argument.pos = value.pos;
+        let env = Some(self.query_env);
+        self.query_env
+            .supply_input_value(self.limits(), &value.node, value.pos, env)
+    }
+
     pub(crate) fn resolve_input_value(
         &self,
         value: &Positioned<InputValue>,
@@ -783,7 +804,7 @@ impl<'a, T> ContextBase<'a, T> {
     }
 }
 
-type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
+pub(crate) type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
 
 /// What is known of an argument while its value is parsed. The value itself is
 /// passed by itself: generated code asks for arguments of a lot of types, and has
@@ -1215,25 +1236,6 @@ fn resolve_input_object(
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
-    /// The value of an argument for one who keeps it, and its position in `argument`.
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn lend_argument(
-        &self,
-        name: &str,
-        argument: &mut Argument,
-    ) -> Result<(Source<'a>, Charged), Box<ServerError>> {
-        let mut arguments = self.item.node.arguments.iter();
-        let Some((_, value)) = arguments.find(|(it, _)| is_same_name(it.node.as_str(), name))
-        else {
-            argument.pos = self.item.pos;
-            return Ok((Source::Absent, Charged::ELSEWHERE));
-        };
-        argument.pos = value.pos;
-        let env = Some(self.query_env);
-        self.query_env
-            .supply_input_value(self.limits(), &value.node, value.pos, env)
-    }
-
     /// The `values` are those of [`Self::values`].
     pub(crate) fn argument<'v>(
         &'v self,
