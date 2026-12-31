@@ -236,23 +236,30 @@ pub(crate) fn guard_subscription<'a>(ctx: &'a Context<'a>) -> Option<Asks<'a>> {
     ask(finder.finish(), ctx)
 }
 
-/// Asks the guards for what the representation of an entity has. It does not say which
-/// resolver it is for, so that what any of them takes is guarded.
-pub(super) fn guard_entity<'a>(
+/// Asks the guards for what the representations of an entity have that one call of a resolver
+/// takes, each once. They do not say which resolver they are for, so that what any of them
+/// takes is guarded.
+pub(super) fn guard_entities<'a>(
     ctx: &'a Context<'a>,
     typename: &str,
-    params: &'a IndexMap<Name, Value>,
+    representations: impl Iterator<Item = &'a IndexMap<Name, Value>> + Clone,
 ) -> Option<Asks<'a>> {
     let guards = &ctx.schema_env.registry.input_guards;
     let mut finder = Finder::new(ctx.query_env, guards);
     let mut unlisted = Vec::new();
     for (name, ty) in guards.of_entity(typename) {
-        let Some(value) = params.get(&**name) else {
-            continue;
-        };
-        match guards.of_type(ty) {
-            Some(fields) => finder.add(Given::Value(value), None, Some(fields)),
-            None => unlisted.extend(guards.of_unlisted(ty).map(|guards| (ty, guards, value))),
+        let mut values = representations
+            .clone()
+            .filter_map(|params| params.get(&**name));
+        if let Some(fields) = guards.of_type(ty) {
+            for value in values {
+                finder.add(Given::Value(value), None, Some(fields));
+            }
+        } else if let Some(first) = values.next()
+            && let Some(guards) = guards.of_unlisted(ty)
+        {
+            let values: Vec<_> = std::iter::once(first).chain(values).collect();
+            unlisted.push((ty, guards, values));
         }
     }
     let found = finder.finish();
@@ -263,9 +270,11 @@ pub(super) fn guard_entity<'a>(
         if let Some(asks) = ask(found, ctx) {
             asks.await?;
         }
-        for (ty, guards, value) in unlisted {
+        for (ty, guards, values) in unlisted {
             let mut finder = Finder::new(ctx.query_env, &guards);
-            finder.add(Given::Value(value), None, guards.of_type(ty));
+            for value in values {
+                finder.add(Given::Value(value), None, guards.of_type(ty));
+            }
             for guard in finder.finish() {
                 Call::check(guard.check(ctx)).wait(ctx).await?;
             }

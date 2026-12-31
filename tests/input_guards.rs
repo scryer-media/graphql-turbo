@@ -113,6 +113,24 @@ struct Thing {
 }
 
 #[derive(SimpleObject)]
+struct Stock {
+    id: ID,
+}
+
+/// It is the key of an entity.
+#[derive(InputObject)]
+struct Place {
+    code: String,
+    #[graphql(guard = r#"Ask("region")"#)]
+    region: Option<String>,
+}
+
+#[derive(SimpleObject)]
+struct Area {
+    code: String,
+}
+
+#[derive(SimpleObject)]
 #[graphql(complex)]
 struct Item {
     id: i32,
@@ -223,6 +241,31 @@ impl Query {
     ) -> Thing {
         ran(ctx);
         Thing { id }
+    }
+
+    #[graphql(entity, batch)]
+    async fn stocks(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(key, name = "id")] ids: Vec<ID>,
+        #[graphql(name = "filter")] _filters: Vec<Option<Filter>>,
+        #[graphql(name = "hidden")] _hidden: Vec<Option<Hidden>>,
+    ) -> Vec<Stock> {
+        ran(ctx);
+        ids.into_iter().map(|id| Stock { id }).collect()
+    }
+
+    #[graphql(entity, batch)]
+    async fn areas(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(name = "place")] places: Vec<Place>,
+    ) -> Vec<Area> {
+        ran(ctx);
+        let areas = places.into_iter().map(|Place { code, region }| Area {
+            code: format!("{code}{}", region.unwrap_or_default()),
+        });
+        areas.collect()
     }
 }
 
@@ -548,6 +591,97 @@ async fn a_resolver_for_an_entity() {
     }
     let schema = schema();
     assert!(!schema.sdl().contains("Hidden"));
+}
+
+/// Each guard is asked once for the call, for all representations that the resolver gets.
+#[tokio::test]
+async fn a_resolver_for_many_entities() {
+    async fn entities(representations: &str, refuses: &'static str) -> (Vec<String>, Response) {
+        let query = format!(
+            "{{ _entities(representations: [{representations}]) {{
+                ... on Stock {{ id }}
+                ... on Area {{ code }}
+            }} }}"
+        );
+        run(query, refuses).await
+    }
+    let paths = |response: &Response| {
+        let errors = response.errors.iter();
+        let mut paths: Vec<_> = errors
+            .map(|error| (error.path().to_vec(), error.message.clone()))
+            .collect();
+        paths.sort_by_key(|(path, _)| format!("{path:?}"));
+        paths
+    };
+    let at = |index: usize, message: &str| {
+        let path = vec![
+            PathSegment::Field("_entities".into()),
+            PathSegment::Index(index),
+        ];
+        (path, message.to_owned())
+    };
+
+    let nothing_guarded = r#"{ __typename: "Stock", id: "a", filter: { name: "b" } }"#;
+    let (log, response) = entities(nothing_guarded, "").await;
+    assert_eq!(response.errors, []);
+    assert_eq!(log, ["ask type", "resolve"]);
+
+    // `Hidden` is not in the schema, `Filter` is.
+    let three = r#"
+        { __typename: "Stock", id: "a" }
+        { __typename: "Stock", id: "b", filter: { secret: true }, hidden: { region: "x" } }
+        { __typename: "Stock", id: "c", filter: { secret: true }, hidden: { region: "y" } }"#;
+    let all = ["ask type", "ask secret", "ask hidden", "resolve"];
+    let (log, response) = entities(three, "").await;
+    assert_eq!(response.errors, []);
+    assert_eq!(
+        response.data,
+        value!({ "_entities": [{ "id": "a" }, { "id": "b" }, { "id": "c" }] })
+    );
+    assert_eq!(log, all);
+    for (asked, refuses) in [(2, "secret"), (3, "hidden")] {
+        let (log, response) = entities(three, refuses).await;
+        assert_eq!(log, all[..asked]);
+        assert_eq!(response.data, value!({ "_entities": [null, null, null] }));
+        let message = format!("no {refuses}");
+        assert_eq!(paths(&response), [0, 1, 2].map(|index| at(index, &message)));
+    }
+
+    // The resolver does not get the second one, so what that has is not asked for.
+    let one_is_wrong = r#"
+        { __typename: "Stock", id: "a" }
+        { __typename: "Stock", id: {}, filter: { secret: true }, hidden: { region: "x" } }"#;
+    let (log, response) = entities(one_is_wrong, "secret").await;
+    assert_eq!(log, ["ask type", "resolve"]);
+    assert_eq!(
+        response.data,
+        value!({ "_entities": [{ "id": "a" }, null] })
+    );
+    let errors = paths(&response);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].0, at(1, "").0);
+
+    // A key itself, and another resolver that is not stopped by it.
+    let keys = r#"
+        { __typename: "Area", place: { code: "a", region: "b" } }
+        { __typename: "Stock", id: "a" }
+        { __typename: "Area", place: { code: "c", region: "d" } }"#;
+    let (log, response) = entities(keys, "").await;
+    assert_eq!(response.errors, []);
+    let count = |what: &str| log.iter().filter(|it| *it == what).count();
+    assert_eq!((count("ask region"), count("resolve")), (1, 2), "{log:?}");
+    assert_eq!(
+        response.data,
+        value!({ "_entities": [{ "code": "ab" }, { "id": "a" }, { "code": "cd" }] })
+    );
+    let (log, response) = entities(keys, "region").await;
+    let count = |what: &str| log.iter().filter(|it| *it == what).count();
+    assert_eq!((count("ask region"), count("resolve")), (1, 1), "{log:?}");
+    assert_eq!(
+        response.data,
+        value!({ "_entities": [null, { "id": "a" }, null] })
+    );
+    assert_eq!(paths(&response), [at(0, "no region"), at(2, "no region")]);
 }
 
 #[tokio::test]

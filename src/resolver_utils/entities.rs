@@ -15,6 +15,7 @@ use std::{
 
 use super::{
     container::{OBJECT_GUARD, ObjectRef, ask_guards},
+    input_guards::guard_entities,
     object::find_entity_params,
     output::{Call, Returned},
     rows::batch_values,
@@ -81,6 +82,8 @@ struct Batch<'a> {
     /// The number of the object that has it, and its own.
     key: (usize, u16),
     object: ObjectRef<'a>,
+    /// The type of the entities.
+    typename: &'a str,
     params: Vec<&'a Params>,
     /// Where the first of them is.
     first: usize,
@@ -119,6 +122,7 @@ impl<'a> Batches<'a> {
                 all.push(Batch {
                     key,
                     object,
+                    typename,
                     params: Vec::new(),
                     first: at,
                     is_asked: AtomicBool::new(false),
@@ -294,7 +298,7 @@ impl<'a> Batch<'a> {
         let returned = if batch.is_empty() {
             Ok(Returned::view(super::View::null()))
         } else {
-            called(object, guarded, call, ctx).await
+            self.called(guarded, &batch.places, call, ctx).await
         };
         Answer {
             places: batch.places,
@@ -303,20 +307,28 @@ impl<'a> Batch<'a> {
             returned: returned.map_err(|error| error.with_path(Vec::new())),
         }
     }
-}
 
-/// Waits for a resolver, once the guard of its object has agreed.
-async fn called<'a>(
-    object: ObjectRef<'a>,
-    guarded: bool,
-    call: Call<'a>,
-    ctx: &'a Context<'a>,
-) -> ServerResult<Returned<'a>> {
-    if guarded {
-        let guards = Guards::new(object.table().object_guard, Asked::No, Asked::No);
-        ask_guards(object, OBJECT_GUARD, guards, false, None, ctx).await?;
+    /// Waits for the resolver, once the guard of its object has agreed, and those of the
+    /// input fields that the representations have which it gets.
+    async fn called(
+        &self,
+        guarded: bool,
+        places: &[Result<usize, ServerError>],
+        call: Call<'a>,
+        ctx: &'a Context<'a>,
+    ) -> ServerResult<Returned<'a>> {
+        if guarded {
+            let guard = self.object.table().object_guard;
+            let guards = Guards::new(guard, Asked::No, Asked::No);
+            ask_guards(self.object, OBJECT_GUARD, guards, false, None, ctx).await?;
+        }
+        let of_call = self.params.iter().zip(places);
+        let of_call = of_call.filter_map(|(params, place)| place.is_ok().then_some(*params));
+        if let Some(asks) = guard_entities(ctx, self.typename, of_call) {
+            asks.await?;
+        }
+        call.wait(ctx).await
     }
-    call.wait(ctx).await
 }
 
 #[cold]

@@ -105,6 +105,8 @@ Nothing in this version asks an application on 2.0.0 for a change.
 - `#[graphql(entity, batch)]`: one call of an entity resolver for all representations of a
   request that it can take. Each argument is a `Vec` of keys, and it returns a `Vec` with a
   value for each. An entity that is not found, or that has an error, is `null` on its own.
+  Guards are asked once for the call, also those of the input fields that a representation
+  gives: one that refuses is the error of all entities of the call.
 
 #### Subscriptions and dynamic schemas
 
