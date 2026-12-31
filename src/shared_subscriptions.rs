@@ -125,8 +125,8 @@
 //!   one that can take an input with a guard, or a field with a directive other than `@skip`
 //!   and `@include`;
 //! - its topic has as many groups in its scope as [`SharedOptions::max_groups`] allows, or as
-//!   many scopes as [`SharedOptions::max_scopes`] does, or its WebSocket connection made as many
-//!   as it may;
+//!   many scopes as [`SharedOptions::max_scopes`] does, or its WebSocket connection is in as
+//!   many as it may make;
 //! - its document is not one that others may have too, or it came with files;
 //! - the schema has an extension that does not say that events may be shared.
 //!
@@ -207,6 +207,8 @@ use std::marker::PhantomData;
 
 #[cfg(feature = "resolvers")]
 mod answers;
+#[cfg(feature = "resolvers")]
+mod clients;
 #[cfg(feature = "resolvers")]
 mod delivery;
 #[cfg(feature = "resolvers")]

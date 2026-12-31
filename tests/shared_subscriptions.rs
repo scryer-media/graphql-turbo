@@ -1329,6 +1329,91 @@ fn a_connection_makes_few_of_the_groups() {
     assert_eq!(stats.members_alone, 0);
 }
 
+/// A client over one connection that says something now and then.
+struct Client {
+    socket: Socket,
+    sender: futures_channel::mpsc::UnboundedSender<String>,
+}
+
+impl Client {
+    fn new(test: &Test) -> Self {
+        let (sender, receiver) = futures_channel::mpsc::unbounded();
+        let messages = receiver.chain(stream::pending());
+        let protocol = WebSocketProtocols::GraphqlTransportWs;
+        let socket = Socket::new(test.schema.clone(), messages, protocol);
+        let mut client = Self { socket, sender };
+        client.say(serde_json::json!({ "type": "connection_init" }));
+        assert_eq!(sent(&mut client.socket).len(), 1);
+        client
+    }
+
+    fn say(&self, message: serde_json::Value) {
+        self.sender.unbounded_send(message.to_string()).unwrap();
+    }
+
+    /// Says how many messages came, of which there are none if all goes well.
+    fn subscribe(&mut self, id: i32, query: &str) -> usize {
+        let payload = serde_json::json!({ "query": query });
+        let message = serde_json::json!({
+            "type": "subscribe", "id": id.to_string(), "payload": payload
+        });
+        self.say(message);
+        sent(&mut self.socket).len()
+    }
+
+    fn complete(&mut self, id: i32) {
+        self.say(serde_json::json!({ "type": "complete", "id": id.to_string() }));
+        assert_eq!(sent(&mut self.socket), [""; 0]);
+    }
+}
+
+/// What a connection has left does not count for it, whoever is still there.
+#[test]
+fn a_connection_that_left_makes_others() {
+    let options = SharedOptions::new(8, Lag::Skip)
+        .max_topics(100)
+        .max_groups(16);
+    let test = Test::with(options, |schema| schema);
+    let (mut first, mut second) = (Client::new(&test), Client::new(&test));
+    let topic = |id: i32| format!("subscription {{ topic(id: {id}) {{ number }} }}");
+    for id in 0..16 {
+        assert_eq!(first.subscribe(id, &topic(id)), 0);
+        assert_eq!(second.subscribe(id, &topic(id)), 0);
+    }
+    (0..16).for_each(|id| first.complete(id));
+    let stats = test.hubs.topics.stats();
+    assert_eq!((stats.topics, stats.members), (16, 16));
+    for id in 16..32 {
+        assert_eq!(first.subscribe(id, &topic(id)), 0);
+    }
+    assert_eq!(test.hubs.topics.stats().topics, 32);
+    // No more than its share, as before.
+    assert_eq!(first.subscribe(32, &topic(32)), 1);
+    // It can go to one that is there, and then has one more to leave.
+    assert_eq!(first.subscribe(33, &topic(0)), 0);
+    first.complete(33);
+    first.complete(16);
+    assert_eq!(first.subscribe(34, &topic(34)), 0);
+    // The second one is alone with those that the first one made.
+    assert_eq!(second.subscribe(35, &topic(35)), 1);
+
+    // The same for the groups of a topic, two of which are for one connection.
+    let group = |id: i32| format!("subscription {{ job {{ n{id}: number }} }}");
+    for id in 100..102 {
+        assert_eq!(first.subscribe(id, &group(id)), 0);
+        assert_eq!(second.subscribe(id, &group(id)), 0);
+        first.complete(id);
+    }
+    let alone = || test.hubs.jobs.stats().members_alone;
+    for id in 102..104 {
+        assert_eq!(first.subscribe(id, &group(id)), 0);
+    }
+    assert_eq!((test.hubs.jobs.stats().groups, alone()), (4, 0));
+    assert_eq!(first.subscribe(104, &group(104)), 0);
+    assert_eq!(second.subscribe(105, &group(105)), 0);
+    assert_eq!((test.hubs.jobs.stats().groups, alone()), (4, 2));
+}
+
 /// Nor does it use up the topics.
 #[test]
 fn a_connection_makes_few_of_the_topics() {

@@ -204,9 +204,9 @@ impl<T> SharedOptions<T> {
     /// event themselves, until there is a group for them or room for one. The default is 64.
     ///
     /// Clients make groups, with documents and variables that differ. This is how much work
-    /// and memory they can make the topic share out. One WebSocket connection makes at most an
-    /// eighth of these groups in a topic, rounded up, in all scopes together. It can be in any
-    /// number that others made.
+    /// and memory they can make the topic share out. A WebSocket connection that is in an eighth of
+    /// so many groups of a topic, rounded up and in all scopes together, makes no other one there.
+    /// It can still go to any where somebody else is. What it has left does not count.
     pub const fn max_groups(mut self, groups: usize) -> Self {
         self.max_groups = groups;
         self
@@ -226,9 +226,10 @@ impl<T> SharedOptions<T> {
     /// is 10,000.
     ///
     /// A client can often subscribe to a topic that nobody sends anything to, and it counts as
-    /// well. It is gone with its last subscriber. Of the topics that are there, one WebSocket
-    /// connection may have made a 32nd, rounded up, or 16 if that is more. Beyond that its
-    /// subscriptions to a field with `#[graphql(shared)]` fail with the same code.
+    /// well. It is gone with its last subscriber. A WebSocket connection that is in a 32nd of so
+    /// many topics, rounded up, or in 16 if that is more, makes no other one: there its
+    /// subscriptions to a field with `#[graphql(shared)]` fail with the same code. It can still go
+    /// to any where somebody else is. What it has left does not count.
     pub const fn max_topics(mut self, topics: usize) -> Self {
         self.max_topics = topics;
         self

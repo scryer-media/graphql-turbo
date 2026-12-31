@@ -20,6 +20,7 @@ use std::{
 
 use super::{
     Lag,
+    clients::{Charge, Client, Clients},
     delivery::{Answer as _, Budget, Distinct, Mode},
     drive::{Drive, Pacing, Wake},
     events::{Dropped, Entry, Events, Gap, Outcome, Reader},
@@ -126,7 +127,8 @@ fn subtract(count: &AtomicUsize) {
 }
 
 impl Settings {
-    /// How many groups of a topic one connection can make, so that it leaves some to others.
+    /// In how many groups of a topic a client may be to make another one, so that it leaves some
+    /// to others.
     const fn max_groups_of_one(&self) -> usize {
         self.max_groups.div_ceil(8)
     }
@@ -271,8 +273,17 @@ struct Group {
     key: Arc<HashedKey>,
     members: usize,
     resolver: Arc<dyn Resolve>,
-    /// The connection of the member that made it, whose address stays its own with this.
-    maker: Option<Arc<Connection>>,
+    /// How many of the members each client has.
+    clients: HashMap<Client, usize>,
+}
+
+/// What a client has of a topic.
+struct OfClient {
+    members: usize,
+    /// In how many it is.
+    groups: usize,
+    /// For one of several topics.
+    _charge: Option<Charge>,
 }
 
 /// A member, as the others see it.
@@ -307,12 +318,9 @@ struct State {
     by_key: HashMap<Arc<HashedKey>, u64>,
     /// How many groups there are of a scope.
     scopes: HashMap<ScopeOf, usize>,
-    /// How many groups there are that a connection made, by its address.
-    makers: HashMap<usize, usize>,
+    clients: HashMap<Client, OfClient>,
     /// Another one each time that a group comes or goes.
     version: u64,
-    /// Of the connection that made the topic.
-    charge: Option<Charge>,
 }
 
 /// What is done once the topic is not locked. This may be code of the application that uses the
@@ -322,7 +330,7 @@ pub(super) struct After {
     dropped: Dropped,
     group: Option<Group>,
     scope: Option<ScopeOf>,
-    charge: Option<Charge>,
+    client: Option<(Client, OfClient)>,
     waker: Option<Waker>,
     /// Of the members.
     wakers: Vec<Waker>,
@@ -365,9 +373,8 @@ impl State {
             groups: BTreeMap::new(),
             by_key: HashMap::default(),
             scopes: HashMap::default(),
-            makers: HashMap::default(),
+            clients: HashMap::default(),
             version: 0,
-            charge: None,
         }
     }
 
@@ -436,10 +443,9 @@ impl State {
         let id = match self.by_key.get(key) {
             Some(id) => *id,
             None => {
-                let maker = joined.connection.as_ref();
-                let address = |maker: &Arc<Connection>| Arc::as_ptr(maker).addr();
-                let made = maker.and_then(|maker| self.makers.get(&address(maker)));
-                if made.is_some_and(|made| *made >= settings.max_groups_of_one()) {
+                let client = joined.client.as_ref();
+                let client = client.and_then(|client| self.clients.get(client));
+                if client.is_some_and(|it| it.groups >= settings.max_groups_of_one()) {
                     return false;
                 }
                 let scope = ScopeOf(key.clone());
@@ -451,14 +457,11 @@ impl State {
                     return false;
                 }
                 *self.scopes.entry(scope).or_default() += 1;
-                if let Some(maker) = maker {
-                    *self.makers.entry(address(maker)).or_default() += 1;
-                }
                 let group = Group {
                     key: key.clone(),
                     members: 0,
                     resolver: resolver(),
-                    maker: maker.cloned(),
+                    clients: HashMap::default(),
                 };
                 self.last_group += 1;
                 self.version += 1;
@@ -470,6 +473,15 @@ impl State {
         };
         if let Some(group) = self.groups.get_mut(&id) {
             group.members += 1;
+            if let Some(client) = &joined.client {
+                let members = group.clients.entry(client.clone()).or_default();
+                *members += 1;
+                if *members == 1
+                    && let Some(of_client) = self.clients.get_mut(client)
+                {
+                    of_client.groups += 1;
+                }
+            }
         }
         place.group = Some(id);
         subtract(&settings.counts.alone);
@@ -477,12 +489,54 @@ impl State {
         true
     }
 
+    /// One more member of a client. Fails if the client has its share of the topics and nobody
+    /// else is in this one.
+    fn come(&mut self, client: &Client, clients: Option<&Arc<Clients>>) -> Result<(), Error> {
+        if let Some(of_client) = self.clients.get_mut(client) {
+            of_client.members += 1;
+            return Ok(());
+        }
+        let charge = clients.map(|clients| {
+            let charge = clients.charge(client, self.members > 1);
+            charge.ok_or_else(too_many_topics)
+        });
+        let of_client = OfClient {
+            members: 1,
+            groups: 0,
+            _charge: charge.transpose()?,
+        };
+        self.clients.insert(client.clone(), of_client);
+        Ok(())
+    }
+
+    /// A member of a client leaves the topic, after it left its group.
+    fn go(&mut self, client: Client, after: &mut After) {
+        if let hash_map::Entry::Occupied(mut of_client) = self.clients.entry(client) {
+            of_client.get_mut().members -= 1;
+            if of_client.get().members == 0 {
+                after.client = Some(of_client.remove_entry());
+            }
+        }
+    }
+
     /// A member leaves its group, which goes with the last one.
-    fn leave(&mut self, settings: &Settings, id: u64, after: &mut After) {
+    fn leave(&mut self, settings: &Settings, joined: &Joined, id: u64, after: &mut After) {
         let Some(group) = self.groups.get_mut(&id) else {
             return;
         };
         group.members -= 1;
+        if let Some(client) = &joined.client
+            && let Some(members) = group.clients.get_mut(client)
+        {
+            *members -= 1;
+            if *members == 0 {
+                // The topic has another copy of it.
+                group.clients.remove(client);
+                if let Some(of_client) = self.clients.get_mut(client) {
+                    of_client.groups -= 1;
+                }
+            }
+        }
         if group.members > 0 {
             return;
         }
@@ -498,15 +552,6 @@ impl State {
             *groups.get_mut() -= 1;
             if *groups.get() == 0 {
                 after.scope = Some(groups.remove_entry().0);
-            }
-        }
-        if let Some(maker) = &group.maker
-            && let hash_map::Entry::Occupied(mut made) =
-                self.makers.entry(Arc::as_ptr(maker).addr())
-        {
-            *made.get_mut() -= 1;
-            if *made.get() == 0 {
-                made.remove();
             }
         }
         after.group = Some(group);
@@ -527,57 +572,7 @@ pub(crate) struct Topic {
 pub(super) struct Among {
     /// Told when the last member is gone.
     on_empty: Box<dyn Fn() + Send + Sync>,
-    makers: Arc<Makers>,
-}
-
-/// How many topics each connection made that are still there.
-struct Makers {
-    /// By the address of the connection.
-    topics: Mutex<HashMap<usize, usize>>,
-    max: usize,
-}
-
-/// A topic that a connection made. It keeps the address of the connection from being that of
-/// another one.
-struct Charge {
-    makers: Arc<Makers>,
-    connection: Arc<Connection>,
-}
-
-impl Makers {
-    fn topics(&self) -> MutexGuard<'_, HashMap<usize, usize>> {
-        self.topics.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// `None` if it made too many.
-    fn charge(self: &Arc<Self>, connection: &Arc<Connection>) -> Option<Charge> {
-        let mut topics = self.topics();
-        let made = topics.entry(Arc::as_ptr(connection).addr()).or_default();
-        if *made >= self.max {
-            return None;
-        }
-        *made += 1;
-        Some(Charge {
-            makers: self.clone(),
-            connection: connection.clone(),
-        })
-    }
-}
-
-impl Drop for Charge {
-    fn drop(&mut self) {
-        let mut topics = self.makers.topics();
-        let address = Arc::as_ptr(&self.connection).addr();
-        if let hash_map::Entry::Occupied(mut made) = topics.entry(address) {
-            *made.get_mut() -= 1;
-            if *made.get() == 0 {
-                made.remove();
-            }
-        }
-        if topics.is_empty() {
-            *topics = HashMap::default();
-        }
-    }
+    clients: Arc<Clients>,
 }
 
 /// Why an event was not sent.
@@ -784,6 +779,7 @@ impl Topic {
             notice,
             scope,
             connection: None,
+            client: None,
             wants: None,
         }))
     }
@@ -808,6 +804,8 @@ struct Joined {
     scope: Arc<dyn ScopeValue>,
     /// The WebSocket connection it is of, if any.
     connection: Option<Arc<Connection>>,
+    /// Who it counts for, if that is known.
+    client: Option<Client>,
     /// The group that it is in once there is room.
     wants: Option<Wants>,
 }
@@ -892,20 +890,14 @@ impl Member {
         }
     }
 
-    /// Says which WebSocket connection it is of. Fails if that made too many of the topics.
+    /// Says which WebSocket connection it is of. Fails if that is in too many of the topics to
+    /// make another one.
     pub(crate) fn set_connection(&mut self, connection: &Arc<Connection>) -> Result<(), Error> {
         let MemberState::In(joined) = &mut self.0 else {
             return Ok(());
         };
         joined.connection = Some(connection.clone());
-        if let Some(among) = &joined.topic.among {
-            let mut state = joined.topic.state();
-            if state.charge.is_none() {
-                let charge = among.makers.charge(connection);
-                state.charge = Some(charge.ok_or_else(too_many_topics)?);
-            }
-        }
-        Ok(())
+        joined.count_for(Client::connection(connection.clone()))
     }
 
     /// Makes it one of the group with this key, whose first member makes the resolver.
@@ -961,6 +953,13 @@ impl Member {
 }
 
 impl Joined {
+    fn count_for(&mut self, client: Client) -> Result<(), Error> {
+        let clients = self.topic.among.as_ref().map(|among| &among.clients);
+        self.topic.state().come(&client, clients)?;
+        self.client = Some(client);
+        Ok(())
+    }
+
     /// Looks once more for a group, before the member takes an event.
     fn join_again(&mut self) -> Option<Wants> {
         let mut wants = self.wants.take()?;
@@ -1105,15 +1104,17 @@ impl Drop for Joined {
             let settings = &self.topic.settings;
             subtract(&settings.counts.members);
             match place.group {
-                Some(id) => state.leave(settings, id, &mut after),
+                Some(id) => state.leave(settings, self, id, &mut after),
                 None => subtract(&settings.counts.alone),
+            }
+            if let Some(client) = self.client.take() {
+                state.go(client, &mut after);
             }
             after.waker = place.waker;
             if state.members == 0 {
                 subtract(&settings.counts.topics);
-                after.charge = state.charge.take();
                 state.scopes = HashMap::default();
-                state.makers = HashMap::default();
+                state.clients = HashMap::default();
                 state.places = Vec::new();
                 state.free = Vec::new();
                 state.by_key = HashMap::default();
@@ -1141,7 +1142,7 @@ pub(super) struct Topics<K> {
     all: Mutex<AllTopics<K>>,
     settings: Settings,
     max_topics: usize,
-    makers: Arc<Makers>,
+    clients: Arc<Clients>,
 }
 
 struct AllTopics<K> {
@@ -1209,10 +1210,7 @@ impl<K> Topics<K> {
             }),
             settings,
             max_topics,
-            makers: Arc::new(Makers {
-                topics: Mutex::default(),
-                max: max_topics.div_ceil(32).max(16),
-            }),
+            clients: Clients::new(max_topics.div_ceil(32).max(16)),
         }
     }
 
@@ -1269,7 +1267,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Topics<K> {
         let (topics, own) = (Arc::downgrade(self), key.clone());
         let among = Among {
             on_empty: Box::new(move || Self::remove(&topics, &own)),
-            makers: self.makers.clone(),
+            clients: self.clients.clone(),
         };
         let topic = Arc::new(Topic::new(self.settings.clone(), Some(among)));
         let of_key = TopicOf {

@@ -215,7 +215,7 @@ A subscriber resolves its events itself, with the data of its request beside tha
 
 - its selection has a field with a [guard](field_guard.md), one that can take an [input with a guard](field_guard.md#the-fields-of-an-input-object), or a field or type with `shared = false`, also behind an interface;
 - its selection has a [custom directive](custom_directive.md);
-- the topic has more groups in its scope than `SharedOptions::max_groups` allows, which is 64 by default, or its WebSocket connection made an eighth of that number;
+- the topic has more groups in its scope than `SharedOptions::max_groups` allows, which is 64 by default, or its WebSocket connection is in an eighth of that number, and nobody else asks for the same;
 - it came with files, or an [extension](extensions.md) replaced its document;
 - the schema has an [extension that does not say](extensions_inner_working.md#events-for-many-subscribers) that events may be shared. Those of an application do not until they say so.
 
@@ -229,7 +229,7 @@ A hub keeps the events that some subscriber has yet to take, up to the capacity 
 
 A topic keeps the answers with their events, up to `SharedOptions::max_bytes`, which is 64 MiB by default. If they are longer, answers go and events stay: the group with the most bytes loses its oldest answer, and a subscriber that still needs it has the event resolved once more. So long answers of one group or scope take neither events nor answers from another one that has less than its part of the room.
 
-A `SharedTopics` has a topic for a key only while someone is subscribed to it, and at most `max_topics` of them, which is 10,000 by default. One WebSocket connection can make a 32nd of them, or 16 if that is more. More are refused with `TOO_MANY_SUBSCRIPTION_TOPICS`.
+A `SharedTopics` has a topic for a key only while someone is subscribed to it, and at most `max_topics` of them, which is 10,000 by default. More are refused with `TOO_MANY_SUBSCRIPTION_TOPICS`. So is a new one for a WebSocket connection that is in a 32nd of so many topics, or in 16 if that is more. It can still subscribe to a topic where somebody else is, and one that it has left does not count.
 
 `send` returns how many subscribers the event is for, or `NotSent::Closed` with the event after `close`. **Close a hub that a schema has, as in the example, when the application stops or has no more events.** Then the streams of the subscribers end once they have what was sent, and a new subscription fails with `SUBSCRIPTION_CLOSED`. To drop your own handle is not enough: a running subscription keeps its schema, and so the hub in it. `SharedTopics::close_topic` ends the subscriptions to one key, which can be used again.
 
