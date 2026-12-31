@@ -1918,6 +1918,72 @@ fn who_comes_later_calls_a_resolver_that_was_dropped() {
     assert_eq!(test.seen.take_calls(), [7, 7]);
 }
 
+/// Eight clients can take all groups of a topic, which is what `max_groups` says. One person with
+/// as many connections can not if the application says who it is.
+#[test]
+fn eight_clients_can_take_all_groups() {
+    for (users, groups, alone, calls) in [(8_u32, 64, 50, 50), (1, 9, 56, 1)] {
+        let test = Test::with(SharedOptions::new(8, Lag::Skip), |schema| schema);
+        let small = |at: u32| test.subscribe_as(at % users, 1, &format!("n{at}: number"));
+        let small = Vec::from_iter((0..64).map(small));
+        let subscribe = |user| test.subscribe_as(user, 1, "text");
+        let mut all = Vec::from_iter((100..150).map(subscribe));
+        let stats = test.hubs.topics.stats();
+        assert_eq!((stats.groups, stats.members_alone), (groups, alone));
+        test.send_long(1, 7, 10);
+        for one in &mut all {
+            assert_eq!(poll(one).unwrap().errors, []);
+        }
+        assert_eq!(test.seen.take_calls().len(), calls);
+        drop(small);
+    }
+}
+
+/// The same for the topics, of which a client can take a 32nd.
+#[test]
+fn some_clients_can_take_all_topics() {
+    for (users, topics, is_refused) in [(32, 640, true), (1, 20, false)] {
+        let options = SharedOptions::new(8, Lag::Skip).max_topics(640);
+        let test = Test::with(options, |schema| schema);
+        let all = (0..640).map(|id| test.stream_of(id as u32 % users, id));
+        let all = Vec::from_iter(all);
+        assert_eq!(test.hubs.topics.stats().topics, topics);
+        let mut other = test.stream_of(100, 1_000);
+        assert_eq!(is_refused_stream(&mut other), is_refused);
+        drop(all);
+    }
+}
+
+/// Each subscription that remembers answers has a part of the room, also if they are of one
+/// client. Others lose no event for that.
+#[test]
+fn one_client_can_have_many_parts_of_the_room() {
+    let options = SharedOptions::new(8, Lag::Skip).distinct();
+    let options = options.max_bytes(8_000).max_total_bytes(8_000);
+    let test = Test::with(options, |schema| schema);
+    let mut fast = test.subscribe_as(1, 1, "text");
+    let mut slow = test.subscribe_as(1, 1, "text");
+    for number in 1..=4 {
+        test.send_long(1, number, 700 + number as usize);
+        assert!(poll(&mut fast).is_some());
+    }
+    assert_eq!(test.hubs.topics.stats().answers_refused, 0);
+    let one = |at| test.subscribe_as(2, 2, &format!("n{at}: text"));
+    let mut many = Vec::from_iter((0..16).map(one));
+    test.send_long(2, 100, 650);
+    for one in &mut many {
+        assert!(poll(one).is_some());
+    }
+    let stats = test.hubs.topics.stats();
+    assert!(stats.answer_bytes <= 8_000 && stats.answers_refused > 0);
+    test.seen.take_calls();
+    for number in 1..=4 {
+        let text = "x".repeat(700 + number);
+        assert_eq!(data(&mut slow), value!({"topic": {"text": text}}));
+    }
+    assert!(!test.seen.take_calls().is_empty());
+}
+
 #[test]
 fn a_connection_makes_few_of_the_topics() {
     let options = SharedOptions::new(8, Lag::Skip).max_topics(100);

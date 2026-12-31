@@ -232,6 +232,12 @@ impl<T> SharedOptions<T> {
     /// [`SharedStats::answer_bytes`] says how much there is, and
     /// [`SharedStats::answers_refused`] how often there was no room.
     ///
+    /// **The room is shared among these holders, and not among clients.** With
+    /// [`distinct`](Self::distinct) each subscription of a client is one of them, as is each topic
+    /// that it is in, so one client with many of them can have many parts of the room. Others then
+    /// have answers go sooner: no event is lost, but it may be resolved again for a slow
+    /// subscriber, or an answer sent again. So bound how many subscriptions a person can have.
+    ///
     /// An answer that is being sent, or that a subscriber waits for, does not count: that is
     /// bounded by the limits of each connection. Nor do the events themselves, which are the
     /// application's.
@@ -248,6 +254,13 @@ impl<T> SharedOptions<T> {
     /// so many groups of a topic, rounded up and in all scopes together, is in no other one there,
     /// whoever made it: its other subscriptions resolve each event themselves. What it has left
     /// does not count. The same is so for a client of [`SharedStream::for_client`].
+    ///
+    /// **So eight clients can take all of the groups**, each with an eighth of them. Whoever
+    /// subscribes after that with another query resolves each event alone until one of these is
+    /// gone. If a person can open as many connections as they like, that is one person. So bound
+    /// the connections of a person, and say who it is with [`SharedStream::for_client`] and a key
+    /// that comes from signing in, over WebSockets too: then the limit is one for all of their
+    /// connections.
     pub const fn max_groups(mut self, groups: usize) -> Self {
         self.max_groups = groups;
         self
@@ -279,6 +292,10 @@ impl<T> SharedOptions<T> {
     /// its stream is first asked for an event. Up to 64 topics more can be there for those of which
     /// it is not known yet, and any other subscription without room is refused until then. If the
     /// topics that were to go for them have subscribers again by then, they are refused too.
+    ///
+    /// **So 32 clients can take all of the topics.** As with [`max_groups`](Self::max_groups), a
+    /// person with as many connections is as many clients, unless [`SharedStream::for_client`] says
+    /// that they are one.
     ///
     /// **A client that subscribes over plain HTTP is not known to the hub**, so nothing keeps it
     /// from taking all of the topics, nor from having those without subscribers make room. Say

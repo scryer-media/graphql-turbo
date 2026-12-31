@@ -283,6 +283,11 @@ impl<T> SharedStream<T> {
     /// for that client in [`SharedOptions::max_topics`] and [`SharedOptions::max_groups`], and
     /// not for its WebSocket connection.
     ///
+    /// **This is what makes the limits hold for a person**, over all of their connections. Without
+    /// it each WebSocket connection has a share of its own, and 32 of them can take all topics, or
+    /// eight all groups of one. So use it for WebSockets too if the application knows who
+    /// subscribes, and bound the connections of a person in any case.
+    ///
     /// The hub knows no other client than a WebSocket connection. **Subscriptions over plain
     /// HTTP, as with server-sent events or a multipart response, are each on their own to it.**
     /// So without this, one client can take all of the topics there. The key must be one that a

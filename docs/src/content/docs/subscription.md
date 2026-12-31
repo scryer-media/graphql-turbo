@@ -240,6 +240,14 @@ Ok(self.topics.subscribe(&id).for_client(user.clone()))
 
 Take what your application found out when the client signed in, not a header that anyone can choose. This bounds the topics and groups that a client is in, and not its subscriptions to one topic: do that in front of the server. And refuse a key that does not exist before you subscribe to it.
 
+**Bound how many connections a person can have, too.** The limits are for each client, and without `for_client` that is each WebSocket connection:
+
+- A client can be in an eighth of the groups of a topic, so eight of them with different queries can take all 64. Whoever subscribes after that with another query has each event resolved alone.
+- A client can be in a 32nd of the topics, so 32 of them can take all.
+- The bytes of answers are shared among the topics, and among the subscriptions that remember answers for `distinct`, and not among clients. One client with many of them has as many parts. Then others lose answers sooner. They lose no event for that, but it may be resolved again, or an answer sent twice.
+
+With `for_client`, all connections of a person are one client for the first two.
+
 `send` returns how many subscribers the event is for, or `NotSent::Closed` with the event after `close`. **Close a hub that a schema has, as in the example, when the application stops or has no more events.** Then the streams of the subscribers end once they have what was sent, and a new subscription fails with `SUBSCRIPTION_CLOSED`. To drop your own handle is not enough: a running subscription keeps its schema, and so the hub in it. `SharedTopics::close_topic` ends the subscriptions to one key, which can be used again.
 
 - A resolver with side effects runs once for all who share the event.
