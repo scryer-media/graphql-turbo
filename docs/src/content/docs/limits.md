@@ -25,6 +25,7 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_field_comparisons` | 1,000,000 | 10,000,000 | `TOO_MANY_FIELD_COMPARISONS` | Fields compared during validation because they share a response name, the values of their arguments, and the fragments that lead to them. A field that is selected on an interface counts one for each further object that [calculates its complexity](depth_and_complexity.md#the-complexity-of-a-field). If these are too many, the code is `TOO_MANY_COMPLEXITY_CALCULATIONS`. |
 | `limit_validation_errors` | 100 | 100,000 | `TOO_MANY_VALIDATION_ERRORS` | The validation errors in a response. |
 | `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the resolvers of the operation, or of the batch, hold at once, beyond [what it brings itself](#input-values). A variable is read wherever it is used, and an argument for each object whose field has it. Once a resolver is done, what its arguments took is there for others again. The check of the variables and the validation count for themselves, each up to the same number. A list that is made around a single value counts as well, and so does the default of a field that an input object leaves out. An input object counts for each 64 bytes that its Rust type takes in a list, in a `Box` or as an argument. A `BigDecimal` with an exponent counts as the digits that it stands for. |
+| `limit_input_reads` | 100,000,000 | none | `TOO_MANY_INPUT_READS` | The input values that the resolvers of the operation, or of the batch, [read in all](#input-values), also those that they hold no more. |
 | `limit_execution_errors` | 10,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |
 | `limit_response_bytes` | 64 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | The length of a response with its errors, or of the responses of a batch together. A selection that a resolver [looks at](context.md#selection--lookahead) counts a byte too, after the first 1,048,576 of a request. If the response has room but these do not, the code is `TOO_MANY_LOOKAHEAD_SELECTIONS`. The unfinished responses of a WebSocket connection [share it](websockets.md#limits), without being refused for that. |
 | `limit_waiting` | 2,048 | 2,048 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. So it does while the objects among them take 128 MiB. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). The operations of a WebSocket connection [share it](websockets.md#limits). |
@@ -57,6 +58,10 @@ Some of what is read is of the limit in any case:
 - An input object counts for the names of its fields, for the defaults that are filled in, and for the memory that a large one takes.
 
 A request that has only the [hash of its query](persisted_queries.md) brings the items of that document, and so does one whose document was set with `Request::set_parsed_query` or comes from an extension. In a batch, what the requests bring is added up, once for each of them: together they may hold the limit and that.
+
+`limit_input_values` bounds memory, and `limit_input_reads` time. A resolver that returns at once gives back what its arguments took, but the next field with the same variable reads all of it again. So a list of 100,000 items that 1,000 aliases take is 100,000,000 values that are read, and never more than one list at once. The values count the same way for both, and what the request brings itself comes on top of this limit too. Only an argument that is a single number, boolean, enum or short text does not count for `limit_input_reads`, as it takes no more than its field. Once a request is beyond it, each further field with a list, an object or a long text as an argument has the error, and nothing of that argument is read. Each event of a subscription may read as many again.
+
+If your clients send no long lists, a lower number ends such a request earlier. For one field that takes at most 1,000 values and is resolved for 1,000 objects, 1,000,000 is enough.
 
 ### Depth
 
@@ -194,7 +199,7 @@ assert_eq!(
 # }
 ```
 
-`used` has each limit that a request can be refused for, with `null` for a limit that there is none of and for a number that is not known. `wouldRefuse` has the limits of the schema that the request went beyond, which only one with `SafeMax` can. In a batch `shared` is `true`: the selections, items, input values, errors and bytes are those of its requests together so far. The input values are the most that were held at once.
+`used` has each limit that a request can be refused for except `limit_input_reads`, with `null` for a limit that there is none of and for a number that is not known. `wouldRefuse` has the limits of the schema that the request went beyond, which only one with `SafeMax` can. In a batch `shared` is `true`: the selections, items, input values, errors and bytes are those of its requests together so far. The input values are the most that were held at once.
 
 A request that is refused before it runs has the limit in its error, and no report. The report tells whoever reads the response how far a request can go, so leave it to development or to people who may know that. To count in your own way, implement `Extension::limits_used`.
 

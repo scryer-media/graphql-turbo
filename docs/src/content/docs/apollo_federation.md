@@ -714,7 +714,7 @@ The `@link` is for version 2.5, unless the schema uses a directive that is newer
 | `cost`, `list_size` | 2.9 | 1.53.0 |
 | `cache_tag` | 2.12 | 2.8.0 |
 
-A `MergedObject` has the same attributes of these as other objects. A `NewType` with a name has `authenticated`, `policy` and `cost`. None of them is for a field that is flattened, or for a subscription and its fields.
+A `MergedObject` has the same attributes of these as other objects. A `NewType` with a name has `authenticated`, `requires_scopes`, `policy` and `cost`. None of them is for a field that is flattened, or for a subscription and its fields.
 
 The router has to be at least the one in the table, and so does the version with which the supergraph is composed.
 

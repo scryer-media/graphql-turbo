@@ -83,6 +83,14 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
   than the depth of 15 and the complexity of 220 that the query of GraphiQL has. All other fields
   count in full, and `limit_introspection_depth`, `limit_selections` and `limit_response_bytes`
   hold for introspection as before. Without it nothing changes.
+- `SchemaBuilder::limit_input_reads`, also of dynamic schemas, is how many input values the
+  resolvers of a request, or of a batch, may read in all. `limit_input_values` has only those
+  that they hold at once, so a short query could have a list of a variable read again for each
+  of a lot of fields or objects. **The default is 100,000,000**, 400 times that of
+  `limit_input_values`, and what the request brings itself comes on top. A field beyond it has
+  an error with the new code `TOO_MANY_INPUT_READS`. An argument that is a single value does not
+  count, unless it is a text of 64 bytes or more. `LimitMode::SafeMax` lifts the limit, and the
+  report of the limits does not have it.
 
 #### Federation directives
 
@@ -97,10 +105,10 @@ and 2.0.0 ignored them: see [Federation directives](#federation-directives).
   several.
 - `context = "user"` for `@context`, on an object, an interface and a union, and
   `from_context = "$user { id }"` for `@fromContext` on an argument.
-- `MergedObject` has those of an object, and `requires_scopes`, which it did not have. A
-  `NewType` with a name has those of a scalar, and the arguments of a field of an interface
-  have `cost` and `from_context`. One on something that is not in the schema itself, such as
-  a flattened field, is a compile error.
+- `MergedObject` has those of an object, and a `NewType` with a name those of a scalar. Both
+  have `requires_scopes` too, which they did not have. The arguments of a field of an
+  interface have `cost` and `from_context`. One on something that is not in the schema
+  itself, such as a flattened field, is a compile error.
 - **These names are refused where 2.0.0 ignored them**, as it did with any name there:
   `authenticated`, `policy`, `override_label`, `cost`, `list_size`, `cache_tag`, `context` and
   `from_context` on a member of a `MergedObject` or a `MergedSubscription`, on a variant of an

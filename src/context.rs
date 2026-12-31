@@ -323,8 +323,9 @@ impl QueryEnv {
     /// be as many values. With `FIRST` the resolver holds no others.
     #[inline]
     pub(crate) fn lend<const FIRST: bool>(&self, weight: usize) -> bool {
-        let counters = self.own_counters();
-        counters.add_as_before::<FIRST>(weight) || self.add_values(weight, FIRST)
+        // A longer text counts for all that is read as well.
+        weight == 1 && self.own_counters().add_as_before::<FIRST>(weight)
+            || self.add_values(weight, FIRST)
     }
 
     #[cold]
@@ -1083,7 +1084,9 @@ impl QueryEnv {
             Some(batch) => batch.value_meter(counters),
             None => ValueMeter::new(counters, requested),
         };
-        meter.values(limits.input_values, &self.variables)
+        meter
+            .values(limits.input_values, &self.variables)
+            .reading(limits.input_reads)
     }
 
     fn resolve_input_value(

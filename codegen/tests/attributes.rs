@@ -976,6 +976,17 @@ fn arguments_of_federation_directives() {
                policy = \"a\", cost = 1, cache_tag = \"a\", context = \"a\"";
     assert_eq!(merged(all), [""; 0]);
     assert_eq!(merged("requires_scopes = 1"), ["Unexpected type `int`"]);
+    let newtype = |attributes: &str| {
+        let item = format!("#[graphql({attributes})] struct A(i32);");
+        errors(MacroKind::NewType, "", &item)
+    };
+    let all = "name, authenticated, requires_scopes = \"a\", requires_scopes = \"b c\", \
+               policy = \"a\", cost = 1";
+    assert_eq!(newtype(all), [""; 0]);
+    assert_eq!(
+        newtype("name, requires_scopes = 1"),
+        ["Unexpected type `int`"]
+    );
 
     // What no router reads there.
     for (kind, item) in [
@@ -1045,10 +1056,13 @@ fn arguments_of_federation_directives() {
     ] {
         assert_eq!(errors(kind, "", &item), [flattened], "{item}");
     }
-    let unnamed = "#[graphql(policy = \"a\")] struct A(i32);";
-    let expected =
-        "A newtype without a name of its own has no use for `policy`: it is not in the schema.";
-    assert_eq!(errors(MacroKind::NewType, "", unnamed), [expected]);
+    for attribute in ["policy", "requires_scopes"] {
+        let expected = format!(
+            "A newtype without a name of its own has no use for `{attribute}`: it is not in the \
+             schema."
+        );
+        assert_eq!(newtype(&format!("{attribute} = \"a\"")), [expected]);
+    }
     let directive = "fn a(#[graphql(from_context = \"$b { c }\")] b: i32) {}";
     let expected = "Only an argument of a field can have a value `from_context`.";
     let options = "location = \"Object\"";
