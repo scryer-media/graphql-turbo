@@ -201,6 +201,16 @@ enum Kept {
 /// The newest event of each key.
 ///
 /// It has some 200 bytes for a key, beside the key and the event. No memory is reserved.
+///
+/// If there is no room for the event of a key, and some members have yet to take it, the key
+/// stays without it. A newer event of the key makes up for the loss: it is what these members
+/// are to have, and their place in the line is still that of the key. If there is none when a
+/// member comes to it, that one has lagged. So the key is there until these members were all
+/// told.
+///
+/// There are at most `max_keys` of these keys. If one more is let go of, no member that has not
+/// seen it can have the newest event of so many keys any more. So it has lagged for sure,
+/// whatever comes later.
 struct Latest {
     max_keys: usize,
     /// The numbers of the keys. One that comes again after it was forgotten has a new one.
@@ -212,10 +222,22 @@ struct Latest {
     order: BTreeMap<u64, u64>,
     /// The number of the last key.
     last_key: u64,
-    /// How many events there were that some member had yet to take when they were let go of.
+    /// The keys whose newest event is gone, by their numbers.
+    lost: HashMap<u64, Lost>,
+    /// The numbers of these keys, by those of the events.
+    lost_order: BTreeMap<u64, u64>,
+    /// How often a key was lost.
     losses: u64,
-    /// The number after the newest of these.
-    lost_before: u64,
+    /// The number after the newest event whose key was lost and is not there any more.
+    forgotten_before: u64,
+}
+
+struct Lost {
+    key: ConflationKey,
+    /// Of the event.
+    number: u64,
+    /// How many members have yet to be told.
+    left: usize,
 }
 
 struct Newest {
@@ -245,8 +267,10 @@ impl Events {
                     newest: HashMap::default(),
                     order: BTreeMap::new(),
                     last_key: 0,
+                    lost: HashMap::default(),
+                    lost_order: BTreeMap::new(),
                     losses: 0,
-                    lost_before: 0,
+                    forgotten_before: 0,
                 })),
             },
         }
@@ -315,17 +339,20 @@ impl Events {
             Kept::ByKey(latest) => {
                 // What may call code of the application, which could panic, is before all that
                 // it would leave half done.
-                let id = match latest.keys.get(key) {
-                    Some(id) => *id,
-                    None => {
-                        if latest.newest.len() >= latest.max_keys {
-                            latest.drop_first(answers, dropped);
-                        }
-                        latest.last_key += 1;
-                        latest.keys.insert(key.clone(), latest.last_key);
-                        latest.last_key
-                    }
-                };
+                let known = latest.keys.get(key).copied();
+                if let Some(id) = known {
+                    // This one is what the members are to have instead.
+                    dropped.keys.extend(latest.found(id));
+                }
+                let is_there = known.is_some_and(|id| latest.newest.contains_key(&id));
+                if !is_there && latest.newest.len() >= latest.max_keys {
+                    latest.drop_first(answers, dropped);
+                }
+                let id = known.unwrap_or_else(|| {
+                    latest.last_key += 1;
+                    latest.keys.insert(key.clone(), latest.last_key);
+                    latest.last_key
+                });
                 let newest = Newest {
                     key: key.clone(),
                     number,
@@ -346,7 +373,12 @@ impl Events {
 
     /// The number of the event that a member takes next, which is there. It is to be taken at
     /// once, with [`Events::take`]. `None` if there is none.
-    pub(super) fn next(&mut self, reader: &mut Reader, gap: &mut Gap) -> Option<u64> {
+    pub(super) fn next(
+        &mut self,
+        reader: &mut Reader,
+        gap: &mut Gap,
+        dropped: &mut Dropped,
+    ) -> Option<u64> {
         let end = self.end;
         match &mut self.kept {
             Kept::InOrder {
@@ -369,7 +401,7 @@ impl Events {
                     next
                 })
             }
-            Kept::ByKey(latest) => latest.next(end, reader, gap),
+            Kept::ByKey(latest) => latest.next(end, reader, gap, dropped),
         }
     }
 
@@ -467,6 +499,20 @@ impl Events {
         // The oldest one is the last to go, so that nothing before the others changes.
         for number in waiting.into_iter().rev() {
             self.take(number, group, dropped);
+        }
+        if let Kept::ByKey(latest) = &mut self.kept {
+            let unseen = latest.lost_order.range(reader.next..).map(|(_, key)| *key);
+            let line = reader.waiting.iter().flat_map(|it| it.line.iter());
+            let is_seen = |key: &u64| {
+                latest
+                    .lost
+                    .get(key)
+                    .is_some_and(|it| it.number < reader.next)
+            };
+            let lost: Vec<_> = unseen.chain(line.filter(is_seen)).collect();
+            for key in lost {
+                latest.told(key, dropped);
+            }
         }
     }
 
@@ -614,13 +660,32 @@ fn drop_first(
 impl Latest {
     /// See [`Events::next`]. The member has seen all events after this, and those that it has
     /// not taken are the newest ones of the keys in its line.
-    fn next(&self, end: u64, reader: &mut Reader, gap: &mut Gap) -> Option<u64> {
+    fn next(
+        &mut self,
+        end: u64,
+        reader: &mut Reader,
+        gap: &mut Gap,
+        dropped: &mut Dropped,
+    ) -> Option<u64> {
         let start = std::mem::replace(&mut reader.next, end);
+        let lost = self.lost_order.range(start..).map(|(_, key)| *key);
+        let mut lost: Vec<u64> = lost.collect();
+        let lagged = lost.len() as u64;
         if let Some(waiting) = &mut reader.waiting
             && waiting.losses != self.losses
         {
             waiting.losses = self.losses;
-            gap.lagged += waiting.line.retain(|key| self.newest.contains_key(&key));
+            for key in waiting.line.retain(|key| self.newest.contains_key(&key)) {
+                match self.lost.get(&key) {
+                    // A newer event of the key is among those that are lost.
+                    Some(it) if it.number >= start => gap.conflated += 1,
+                    Some(_) => {
+                        gap.lagged += 1;
+                        lost.push(key);
+                    }
+                    None => gap.lagged += 1,
+                }
+            }
         }
         let mut new = self.order.range(start..).map(|(_, key)| *key);
         let is_idle = reader.waiting.as_ref();
@@ -640,12 +705,46 @@ impl Latest {
             }
             waiting.line.take()
         };
-        let missed = (end - start).saturating_sub(came);
-        match self.lost_before > start {
+        gap.lagged += lagged;
+        let missed = (end - start).saturating_sub(came + lagged);
+        // Which of these had a newer one is not known if there are keys that are forgotten.
+        match self.forgotten_before > start {
             true => gap.lagged += missed,
             false => gap.conflated += missed,
         }
+        for key in lost {
+            self.told(key, dropped);
+        }
         self.newest.get(&key?).map(|newest| newest.number)
+    }
+
+    /// One member less that has yet to be told that a key is lost.
+    fn told(&mut self, id: u64, dropped: &mut Dropped) {
+        if let Some(lost) = self.lost.get_mut(&id) {
+            lost.left = lost.left.saturating_sub(1);
+            if lost.left == 0 {
+                self.forget(id, dropped);
+            }
+        }
+    }
+
+    /// Lets go of a key that is lost.
+    fn forget(&mut self, id: u64, dropped: &mut Dropped) {
+        // First what may call code of the application, which could panic.
+        if let Some(lost) = self.lost.get(&id)
+            && let Some((key, _)) = self.keys.remove_entry(&lost.key)
+        {
+            dropped.keys.push(key);
+        }
+        dropped.keys.extend(self.found(id));
+        self.give_back();
+    }
+
+    /// A key is not lost any more.
+    fn found(&mut self, id: u64) -> Option<ConflationKey> {
+        let lost = self.lost.remove(&id)?;
+        self.lost_order.remove(&lost.number);
+        Some(lost.key)
     }
 
     /// Lets go of the event that was sent the longest ago.
@@ -660,26 +759,139 @@ impl Latest {
             return;
         };
         // First what may call code of the application, which could panic.
-        if let Some(newest) = self.newest.get(&id)
-            && let Some((key, _)) = self.keys.remove_entry(&newest.key)
-        {
-            dropped.keys.push(key);
+        if let Some(newest) = self.newest.get(&id) {
+            if newest.entry.left == 0 {
+                if let Some((key, _)) = self.keys.remove_entry(&newest.key) {
+                    dropped.keys.push(key);
+                }
+            } else if self.lost.len() >= self.max_keys
+                && let Some((number, key)) = self.lost_order.first_key_value()
+            {
+                let (number, key) = (*number, *key);
+                self.forget(key, dropped);
+                self.forgotten_before = self.forgotten_before.max(number + 1);
+            }
         }
         self.order.remove(&number);
-        if let Some(newest) = self.newest.remove(&id) {
-            if newest.entry.left > 0 {
+        if let Some(Newest { key, entry, .. }) = self.newest.remove(&id) {
+            entry.gone(number, answers);
+            let left = entry.left;
+            dropped.entries.push(entry);
+            if left > 0 {
                 self.losses += 1;
-                self.lost_before = self.lost_before.max(number + 1);
+                self.lost_order.insert(number, id);
+                self.lost.insert(id, Lost { key, number, left });
+            } else {
+                dropped.keys.push(key);
             }
-            newest.entry.gone(number, answers);
-            dropped.keys.push(newest.key);
-            dropped.entries.push(newest.entry);
         }
-        // Memory follows use.
-        let len = self.newest.len();
-        if self.newest.capacity() > 64 && len < self.newest.capacity() / 4 {
+        self.give_back();
+    }
+
+    /// Memory follows use.
+    fn give_back(&mut self) {
+        let len = self.keys.len();
+        if self.keys.capacity() > 64 && len < self.keys.capacity() / 4 {
             self.newest.shrink_to(len * 2);
+            self.lost.shrink_to(len * 2);
             self.keys.shrink_to(len * 2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{answers::Budget, pace::KeyOf},
+        *,
+    };
+
+    /// Random steps against what the documentation says: a member lags once for each key whose
+    /// newest event it can not have any more, and each other event that it is not given had a
+    /// newer one. Nothing is left once all have seen all.
+    #[test]
+    fn a_member_lags_for_the_keys_that_it_misses() {
+        const KEYS: u64 = 5;
+        let mut seed = 1_u64;
+        let mut random = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        for max_keys in [1, 2, 3, 4] {
+            let answers = Answers::new(0, Budget::new(0));
+            let key_of = KeyOf::new(|key: &u64| *key);
+            let mode = Mode::LatestByKey { max_keys, key_of };
+            let mut events = Events::new(&mode, 1, answers, false);
+            let mut dropped = Dropped::default();
+            // For each member the number after the newest event of each key that it was given or
+            // told of, and how many events it had or missed.
+            let mut members = [(); 3].map(|()| (Reader::default(), [0; KEYS as usize], 0, 0));
+            // The same for the events of each key that were sent.
+            let mut newest = [0; KEYS as usize];
+            for step in 0..4_000 {
+                let number = events.end;
+                if random(2) == 0 && step < 3_900 {
+                    let key = random(KEYS);
+                    let event: AnyEvent = Arc::new(key);
+                    let entry = Entry::new(event, members.len(), std::iter::empty());
+                    events.add(&ConflationKey::new(key), entry, &mut dropped);
+                    newest[key as usize] = number + 1;
+                    continue;
+                }
+                let at = random(3) as usize;
+                let (reader, seen, count, forgotten) = &mut members[at];
+                let mut gap = Gap::default();
+                let mut lagged = 0;
+                for (seen, newest) in seen.iter_mut().zip(&newest) {
+                    if *seen < *newest && events.get(*newest - 1).is_none() {
+                        lagged += 1;
+                        *seen = *newest;
+                    }
+                }
+                let next = events.next(reader, &mut gap, &mut dropped);
+                // If there were too many lost keys to know, what is told is not less.
+                match lagged {
+                    0 => assert_eq!(gap.lagged, 0, "{max_keys} {step}"),
+                    _ => assert!(gap.lagged >= lagged),
+                }
+                let Kept::ByKey(latest) = &events.kept else {
+                    unreachable!()
+                };
+                if std::mem::replace(forgotten, latest.forgotten_before) == *forgotten {
+                    assert_eq!(gap.lagged, lagged, "{max_keys} {step}");
+                }
+                *count += gap.lagged + gap.conflated;
+                let is_waiting = seen.iter().zip(&newest).any(|(seen, newest)| seen < newest);
+                assert_eq!(next.is_some(), is_waiting);
+                if let Some(number) = next {
+                    let key = newest.iter().position(|it| *it == number + 1).unwrap();
+                    assert!(seen[key] < newest[key]);
+                    seen[key] = number + 1;
+                    *count += 1;
+                    events.take(number, None, &mut dropped);
+                } else {
+                    assert_eq!(*count, events.end);
+                }
+                let Kept::ByKey(latest) = &events.kept else {
+                    unreachable!()
+                };
+                assert!(latest.lost.len() <= max_keys && latest.newest.len() <= max_keys);
+                assert_eq!(latest.keys.len(), latest.lost.len() + latest.newest.len());
+                assert_eq!(latest.lost.len(), latest.lost_order.len());
+            }
+            // One that leaves has not to be told.
+            for key in 0..KEYS {
+                let entry = Entry::new(Arc::new(key), members.len(), std::iter::empty());
+                events.add(&ConflationKey::new(key), entry, &mut dropped);
+            }
+            for (reader, ..) in &members {
+                events.leave(reader, None, &mut dropped);
+            }
+            let Kept::ByKey(latest) = &events.kept else {
+                unreachable!()
+            };
+            let left = [latest.keys.len(), latest.lost.len(), latest.newest.len()];
+            assert_eq!(left, [0; 3]);
         }
     }
 }

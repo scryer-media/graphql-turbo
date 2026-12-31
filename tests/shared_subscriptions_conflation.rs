@@ -1032,6 +1032,62 @@ fn long_answers_of_one_group_do_not_repeat_those_of_another() {
     assert_eq!(short.next(), None);
 }
 
+/// A subscriber is behind only if it cannot have the newest event of a key any more.
+#[test]
+fn who_can_have_the_newest_of_each_key_is_not_behind() {
+    let key = |price: &Price| price.number / 100;
+    let options = SharedOptions::new(100, Lag::End).delivery(Delivery::latest_by_key(3, key));
+    let test = Test::new(options);
+    let (mut quick, mut slow) = (test.each_kind(), test.each_kind());
+    let next =
+        |all: &mut [Subscriber; 4]| -> [i32; 4] { std::array::from_fn(|at| all[at].told().0) };
+    test.send_all([301, 101, 201]);
+    assert_eq!(next(&mut quick), [301; 4]);
+    test.send_all([102]);
+    assert_eq!(next(&mut quick), [102; 4]);
+    // The quick ones wait for 201 when that is let go of, and then there is 202. The place for
+    // it is that of 102, which only the slow ones have yet to get.
+    test.send_all([401, 501, 202]);
+    for one in &mut quick {
+        assert_eq!(one.numbers(), [202, 401, 501]);
+    }
+    for one in &mut slow {
+        let json = one.json();
+        let code = &json["errors"][0]["extensions"]["code"];
+        assert_eq!(*code, "SUBSCRIPTION_LAGGED");
+        assert!(one.is_over());
+    }
+}
+
+#[test]
+fn the_notice_has_the_cause_of_each_event() {
+    let test = Test::new(by_key(2).report_skipped());
+    let mut all = test.each_kind();
+    test.send_all([101, 201, 202, 203, 301]);
+    for one in &mut all {
+        assert_eq!(one.told(), told(203, &[("LAGGED", 1), ("CONFLATED", 2)]));
+        assert_eq!(one.told(), told(301, &[]));
+    }
+    let stats = test.prices.stats();
+    assert_eq!((stats.events_lagged, stats.events_conflated), (2, 4));
+    // Of a key that comes again there is a newer event.
+    test.send_all([401, 501, 601, 402]);
+    for one in &mut all {
+        assert_eq!(one.told(), told(601, &[("LAGGED", 1), ("CONFLATED", 1)]));
+        assert_eq!(one.told(), told(402, &[]));
+    }
+    // So there is if the older one was in the line, where the key keeps its place.
+    test.send_all([101, 201]);
+    for one in &mut all {
+        assert_eq!(one.told(), told(101, &[]));
+    }
+    test.send_all([301, 401, 202]);
+    for one in &mut all {
+        assert_eq!(one.told(), told(202, &[("LAGGED", 1), ("CONFLATED", 1)]));
+        assert_eq!(one.told(), told(401, &[]));
+    }
+}
+
 #[test]
 fn nothing_is_kept_for_those_who_left() {
     for options in [

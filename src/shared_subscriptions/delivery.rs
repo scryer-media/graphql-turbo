@@ -62,12 +62,15 @@ impl<T: Send + Sync + 'static> Delivery<T> {
     /// no longer kept.
     ///
     /// A topic keeps the events of up to `max_keys` keys that some subscriber has yet to take;
-    /// 0 is 1. If there is one more, the event that was sent the longest ago is no longer kept,
-    /// and [`Lag`](super::Lag) says what becomes of a subscriber that needed it. The capacity of
-    /// the hub is nothing to it. No memory is reserved.
+    /// 0 is 1. If there is one more, the event that was sent the longest ago is no longer kept.
+    /// A subscriber that needed it is behind, unless there is a newer event of that key when it
+    /// comes to it: then it gets that one and has missed nothing but what was replaced. What
+    /// becomes of one that is behind says [`Lag`](super::Lag). The capacity of the hub is nothing
+    /// to it. No memory is reserved.
     ///
     /// This is what `max_keys` is multiplied with. A topic has the key, the event and some 200
-    /// bytes for each of them, and 130 bytes more with
+    /// bytes for each of them, some 150 bytes for up to as many keys again whose event is no
+    /// longer kept and that some subscriber waits for, and 130 bytes more with
     /// [`min_interval`](super::SharedOptions::min_interval). There are up to
     /// [`max_topics`](super::SharedOptions::max_topics) topics. A subscriber that keeps up has
     /// nothing. One that is behind has some 30 bytes for each key that waits for it, so 1,000
@@ -202,13 +205,19 @@ impl Line {
         Some(key)
     }
 
-    /// Lets go of the keys that the topic has no event of any more, and says how many.
-    pub(super) fn retain(&mut self, is_there: impl Fn(u64) -> bool) -> u64 {
-        let len = self.queue.len();
-        self.queue.retain(|key| is_there(*key));
+    /// Lets go of the keys that the topic has no event of any more, and says which.
+    pub(super) fn retain(&mut self, is_there: impl Fn(u64) -> bool) -> Vec<u64> {
+        let mut gone = Vec::new();
+        self.queue.retain(|key| {
+            let is_there = is_there(*key);
+            if !is_there {
+                gone.push(*key);
+            }
+            is_there
+        });
         self.keys.retain(|key| is_there(*key));
         self.give_back();
-        (len - self.queue.len()) as u64
+        gone
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -412,8 +421,8 @@ mod tests {
         for key in 0..10 {
             line.offer(key);
         }
-        assert_eq!(line.retain(|key| key % 3 == 0), 6);
-        assert_eq!(line.retain(|_| true), 0);
+        assert_eq!(line.retain(|key| key % 3 == 0), [1, 2, 4, 5, 7, 8]);
+        assert!(line.retain(|_| true).is_empty());
         // One that is gone can come again.
         assert!(line.offer(1));
         assert_eq!(take_all(&mut line), [0, 3, 6, 9, 1]);
@@ -442,7 +451,7 @@ mod tests {
             assert!(memory(&line)[1] < 50);
         }
         (0..5_000).for_each(|key| assert!(line.offer(key)));
-        assert_eq!(line.retain(|key| key < 10), 4_990);
+        assert_eq!(line.retain(|key| key < 10).len(), 4_990);
         assert!(memory(&line).iter().all(|room| *room < 100));
     }
 

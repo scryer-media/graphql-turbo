@@ -380,7 +380,8 @@ pub struct SharedStats {
     /// If not, there are too many groups or scopes.
     pub members_alone: usize,
     /// How many events were not there any more when a subscriber came to them, counted for
-    /// each subscriber since the hub was made. See [`Lag`].
+    /// each subscriber since the hub was made. See [`Lag`]. With [`Delivery::latest_by_key`]
+    /// these are only the newest ones of a key.
     pub events_lagged: u64,
     /// How many events were not sent to a subscriber as a newer one had come before it was
     /// ready for them, counted for each subscriber since the hub was made. See [`Delivery`].

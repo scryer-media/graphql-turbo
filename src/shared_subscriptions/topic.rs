@@ -990,7 +990,10 @@ impl Joined {
         let state = &mut *state;
         let settings = &self.topic.settings;
         let mut gap = Gap::default();
-        let number = state.events.next(&mut self.reader, &mut gap);
+        let number = {
+            let events = &mut state.events;
+            events.next(&mut self.reader, &mut gap, &mut after.dropped)
+        };
         if gap != Gap::default() {
             let counts = &settings.counts;
             counts.lagged.fetch_add(gap.lagged, Ordering::Relaxed);
