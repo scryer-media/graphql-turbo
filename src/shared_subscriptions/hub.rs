@@ -18,9 +18,10 @@ use std::{
 
 use super::{
     SharedStream,
+    answers::Budget,
     delivery::Delivery,
     resolution::Spawner,
-    topic::{Closed, Counts, DataFactory, Refused, ScopeValue, Settings, Topic, Topics},
+    topic::{Closed, DataFactory, Refused, ScopeValue, Settings, Topic, Topics},
 };
 use crate::{
     Data, ServerError,
@@ -55,6 +56,7 @@ pub struct SharedOptions<T> {
     distinct: bool,
     report_skipped: bool,
     max_bytes: usize,
+    max_total_bytes: Option<usize>,
     max_groups: usize,
     max_scopes: usize,
     max_topics: usize,
@@ -78,6 +80,7 @@ impl<T> SharedOptions<T> {
             distinct: false,
             report_skipped: false,
             max_bytes: 64 * 1024 * 1024,
+            max_total_bytes: None,
             max_groups: 64,
             max_scopes: 10_000,
             max_topics: 10_000,
@@ -138,9 +141,11 @@ impl<T> SharedOptions<T> {
     /// has asked for by their numbers or times always differ.
     ///
     /// For this a subscriber keeps a link to the answer that it was sent last, which is there
-    /// once for a group, and that of up to `max_keys` keys. The answers that are kept for this
-    /// have at most [`max_bytes`](Self::max_bytes) bytes together, beside those that wait. After
-    /// one for which there is no room, the next is sent in any case.
+    /// once for a group, and that of up to `max_keys` keys. These answers, and 150 bytes for each
+    /// key, count for [`max_total_bytes`](Self::max_total_bytes), and one subscriber has at most
+    /// [`max_bytes`](Self::max_bytes) of them. After an answer for which there is no room, the
+    /// next is sent in any case. What others remember does not change that for as long as there
+    /// is some left.
     ///
     /// **Each field that returns a stream of the hub needs `#[graphql(shared)]` with this**, or
     /// `SubscriptionField::shared` of a dynamic schema. It holds there also if the subscriber
@@ -195,8 +200,29 @@ impl<T> SharedOptions<T> {
     /// oldest answer. With `n` groups, one that has no more than an `n`th of the room loses
     /// none, whatever the others ask for. An answer that is longer than all of the room is given
     /// to those who wait for it, and not kept.
+    ///
+    /// All topics together have at most [`max_total_bytes`](Self::max_total_bytes).
     pub const fn max_bytes(mut self, bytes: usize) -> Self {
         self.max_bytes = bytes;
+        self
+    }
+
+    /// How long the answers may be that all topics of a hub keep, with those that subscribers
+    /// remember for [`distinct`](Self::distinct), in bytes of JSON. An answer that is there for
+    /// both counts twice. The default is four times [`max_bytes`](Self::max_bytes), so 256 MiB
+    /// unless that is set. No memory is reserved.
+    ///
+    /// No topic, and no subscriber with what it remembers, has more than what is left over. So
+    /// the one with the most has half of this at most, two have a third each, and there is
+    /// always some room for others. Who would have more lets go of its own answers, as with
+    /// [`max_bytes`](Self::max_bytes). [`SharedStats::answer_bytes`] says how much there is, and
+    /// [`SharedStats::answers_refused`] how often there was no room.
+    ///
+    /// An answer that is being sent, or that a subscriber waits for, does not count: that is
+    /// bounded by the limits of each connection. Nor do the events themselves, which are the
+    /// application's.
+    pub const fn max_total_bytes(mut self, bytes: usize) -> Self {
+        self.max_total_bytes = Some(bytes);
         self
     }
 
@@ -230,6 +256,11 @@ impl<T> SharedOptions<T> {
     /// many topics, rounded up, or in 16 if that is more, makes no other one: there its
     /// subscriptions to a field with `#[graphql(shared)]` fail with the same code. It can still go
     /// to any where somebody else is. What it has left does not count.
+    ///
+    /// The events of all these topics can be there at once: up to the capacity in each, or up to
+    /// `max_keys` with [`Delivery::latest_by_key`]. Only the answers have a bound for all of the
+    /// hub, see [`max_total_bytes`](Self::max_total_bytes). So for long events, or for many keys,
+    /// this is the number to set.
     pub const fn max_topics(mut self, topics: usize) -> Self {
         self.max_topics = topics;
         self
@@ -257,7 +288,13 @@ impl<T> SharedOptions<T> {
         self
     }
 
+    fn total_bytes(&self) -> usize {
+        self.max_total_bytes
+            .unwrap_or_else(|| self.max_bytes.saturating_mul(4))
+    }
+
     fn settings(self, spawner: Spawner, timer: Arc<dyn Timer>) -> (Settings, usize) {
+        let budget = Budget::new(self.total_bytes());
         let settings = Settings {
             capacity: self.capacity,
             lag: self.lag,
@@ -267,6 +304,7 @@ impl<T> SharedOptions<T> {
             distinct: self.distinct,
             notice: self.report_skipped,
             max_bytes: self.max_bytes,
+            budget,
             max_groups: self.max_groups,
             max_scopes: self.max_scopes,
             counts: Arc::default(),
@@ -300,6 +338,7 @@ impl<T> Debug for SharedOptions<T> {
             .field("distinct", &self.distinct)
             .field("report_skipped", &self.report_skipped)
             .field("max_bytes", &self.max_bytes)
+            .field("max_total_bytes", &self.total_bytes())
             .field("max_groups", &self.max_groups)
             .field("max_scopes", &self.max_scopes)
             .field("max_topics", &self.max_topics)
@@ -349,10 +388,16 @@ pub struct SharedStats {
     /// How many events were replaced by a newer one within an interval, before they were sent
     /// to anybody. Each is counted once. See [`SharedOptions::min_interval`].
     pub events_paced: u64,
+    /// How long the answers are that count for [`SharedOptions::max_total_bytes`].
+    pub answer_bytes: usize,
+    /// How often there was no room for an answer since the hub was made: it was not kept for
+    /// slow subscribers, or a subscriber does not remember it for [`SharedOptions::distinct`]. If
+    /// this goes up, events are resolved more than once, or an answer is sent that is the same.
+    pub answers_refused: u64,
 }
 
 impl SharedStats {
-    fn new(counts: &Counts) -> Self {
+    fn new(Settings { counts, budget, .. }: &Settings) -> Self {
         let of = |count: &AtomicUsize| count.load(Ordering::Relaxed);
         Self {
             topics: of(&counts.topics),
@@ -362,6 +407,8 @@ impl SharedStats {
             events_lagged: counts.lagged.load(Ordering::Relaxed),
             events_conflated: counts.conflated.load(Ordering::Relaxed),
             events_paced: counts.paced.load(Ordering::Relaxed),
+            answer_bytes: budget.bytes(),
+            answers_refused: budget.refused(),
         }
     }
 }
@@ -475,7 +522,7 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
     /// How many subscribers and groups there are.
     #[must_use]
     pub fn stats(&self) -> SharedStats {
-        SharedStats::new(self.hub.0.counts())
+        SharedStats::new(self.hub.0.settings())
     }
 
     /// Subscribes. All subscribers that ask for the same have their answers together.
@@ -604,7 +651,7 @@ where
     /// How many subscribers, groups and topics there are.
     #[must_use]
     pub fn stats(&self) -> SharedStats {
-        SharedStats::new(self.topics.0.counts())
+        SharedStats::new(self.topics.0.settings())
     }
 
     /// Subscribes to a key. All subscribers that ask for the same have their answers together.

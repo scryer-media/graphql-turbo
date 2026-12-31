@@ -29,8 +29,8 @@ use crate::{
     resolver_utils::{Told, pin},
     response_stream::send,
     shared_subscriptions::{
-        self, AnyEvent, Budget, ConflationKey, DataFactory, Distinct, GroupKey, Member, Next,
-        NotShared, PerSubscriberCause, Remembered, Resolve, ScopeValue, Skipped, Taken, Work,
+        self, AnyEvent, ConflationKey, DataFactory, Distinct, GroupKey, Member, Next, NotShared,
+        PerSubscriberCause, Remembered, Resolve, ScopeValue, Share, Skipped, Taken, Work,
     },
     validation::Limits,
 };
@@ -41,9 +41,9 @@ pub(crate) struct Payload {
     data: Value,
     errors: Vec<ServerError>,
     counters: Counters,
-    /// The room that it has among the answers that subscribers remember, or `None` if there
-    /// was none.
-    remembered: OnceLock<Option<Remembered>>,
+    /// The room that it has among the answers that subscribers remember. It is that of the first
+    /// one which has any.
+    remembered: OnceLock<Remembered>,
 }
 
 impl shared_subscriptions::Answer for Payload {
@@ -55,9 +55,14 @@ impl shared_subscriptions::Answer for Payload {
         self.data.is_same_text(&other.data)
     }
 
-    fn remember(&self, budget: &Arc<Budget>) -> bool {
-        let remember = || budget.remember(self.data.json_len());
-        self.remembered.get_or_init(remember).is_some()
+    fn remember(&self, share: &Arc<Share>) -> bool {
+        if self.remembered.get().is_some() {
+            return true;
+        }
+        let remembered = share.remember(self.data.json_len());
+        // If another one was faster, the room that is not needed is given back.
+        remembered
+            .is_some_and(|it| self.remembered.set(it).is_ok() || self.remembered.get().is_some())
     }
 }
 

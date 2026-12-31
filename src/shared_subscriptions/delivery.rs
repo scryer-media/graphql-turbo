@@ -13,13 +13,13 @@ use std::{
     fmt::{self, Debug, Formatter},
     hash::Hash,
     marker::PhantomData,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
 };
 
-use super::pace::{ConflationKey, KeyOf};
+use super::{
+    answers::{Remembered, Share},
+    pace::{ConflationKey, KeyOf},
+};
 use crate::hash::{HashMap, HashSet};
 
 /// Which events a subscriber gets that is slower than they are sent, see
@@ -65,6 +65,15 @@ impl<T: Send + Sync + 'static> Delivery<T> {
     /// 0 is 1. If there is one more, the event that was sent the longest ago is no longer kept,
     /// and [`Lag`](super::Lag) says what becomes of a subscriber that needed it. The capacity of
     /// the hub is nothing to it. No memory is reserved.
+    ///
+    /// This is what `max_keys` is multiplied with. A topic has the key, the event and some 200
+    /// bytes for each of them, and 130 bytes more with
+    /// [`min_interval`](super::SharedOptions::min_interval). There are up to
+    /// [`max_topics`](super::SharedOptions::max_topics) topics. A subscriber that keeps up has
+    /// nothing. One that is behind has some 30 bytes for each key that waits for it, so 1,000
+    /// keys take 30 kB of it at most, and 10,000 such subscribers 300 MB. What
+    /// [`distinct`](super::SharedOptions::distinct) takes for the keys has a bound for all of the
+    /// hub, see [`max_total_bytes`](super::SharedOptions::max_total_bytes).
     ///
     /// The function is called once for each event that is sent, however many subscribers there
     /// are, and not at all if there are none and the hub has no
@@ -222,45 +231,6 @@ impl Line {
     }
 }
 
-/// How long the answers are together that the subscribers of a topic remember.
-pub(crate) struct Budget {
-    bytes: AtomicUsize,
-    max: usize,
-}
-
-/// A part of a [`Budget`], for as long as an answer is there.
-pub(crate) struct Remembered {
-    budget: Arc<Budget>,
-    bytes: usize,
-}
-
-impl Budget {
-    pub(super) fn new(max: usize) -> Arc<Self> {
-        Arc::new(Self {
-            bytes: AtomicUsize::new(0),
-            max,
-        })
-    }
-
-    /// `None` if there is no room for as many.
-    pub(crate) fn remember(self: &Arc<Self>, bytes: usize) -> Option<Remembered> {
-        let more = |now: usize| now.checked_add(bytes).filter(|now| *now <= self.max);
-        let room = self
-            .bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, more);
-        room.ok().map(|_| Remembered {
-            budget: self.clone(),
-            bytes,
-        })
-    }
-}
-
-impl Drop for Remembered {
-    fn drop(&mut self) {
-        self.budget.bytes.fetch_sub(self.bytes, Ordering::Relaxed);
-    }
-}
-
 /// What an event came to, as [`Distinct`] sees it.
 pub(crate) trait Answer {
     /// Whether it has errors.
@@ -270,7 +240,7 @@ pub(crate) trait Answer {
     fn is_same(&self, other: &Self) -> bool;
 
     /// Takes room for it, once for all who remember it. `false` if there is none.
-    fn remember(&self, budget: &Arc<Budget>) -> bool;
+    fn remember(&self, share: &Arc<Share>) -> bool;
 }
 
 /// The answers that a subscriber was sent last, so that it does not get the same again.
@@ -283,15 +253,19 @@ pub(crate) trait Answer {
 ///
 /// For [`Delivery::LatestByKey`] it knows the last answer of each key, for as many keys as may
 /// wait. If there are more, it forgets the one that was sent the longest ago, whose next answer
-/// is then sent in any case. So is the next one after an answer that the [`Budget`] has no room
-/// for.
+/// is then sent in any case. So is the next one after an answer that the [`Share`] has no room
+/// for. That counts an answer once, for the first subscriber that remembers it, and what a key
+/// takes for each of them.
 pub(crate) struct Distinct<P> {
     /// For the events without a key.
     last: Option<Arc<P>>,
     by_key: Option<Box<LastByKey<P>>>,
     max_keys: usize,
-    budget: Arc<Budget>,
+    share: Arc<Share>,
 }
+
+/// What a key takes, with its places in the two maps and what these have in reserve.
+const KEY: usize = 150;
 
 struct LastByKey<P> {
     sent: HashMap<ConflationKey, Sent<P>>,
@@ -303,15 +277,16 @@ struct LastByKey<P> {
 struct Sent<P> {
     time: u64,
     answer: Arc<P>,
+    _room: Remembered,
 }
 
 impl<P: Answer> Distinct<P> {
-    pub(super) const fn new(max_keys: usize, budget: Arc<Budget>) -> Self {
+    pub(super) const fn new(max_keys: usize, share: Arc<Share>) -> Self {
         Self {
             last: None,
             by_key: None,
             max_keys,
-            budget,
+            share,
         }
     }
 
@@ -331,11 +306,14 @@ impl<P: Answer> Distinct<P> {
             return false;
         }
         self.forget(key);
-        if answer.has_errors() || !answer.remember(&self.budget) {
+        if answer.has_errors() || !answer.remember(&self.share) {
             return true;
         }
         let Some(key) = key else {
             self.last = Some(answer.clone());
+            return true;
+        };
+        let Some(room) = self.share.remember(KEY) else {
             return true;
         };
         let by_key = self.by_key.get_or_insert_with(|| {
@@ -345,7 +323,7 @@ impl<P: Answer> Distinct<P> {
                 time: 0,
             })
         });
-        by_key.add(key, answer, self.max_keys);
+        by_key.add(key, answer, room, self.max_keys);
         true
     }
 
@@ -370,7 +348,7 @@ fn is_known<P: Answer>(last: Option<&Arc<P>>, answer: &Arc<P>) -> bool {
 
 impl<P> LastByKey<P> {
     /// For a key that it does not know.
-    fn add(&mut self, key: &ConflationKey, answer: &Arc<P>, max: usize) {
+    fn add(&mut self, key: &ConflationKey, answer: &Arc<P>, room: Remembered, max: usize) {
         if self.sent.len() >= max
             && let Some((_, oldest)) = self.by_time.pop_first()
         {
@@ -381,6 +359,7 @@ impl<P> LastByKey<P> {
         let sent = Sent {
             time: self.time,
             answer: answer.clone(),
+            _room: room,
         };
         self.by_time.insert(self.time, key.clone());
         self.sent.insert(key.clone(), sent);
@@ -391,7 +370,7 @@ impl<P> LastByKey<P> {
 mod tests {
     use std::sync::OnceLock;
 
-    use super::*;
+    use super::{super::answers::Budget, *};
 
     fn take_all(line: &mut Line) -> Vec<u64> {
         std::iter::from_fn(|| line.take()).collect()
@@ -470,7 +449,7 @@ mod tests {
     struct Said {
         text: &'static str,
         is_error: bool,
-        remembered: OnceLock<Option<Remembered>>,
+        remembered: OnceLock<Remembered>,
     }
 
     impl Answer for Said {
@@ -482,9 +461,12 @@ mod tests {
             self.text == other.text
         }
 
-        fn remember(&self, budget: &Arc<Budget>) -> bool {
-            let remember = || budget.remember(self.text.len());
-            self.remembered.get_or_init(remember).is_some()
+        fn remember(&self, share: &Arc<Share>) -> bool {
+            if self.remembered.get().is_some() {
+                return true;
+            }
+            let remembered = share.remember(self.text.len());
+            remembered.is_some_and(|it| self.remembered.set(it).is_ok())
         }
     }
 
@@ -497,7 +479,7 @@ mod tests {
     }
 
     fn distinct(max_keys: usize) -> Distinct<Said> {
-        Distinct::new(max_keys, Budget::new(1_000))
+        Distinct::new(max_keys, Share::new(&Budget::new(10_000), 5_000))
     }
 
     #[test]
@@ -573,24 +555,41 @@ mod tests {
     /// An answer counts once, however many remember it, and for as long as one does.
     #[test]
     fn what_there_is_no_room_for_is_sent_again() {
-        let budget = Budget::new(5);
-        let mut all = [(); 2].map(|()| Distinct::new(1, budget.clone()));
+        let budget = Budget::new(1_000);
+        let mut all = [(); 2].map(|()| Distinct::new(1, Share::new(&budget, 5)));
         let four = said("four");
         assert!(all.iter_mut().all(|one| one.changed(None, &four)));
-        assert_eq!(budget.bytes.load(Ordering::Relaxed), 4);
+        assert_eq!(budget.bytes(), 4);
         assert!(!all.iter_mut().any(|one| one.changed(None, &said("four"))));
         let [one, other] = &mut all;
-        // The other one still has the first, so there is room for one more byte.
+        // The first one is there for as long as the other one has it, so there is room for one
+        // more byte.
         assert!(one.changed(None, &said("2+")));
         assert!(one.changed(None, &said("2+")));
         assert!(one.changed(None, &said("1")));
         assert!(!one.changed(None, &said("1")));
         drop(four);
-        assert!(other.changed(None, &said("3++")));
-        assert!(!other.changed(None, &said("3++")));
-        assert_eq!(budget.bytes.load(Ordering::Relaxed), 4);
+        // It costs the other one nothing.
+        assert!(other.changed(None, &said("3++++")));
+        assert!(!other.changed(None, &said("3++++")));
+        assert_eq!(budget.bytes(), 6);
         drop(all);
-        assert_eq!(budget.bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(budget.bytes(), 0);
+        assert_eq!(budget.refused(), 2);
+
+        // One that has no room for it leaves it to one that has.
+        let mut all = [1, 5].map(|max| Distinct::new(1, Share::new(&budget, max)));
+        let four = said("four");
+        assert!(all.iter_mut().all(|one| one.changed(None, &four)));
+        let same: Vec<_> = all.iter_mut().map(|one| one.changed(None, &four)).collect();
+        assert_eq!(same, [true, false]);
+
+        // The keys take some too.
+        let mut one = Distinct::new(100, Share::new(&budget, 2 * KEY + 10));
+        for (key, is_sent) in [(1, true), (2, true), (3, true), (2, false), (3, true)] {
+            let key = ConflationKey::new(key);
+            assert_eq!(one.changed(Some(&key), &said("same")), is_sent);
+        }
     }
 
     #[test]

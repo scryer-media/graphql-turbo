@@ -191,9 +191,9 @@
 //! A topic keeps an event until all subscribers have taken it, and at most as many as its
 //! capacity. A subscriber for whom an event is no longer kept is behind, see [`Lag`]. The
 //! answers that the topic keeps with the events have at most [`SharedOptions::max_bytes`] bytes
-//! together. If they are longer, answers go and the events stay: what a slow subscriber still
-//! needs is resolved once more. So the long answers of one group, or of one scope, cost another
-//! one nothing.
+//! together, and those of all topics [`SharedOptions::max_total_bytes`]. If they are longer,
+//! answers go and the events stay: what a slow subscriber still needs is resolved once more. So
+//! the long answers of one group, or of one scope, cost another one nothing.
 //!
 //! What a client can have resolved at once does not grow with the groups that it makes. The work
 //! for a group has the limits of the schema for one request, and does not count with the other
@@ -225,7 +225,9 @@ mod resolution;
 mod topic;
 
 #[cfg(feature = "resolvers")]
-pub(crate) use delivery::{Answer, Budget, Distinct, Remembered};
+pub(crate) use answers::{Remembered, Share};
+#[cfg(feature = "resolvers")]
+pub(crate) use delivery::{Answer, Distinct};
 #[cfg(feature = "resolvers")]
 pub use delivery::{ByKey, Delivery};
 #[cfg(feature = "resolvers")]

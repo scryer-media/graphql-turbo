@@ -226,7 +226,7 @@ struct Newest {
 }
 
 impl Events {
-    pub(super) fn new(mode: &Mode, capacity: usize, max_bytes: usize, replay: bool) -> Self {
+    pub(super) fn new(mode: &Mode, capacity: usize, answers: Answers, replay: bool) -> Self {
         let in_order = |capacity, only_latest| Kept::InOrder {
             entries: VecDeque::new(),
             capacity,
@@ -234,7 +234,7 @@ impl Events {
         };
         Self {
             end: 0,
-            answers: Answers::new(max_bytes),
+            answers,
             replay,
             kept: match mode {
                 Mode::Every => in_order(capacity, false),

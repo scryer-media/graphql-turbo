@@ -1127,6 +1127,39 @@ fn long_answers_take_nothing_from_others() {
     }
 }
 
+/// All topics of a hub have a bound together, and nothing is left when they are gone.
+#[test]
+fn the_answers_of_all_topics_have_a_bound() {
+    let options = SharedOptions::new(8, Lag::End)
+        .max_bytes(4_000)
+        .max_total_bytes(9_000);
+    let test = Test::with(options, |schema| schema);
+    let query = |id| format!("subscription {{ topic(id: {id}) {{ text }} }}");
+    let subscribe = || Vec::from_iter((1..=10).map(|id| test.subscribe(query(id))));
+    let (mut fast, mut slow) = (subscribe(), subscribe());
+    let stats = || test.hubs.topics.stats();
+    for id in 1..=10 {
+        for _ in 0..8 {
+            let job = Job {
+                text: 1_000,
+                ..test.job(id)
+            };
+            test.hubs.topics.send(&id, job).unwrap();
+            assert!(poll(&mut fast[id as usize - 1]).is_some());
+            assert!(stats().answer_bytes <= 9_000);
+        }
+    }
+    // Two topics have three answers each, and the third one has one: no more than is left.
+    assert!((7_000..8_000).contains(&stats().answer_bytes));
+    assert!(stats().answers_refused > 0);
+    for responses in &mut slow {
+        for _ in 0..8 {
+            assert_eq!(poll(responses).unwrap().errors, []);
+        }
+    }
+    assert_eq!((stats().events_lagged, stats().answer_bytes), (0, 0));
+}
+
 /// One answer that has more than the bound takes no other one with it, of any event.
 #[test]
 fn an_answer_that_is_too_long_alone_takes_nothing() {

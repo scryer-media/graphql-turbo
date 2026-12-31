@@ -20,8 +20,9 @@ use std::{
 
 use super::{
     Lag,
+    answers::{Answers, Budget, Share},
     clients::{Charge, Client, Clients},
-    delivery::{Answer as _, Budget, Distinct, Mode},
+    delivery::{Answer as _, Distinct, Mode},
     drive::{Drive, Pacing, Wake},
     events::{Dropped, Entry, Events, Gap, Outcome, Reader},
     pace::{ConflationKey, Due, KeyOf, Paced, SkipCause, Skipped},
@@ -89,6 +90,8 @@ pub(super) struct Settings {
     pub(super) notice: bool,
     /// Of the answers that are kept with the events.
     pub(super) max_bytes: usize,
+    /// For these and what subscribers remember, in all topics.
+    pub(super) budget: Arc<Budget>,
     /// In a scope.
     pub(super) max_groups: usize,
     /// That have groups.
@@ -361,10 +364,11 @@ impl After {
 impl State {
     fn new(settings: &Settings) -> Self {
         let mode = &settings.mode;
+        let answers = Answers::new(settings.max_bytes, settings.budget.clone());
         let pacing = |interval| Box::new(Pacing::new(interval, mode.max_keys()));
         Self {
             life: Life::Open,
-            events: Events::new(mode, settings.capacity, settings.max_bytes, settings.replay),
+            events: Events::new(mode, settings.capacity, answers, settings.replay),
             pacing: settings.min_interval.map(pacing),
             places: Vec::new(),
             free: Vec::new(),
@@ -564,8 +568,6 @@ pub(crate) struct Topic {
     settings: Settings,
     /// For one of several topics.
     among: Option<Among>,
-    /// What there is room for of the answers that members remember, if they do.
-    remembered: Option<Arc<Budget>>,
 }
 
 /// What a topic is among.
@@ -609,14 +611,13 @@ impl Topic {
     pub(super) fn new(settings: Settings, among: Option<Among>) -> Self {
         Self {
             state: Mutex::new(State::new(&settings)),
-            remembered: settings.distinct.then(|| Budget::new(settings.max_bytes)),
             settings,
             among,
         }
     }
 
-    pub(super) fn counts(&self) -> &Counts {
-        &self.settings.counts
+    pub(super) const fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// The state is whole wherever something else could panic.
@@ -876,9 +877,14 @@ impl Member {
         let MemberState::In(Joined { topic, .. }) = &self.0 else {
             return None;
         };
-        let budget = topic.remembered.as_ref()?;
-        let max_keys = topic.settings.mode.max_keys();
-        Some(Distinct::new(max_keys, budget.clone()))
+        let Settings {
+            mode,
+            max_bytes,
+            budget,
+            distinct,
+            ..
+        } = &topic.settings;
+        distinct.then(|| Distinct::new(mode.max_keys(), Share::new(budget, *max_bytes)))
     }
 
     /// What the member was not sent, if it is to be told. It is up to the caller to start anew
@@ -1196,8 +1202,8 @@ struct Full;
 pub(super) struct Closed;
 
 impl<K> Topics<K> {
-    pub(super) fn counts(&self) -> &Counts {
-        &self.settings.counts
+    pub(super) const fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     pub(super) fn new(settings: Settings, max_topics: usize) -> Self {

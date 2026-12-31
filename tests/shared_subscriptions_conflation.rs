@@ -1018,6 +1018,20 @@ fn the_oldest_answers_go_if_they_are_too_long() {
     assert_eq!(test.prices.stats().events_lagged, 0);
 }
 
+/// What one subscriber remembers of its answers does not make another one forget its own.
+#[test]
+fn long_answers_of_one_group_do_not_repeat_those_of_another() {
+    let test = Test::new(every().max_bytes(200).distinct());
+    let mut long = test.subscribe("subscription { price { number a: text b: text } }");
+    let mut short = test.subscribe("subscription { price { text } }");
+    test.send(1);
+    assert!(long.next().is_some());
+    assert!(short.next().is_some());
+    test.send(2);
+    assert!(long.next().is_some());
+    assert_eq!(short.next(), None);
+}
+
 #[test]
 fn nothing_is_kept_for_those_who_left() {
     for options in [
