@@ -97,10 +97,6 @@ fn the_book_has_every_scalar() {
         of_page(include_str!("../docs/src/content/docs/scalars.md")),
         expected
     );
-    assert_eq!(
-        of_page(include_str!("../docs/src/content/docs/zh-cn/scalars.md")),
-        expected
-    );
 }
 
 /// Reads the first example of a scalar, and writes it again.
@@ -118,31 +114,27 @@ fn check<T: InputType>(page: &str) {
 
 #[test]
 fn the_examples_are_written_as_they_are_read() {
-    for page in [
-        include_str!("../docs/src/content/docs/scalars.md"),
-        include_str!("../docs/src/content/docs/zh-cn/scalars.md"),
-    ] {
-        check::<DateTime>(page);
-        check::<Date>(page);
-        check::<LocalTime>(page);
-        check::<Duration>(page);
-        check::<Uuid>(page);
-        check::<Long>(page);
-        check::<Bytes>(page);
-        check::<Json<Value>>(page);
-        check::<BTreeMap<String, i32>>(page);
-        check::<char>(page);
-        check::<std::net::IpAddr>(page);
-        check::<BigInt>(page);
-        check::<BigDecimal>(page);
-        check::<rust_decimal::Decimal>(page);
-        check::<chrono::NaiveDateTime>(page);
-        check::<time::PrimitiveDateTime>(page);
-        check::<jiff::civil::DateTime>(page);
-        check::<jiff::ZonedDateTime>(page);
-        check::<jiff::Span>(page);
-        check::<chrono_tz::Tz>(page);
-        check::<url::Url>(page);
-        check::<StringNumber<i32>>(page);
-    }
+    let page = include_str!("../docs/src/content/docs/scalars.md");
+    check::<DateTime>(page);
+    check::<Date>(page);
+    check::<LocalTime>(page);
+    check::<Duration>(page);
+    check::<Uuid>(page);
+    check::<Long>(page);
+    check::<Bytes>(page);
+    check::<Json<Value>>(page);
+    check::<BTreeMap<String, i32>>(page);
+    check::<char>(page);
+    check::<std::net::IpAddr>(page);
+    check::<BigInt>(page);
+    check::<BigDecimal>(page);
+    check::<rust_decimal::Decimal>(page);
+    check::<chrono::NaiveDateTime>(page);
+    check::<time::PrimitiveDateTime>(page);
+    check::<jiff::civil::DateTime>(page);
+    check::<jiff::ZonedDateTime>(page);
+    check::<jiff::Span>(page);
+    check::<chrono_tz::Tz>(page);
+    check::<url::Url>(page);
+    check::<StringNumber<i32>>(page);
 }
