@@ -83,6 +83,8 @@ pub(crate) struct BatchValues {
     held: AtomicUsize,
     /// The most that the resolvers had at once, or that one was refused.
     most: AtomicUsize,
+    /// How many the resolvers have read in all.
+    read: AtomicU32,
     /// How many the check of the variables has read.
     checked: AtomicUsize,
     /// How many the validation has read.
@@ -106,8 +108,12 @@ pub(crate) struct Counters {
     /// Fewer than this many may be read without another look at the limit. For the fields it
     /// is the most there were, and it stays at 0 in a batch.
     sure_values: AtomicUsize,
-    /// The most that a resolver was refused.
-    refused_values: AtomicUsize,
+    /// The most that a resolver was refused. It stays at the most that fits here.
+    refused_values: AtomicU32,
+    /// How many input values the resolvers have read in all, without the single ones. Those
+    /// of a batch count together. It stays at the most that fits here, and a limit that is
+    /// larger is none.
+    read_values: AtomicU32,
     /// How much memory it asked for because others like it took so much, see
     /// [`Self::takes_ahead`]. It takes no more than fits here.
     ahead: AtomicU32,

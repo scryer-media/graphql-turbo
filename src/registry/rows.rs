@@ -7,13 +7,16 @@
 //! A row borrows its texts from the table of its type, and has those of its own that are
 //! made at run time. What few rows have is in a box, which is there for those alone.
 
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 use super::{
-    CacheControl, Complexity, ComputeComplexityFn, Deprecation, MetaDirectiveInvocation,
-    MetaVisibleFn, Text, TypeIndex,
+    CacheControl, Complexity, ComputeComplexityFn, Deprecation, FederationDirective,
+    MetaDirectiveInvocation, MetaVisibleFn, Text, TypeIndex, federation_directives::List,
 };
 use crate::hash::IndexMap;
+
+#[cfg(feature = "resolvers")]
+use super::{InputGuard, InputGuardFn};
 
 /// Parts of a row or a type that are in its box, each with the function that reads it and the one
 /// that sets it. There is no box for a part that is set to what a row has without one.
@@ -74,6 +77,33 @@ macro_rules! parts {
     };
 }
 
+/// The directives of federation that a row or a type may have, which are in its box.
+macro_rules! federation_part {
+    () => {
+        #[doc(hidden)]
+        #[must_use]
+        pub fn federation(&self) -> &[FederationDirective] {
+            &self.more().federation
+        }
+
+        #[doc(hidden)] // For the macros.
+        pub fn set_federation(&mut self, directives: List<FederationDirective>) {
+            if !directives.is_empty() || self.has_more() {
+                self.more_mut().federation = directives;
+            }
+        }
+    };
+}
+
+/// Why a field may be another for each of those who ask for it.
+#[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnsharedBy {
+    Mark,
+    Guard,
+    GuardedInput,
+}
+
 /// The box of a row or a type.
 macro_rules! more {
     ($($(#[$attr:meta])* struct $More:ident for $Row:ident {
@@ -115,6 +145,9 @@ more! {
         tags: Vec<Text> = Vec::new(),
         pattern: Option<Text> = None,
         directive_invocations: Vec<MetaDirectiveInvocation> = Vec::new(),
+        #[cfg(feature = "resolvers")]
+        guard: Option<InputGuard> = None,
+        federation: List<FederationDirective> = Cow::Borrowed(&[]),
     }
 
     /// What few fields have.
@@ -132,6 +165,11 @@ more! {
         complexity: Option<Complexity> = None,
         directive_invocations: Vec<MetaDirectiveInvocation> = Vec::new(),
         requires_scopes: Vec<Text> = Vec::new(),
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        shared: bool = false,
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        unshared: Option<UnsharedBy> = None,
+        federation: List<FederationDirective> = Cow::Borrowed(&[]),
     }
 
     /// What few values of enums have.
@@ -245,6 +283,26 @@ impl MetaInputValue {
         /// Custom directive invocations
         directives directive_invocations set_directive_invocations;
     }
+
+    /// What is asked if a request gives the field of an input object.
+    #[cfg(feature = "resolvers")]
+    #[inline]
+    pub(crate) fn guard(&self) -> Option<&InputGuard> {
+        self.more().guard.as_ref()
+    }
+
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn guard_with(&mut self, guard: InputGuard) {
+        self.more_mut().guard = Some(guard);
+    }
+
+    #[cfg(feature = "resolvers")]
+    #[doc(hidden)]
+    pub fn set_guard(&mut self, guard: InputGuardFn) {
+        self.guard_with(InputGuard::Macro(guard));
+    }
+
+    federation_part!();
 }
 
 /// A field of an object or an interface.
@@ -357,6 +415,58 @@ impl MetaField {
         }
     }
 
+    /// Whether it is a subscription whose subscribers may have their answers together.
+    #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+    pub(crate) fn is_shared(&self) -> bool {
+        self.more().shared
+    }
+
+    /// It is there without the feature too, where it does nothing: the macros may have the
+    /// feature when the library of a build script has not.
+    #[doc(hidden)] // For the macros.
+    pub fn set_shared(&mut self, shared: bool) {
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        if shared {
+            self.more_mut().shared = true;
+        }
+        #[cfg(not(all(feature = "resolvers", feature = "shared-subscriptions")))]
+        let _ = shared;
+    }
+
+    /// Why the field itself is not the same for all who may ask for it, if so. See
+    /// [`Registry::unshared_by`](super::Registry::unshared_by).
+    #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+    pub(super) fn unshared_by(&self) -> Option<UnsharedBy> {
+        self.more().unshared
+    }
+
+    #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+    pub(super) fn set_unshared_by(&mut self, by: UnsharedBy) {
+        self.more_mut().unshared = Some(by);
+    }
+
+    /// It or its type is marked with `shared = false`. See [`set_shared`](Self::set_shared).
+    #[doc(hidden)] // For the macros.
+    pub fn set_unshared(&mut self, unshared: bool) {
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        if unshared {
+            self.set_unshared_by(UnsharedBy::Mark);
+        }
+        #[cfg(not(all(feature = "resolvers", feature = "shared-subscriptions")))]
+        let _ = unshared;
+    }
+
+    /// A guard is asked before it. See [`set_shared`](Self::set_shared).
+    #[doc(hidden)] // For the macros.
+    pub fn set_guarded(&mut self, guarded: bool) {
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        if guarded && self.unshared_by().is_none() {
+            self.set_unshared_by(UnsharedBy::Guard);
+        }
+        #[cfg(not(all(feature = "resolvers", feature = "shared-subscriptions")))]
+        let _ = guarded;
+    }
+
     /// The description of the field
     #[inline]
     #[must_use]
@@ -407,6 +517,8 @@ impl MetaField {
         /// when using Apollo Federation.
         texts requires_scopes set_requires_scopes;
     }
+
+    federation_part!();
 }
 
 /// A value of an enum.

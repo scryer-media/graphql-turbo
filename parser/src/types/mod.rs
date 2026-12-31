@@ -8,7 +8,7 @@
 //! [`ServiceDocument`](struct.ServiceDocument.html), representing an executable
 //! GraphQL query and a GraphQL service respectively.
 //!
-//! This follows the [June 2018 edition of the GraphQL spec](https://spec.graphql.org/October2021/).
+//! This follows the [September 2026 edition of the GraphQL spec](https://spec.graphql.org/September2026/).
 
 mod executable;
 mod items;
@@ -31,7 +31,7 @@ use crate::pos::Positioned;
 
 /// The type of an operation; `query`, `mutation` or `subscription`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#OperationType).
+/// [Reference](https://spec.graphql.org/September2026/#OperationType).
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum OperationType {
@@ -55,7 +55,7 @@ impl Display for OperationType {
 
 /// A GraphQL type, for example `String` or `[String!]!`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#Type).
+/// [Reference](https://spec.graphql.org/September2026/#Type).
 #[derive(Debug, PartialEq, Eq, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Type {
@@ -121,7 +121,7 @@ impl Display for BaseType {
 /// uses [`ConstValue`](enum.ConstValue.html) instead of
 /// [`Value`](enum.Value.html).
 ///
-/// [Reference](https://spec.graphql.org/October2021/#Directive).
+/// [Reference](https://spec.graphql.org/September2026/#Directive).
 #[derive(Debug, Clone)]
 pub struct ConstDirective {
     /// The name of the directive.
@@ -162,7 +162,7 @@ impl ConstDirective {
 
 /// A GraphQL directive, such as `@deprecated(reason: "Use the other field")`.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#Directive).
+/// [Reference](https://spec.graphql.org/September2026/#Directive).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Directive {

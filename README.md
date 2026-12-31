@@ -4,7 +4,7 @@
 
 **A high-performance GraphQL server library for Rust that follows the GraphQL specification**
 
-[Book](docs/src/content/docs/index.md) • [中文文档](docs/src/content/docs/zh-cn/index.md) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/scryer-media/graphql-turbo) • [Cargo package](https://crates.io/crates/graphql-turbo)
+[Book](docs/src/content/docs/index.md) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/scryer-media/graphql-turbo) • [Cargo package](https://crates.io/crates/graphql-turbo)
 
 [![Crates.io version](https://img.shields.io/crates/v/graphql-turbo.svg)](https://crates.io/crates/graphql-turbo)
 [![docs.rs docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://docs.rs/graphql-turbo)
@@ -69,8 +69,8 @@ graphql-turbo needs Rust 1.97.0 or later. The two examples below use these depen
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.0.0", features = ["graphiql"] }
-graphql-turbo-axum = "2.0.0"
+graphql-turbo = { version = "2.1.0", features = ["graphiql"] }
+graphql-turbo-axum = "2.1.0"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
@@ -269,8 +269,8 @@ A build with `resolvers` needs at least one of `serde_json` and `sonic-rs`. When
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.0.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
-graphql-turbo-axum = { version = "2.0.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "2.1.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
+graphql-turbo-axum = { version = "2.1.0", default-features = false, features = ["sonic-rs", "ws"] }
 axum = "0.8"
 ```
 

@@ -351,7 +351,7 @@ fn show<'a>(
         if nullable {
             return View::null().nullable();
         }
-        return wrong("internal: non-null types require a return value");
+        return View::error(Error::unwanted_null());
     } else if let TypeRef::Named(name) = ty {
         match env.types.by_name.get(&**name) {
             Some(ty) => show_named(env, ty, given),

@@ -5,9 +5,8 @@
 
 use super::{MultipartOptions, MultipartResponseOptions, RequestOptions};
 use crate::book::{
-    LANGUAGES,
     Stated::{self, Bytes, Count, Time},
-    assert_says, assert_table,
+    assert_says, assert_table, page, write,
 };
 
 fn of_requests() -> Vec<(&'static str, Stated)> {
@@ -23,6 +22,8 @@ fn of_requests() -> Vec<(&'static str, Stated)> {
         preflight_headers: _,
         accept_check: _,
         legacy_status: _,
+        statuses: _,
+        allow_head: _,
         conditional_get: _,
         credential_headers: _,
         etag_seed: _,
@@ -90,21 +91,19 @@ fn the_defaults_that_were_none_are_those_of_the_code() {
         ("RequestOptions", of_requests()),
         ("MultipartOptions", of_uploads()),
     ];
-    for language in &LANGUAGES {
-        let page = language.page("migrating_from_async_graphql.md");
-        let mut seen = 0;
-        for (of, options) in &options {
-            for (method, value) in options {
-                let setter = format!(" | `{of}::{method}`");
-                let stated = format!(" | {}{setter}", language.write(*value));
-                for row in page.lines().filter(|line| line.contains(&setter)) {
-                    assert!(row.contains(&stated), "{language:?} {row}");
-                    seen += 1;
-                }
+    let page = page("migrating_from_async_graphql.md");
+    let mut seen = 0;
+    for (of, options) in &options {
+        for (method, value) in options {
+            let setter = format!(" | `{of}::{method}`");
+            let stated = format!(" | {}{setter}", write(*value));
+            for row in page.lines().filter(|line| line.contains(&setter)) {
+                assert!(row.contains(&stated), "{row}");
+                seen += 1;
             }
         }
-        assert_eq!(seen, 7, "{language:?}");
     }
+    assert_eq!(seen, 7);
 }
 
 #[test]
@@ -114,53 +113,45 @@ fn the_text_about_options_has_the_numbers_of_the_code() {
     let times = MultipartResponseOptions::default();
     let keepalive = times.keepalive_interval.unwrap();
     let write = times.write_timeout.unwrap();
-    for (page, value, texts) in [
-        (
-            "query_and_mutation.md",
-            file,
-            ["A file has at most {},", "单个文件最大 {}，"],
-        ),
+    for (page, value, text) in [
+        ("query_and_mutation.md", file, "A file has at most {},"),
         (
             "query_and_mutation.md",
             Count(options.max_num_files.unwrap()),
-            ["a request at most {} files", "每个请求最多 {} 个文件"],
+            "a request at most {} files",
         ),
         (
             "query_and_mutation.md",
             Bytes(options.max_upload_size.unwrap()),
-            ["all of them together at most {}.", "所有文件合计最大 {}。"],
+            "all of them together at most {}.",
         ),
         (
             "query_and_mutation.md",
             Bytes(options.max_upload_memory.unwrap()),
-            ["have at most {} together", "总大小最大 {}。"],
+            "have at most {} together",
         ),
         (
             "integrations_to_axum.md",
             file,
-            ["a file has at most {} by default", "一个文件默认最多 {}"],
+            "a file has at most {} by default",
         ),
         (
             "integrations_to_actix_web.md",
             file,
-            ["a file has at most {} by default", "一个文件默认最多 {}"],
+            "a file has at most {} by default",
         ),
         (
             "http_requests.md",
             Time(keepalive),
-            ["When nothing was sent for {},", "如果 {}没有发送任何内容"],
+            "When nothing was sent for {},",
         ),
-        (
-            "http_requests.md",
-            Time(write),
-            ["what it is sent for {},", "如果客户端 {}没有接收"],
-        ),
+        ("http_requests.md", Time(write), "what it is sent for {},"),
         (
             "http_requests.md",
             Time(2 * write),
-            ["it is noticed after {} at most", "最多 {}就会被发现"],
+            "it is noticed after {} at most",
         ),
     ] {
-        assert_says(page, value, texts);
+        assert_says(page, value, text);
     }
 }

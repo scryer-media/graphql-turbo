@@ -11,8 +11,8 @@ use futures_util::{FutureExt, StreamExt, TryFutureExt, stream::BoxStream};
 use crate::{
     Response, ServerResult, Variables,
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextParseQuery, NextRequest,
-        NextSubscribe, TellOptions,
+        BoxFuture, EventSharing, Extension, ExtensionContext, ExtensionFactory, NextParseQuery,
+        NextRequest, NextSubscribe, TellOptions,
     },
     parser::types::{ExecutableDocument, OperationType, Selection},
 };
@@ -62,6 +62,10 @@ impl ExtensionFactory for Logger {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(LoggerExtension(TellOptions::new()))
     }
+
+    fn event_sharing(&self) -> EventSharing {
+        ExtensionFactory::event_sharing(&LoggerExtension(TellOptions::new()))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +74,10 @@ struct LoggerExtension(TellOptions);
 impl ExtensionFactory for LoggerExtension {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(*self)
+    }
+
+    fn event_sharing(&self) -> EventSharing {
+        EventSharing::WithoutResolve
     }
 }
 

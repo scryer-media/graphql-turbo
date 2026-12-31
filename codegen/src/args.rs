@@ -8,9 +8,12 @@ use quote::format_ident;
 use syn::{Expr, GenericParam, Generics, Ident, Lit, LitBool, LitStr, Meta, Path, Type};
 
 use crate::{
+    Mode,
     attrs::{Data, Error, Fields, FromMeta, Ignored, NestedMeta, Result, attributes, read_choice},
     case,
+    federation::{self, Federation, ListSize},
     item::{self, Docs, Item, Ty},
+    utils::Text,
     validators::Validators,
 };
 
@@ -110,6 +113,7 @@ attributes! {
     }
     one {
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         bounds: GenericParamList,
     }
 }
@@ -142,6 +146,50 @@ impl FromMeta for Deprecation {
                 reason: Some(str.value()),
             }),
             _ => Err(Error::unexpected_lit(value)),
+        }
+    }
+}
+
+/// Whether an object or a field of one says with `shared = false` that it is not the same for
+/// all subscribers. It is so by default, and nothing says that it is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unshared(pub bool);
+
+impl FromMeta for Unshared {
+    fn from_word() -> Result<Self> {
+        Self::from_bool(true)
+    }
+
+    fn from_bool(shared: bool) -> Result<Self> {
+        match shared {
+            true => Err(Error::list(
+                "`shared` is for a field of a `#[Subscription]`. An object or a field of one can \
+                 only have `shared = false`",
+            )),
+            false => Ok(Unshared(true)),
+        }
+    }
+}
+
+/// Why a field is marked as one that is not the same for all subscribers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// It or its type says so.
+    Unshared,
+    /// A guard is asked before it.
+    Guarded,
+}
+
+impl Unshared {
+    /// How a field is marked. None is without the feature `shared-subscriptions`, as nothing
+    /// would read it.
+    pub fn marks(self, of_type: Self, is_guarded: bool, mode: Mode) -> Option<Mark> {
+        if !cfg!(feature = "shared-subscriptions") || mode != Mode::Full {
+            return None;
+        }
+        match self.0 || of_type.0 {
+            true => Some(Mark::Unshared),
+            false => is_guarded.then_some(Mark::Guarded),
         }
     }
 }
@@ -205,12 +253,19 @@ attributes! {
         flatten: bool,
         secret: bool,
         complexity: Option<Expr>,
+        unshared("shared"): Unshared,
+        authenticated: bool,
+        override_label: Option<String>,
+        cost: Option<i32>,
+        list_size: Option<ListSize>,
     }
     many {
         tags("tag"): String,
         derived: DerivedField,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        cache_tag: String,
     }
 }
 
@@ -252,14 +307,21 @@ attributes! {
         resolvability("unresolvable"): Resolvability,
         // for InputObject
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         guard: Option<Expr>,
+        unshared("shared"): Unshared,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         concretes("concrete"): ConcreteType,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        cache_tag: String,
+        context: String,
     }
 }
 
@@ -274,7 +336,7 @@ impl SimpleObject {
         let field = all.fields.iter().find(reads);
         field.and_then(|field| field.ident.as_ref()).or(for_input(
             &self.ident,
-            &self.input_name,
+            self.input_name.is_some() || self.input_name_suffix.is_some(),
             &self.concretes,
         ))
     }
@@ -283,12 +345,60 @@ impl SimpleObject {
 /// The type, if a name is given to it as an input type.
 fn for_input<'a>(
     ident: &'a Ident,
-    input_name: &Option<String>,
+    is_named: bool,
     concretes: &[ConcreteType],
 ) -> Option<&'a Ident> {
-    let mut concretes = concretes.iter();
-    let named = input_name.is_some() || concretes.any(|concrete| concrete.input_name.is_some());
+    let named = is_named || concretes.iter().any(ConcreteType::is_for_input);
     named.then_some(ident)
+}
+
+/// The name of a type as an input type: `input_name`, or `name` with the suffix, if one of
+/// these is given.
+pub fn input_name(
+    input_name: Option<&String>,
+    suffix: Option<&LitStr>,
+    name: impl FnOnce() -> String,
+) -> syn::Result<String> {
+    match (input_name, suffix) {
+        (Some(_), Some(suffix)) => Err(syn::Error::new_spanned(
+            suffix,
+            "`input_name` is the whole name, so `input_name_suffix` cannot be there as well.",
+        )),
+        (Some(name), None) => Ok(name.clone()),
+        (None, Some(suffix)) => Ok(name() + &suffix.value()),
+        (None, None) => Ok(name()),
+    }
+}
+
+/// Refuses a suffix for a name that only the type knows.
+pub fn refuse_suffix_of_name_type(name_type: bool, suffix: Option<&LitStr>) -> syn::Result<()> {
+    match suffix.filter(|_| name_type) {
+        Some(suffix) => Err(syn::Error::new_spanned(
+            suffix,
+            "With `name_type` the name is that of `TypeName`, which has no suffix.",
+        )),
+        None => Ok(()),
+    }
+}
+
+impl ConcreteType {
+    /// The attribute that only the derive macro of an input object reads, if it has one.
+    pub fn for_input(&self) -> Option<&'static str> {
+        let suffix = self.input_name_suffix.as_ref().map(|_| "input_name_suffix");
+        self.input_name.as_ref().map(|_| "input_name").or(suffix)
+    }
+
+    /// Whether it has something that only the derive macro of an input object reads.
+    fn is_for_input(&self) -> bool {
+        self.for_input().is_some()
+    }
+
+    /// Its name as an input type. The `suffix` is that of the generic type.
+    pub fn name_as_input(&self, suffix: Option<&LitStr>) -> syn::Result<String> {
+        let own = self.input_name_suffix.as_ref();
+        let suffix = own.or(suffix.filter(|_| self.input_name.is_none()));
+        input_name(self.input_name.as_ref(), suffix, || self.name.clone())
+    }
 }
 
 attributes! {
@@ -307,6 +417,9 @@ attributes! {
         inaccessible: bool,
         secret: bool,
         deprecation: Deprecation,
+        flatten: bool,
+        cost: Option<i32>,
+        from_context: Option<String>,
     }
     many {
         tags("tag"): String,
@@ -333,8 +446,48 @@ impl Argument {
             ("deprecation", self.deprecation.is_set()),
             ("tag", !self.tags.is_empty()),
             ("directive", !self.directives.is_empty()),
+            ("flatten", self.flatten),
+            ("cost", self.cost.is_some()),
+            ("from_context", self.from_context.is_some()),
         ])
     }
+
+    /// Refuses what is about an argument, for one that is not in the schema itself: the
+    /// fields of its type are.
+    pub fn check_flatten(&self, ident: &Ident, ty: &Type) -> syn::Result<()> {
+        if !self.flatten {
+            return Ok(());
+        }
+        if Text::of(ty).is_some() {
+            let message = "Only an input object has fields that can be flattened.";
+            return Err(syn::Error::new_spanned(ty, message));
+        }
+        let unused = first_set(&[
+            ("name", self.name.is_some()),
+            ("desc", self.desc.is_some()),
+            ("default", self.default.is_some()),
+            ("default_with", self.default_with.is_some()),
+            ("visible", self.visible.is_some()),
+            ("inaccessible", self.inaccessible),
+            ("deprecation", self.deprecation.is_set()),
+            ("tag", !self.tags.is_empty()),
+            ("directive", !self.directives.is_empty()),
+            ("cost", self.cost.is_some()),
+            ("from_context", self.from_context.is_some()),
+        ]);
+        match unused {
+            Some(name) => Err(no_use_flattened(ident, name)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn no_use_flattened(at: &Ident, name: &str) -> syn::Error {
+    let message = format!(
+        "An argument with `flatten` has no use for `{name}`: the fields of its type are in the \
+         schema instead of it."
+    );
+    syn::Error::new_spanned(at, message)
 }
 
 attributes! {
@@ -356,13 +509,19 @@ attributes! {
         serial: bool,
         resolvability("unresolvable"): Resolvability,
         guard: Option<Expr>,
+        unshared("shared"): Unshared,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         concretes("concrete"): ConcreteType,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        cache_tag: String,
+        context: String,
     }
 }
 
@@ -389,12 +548,19 @@ attributes! {
         visible: Option<Visible>,
         complexity: Option<Expr>,
         flatten: bool,
+        unshared("shared"): Unshared,
+        authenticated: bool,
+        override_label: Option<String>,
+        cost: Option<i32>,
+        list_size: Option<ListSize>,
     }
     many {
         tags("tag"): String,
         derived: DerivedField,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        cache_tag: String,
     }
 }
 
@@ -422,9 +588,16 @@ impl ObjectField {
             ("visible", self.visible.is_some()),
             ("complexity", self.complexity.is_some()),
             ("flatten", self.flatten),
+            ("shared", self.unshared.0),
             ("tag", !self.tags.is_empty()),
             ("directive", !self.directives.is_empty()),
             ("requires_scopes", !self.requires_scopes.is_empty()),
+            ("authenticated", self.authenticated),
+            ("policy", !self.policy.is_empty()),
+            ("override_label", self.override_label.is_some()),
+            ("cost", self.cost.is_some()),
+            ("list_size", self.list_size.is_some()),
+            ("cache_tag", !self.cache_tag.is_empty()),
         ])
     }
 }
@@ -459,11 +632,14 @@ attributes! {
         visible: Option<Visible>,
         inaccessible: bool,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
     }
 }
 
@@ -501,12 +677,14 @@ attributes! {
         inaccessible: bool,
         // for OneofObject
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         crate_path("crate"): Option<Path>,
     }
     many {
         tags("tag"): String,
         concretes("concrete"): ConcreteType,
         directives("directive"): Expr,
+        context: String,
     }
 }
 
@@ -514,7 +692,11 @@ impl Union {
     /// The type, if it has something that only the derive macro of an input object
     /// reads.
     pub fn for_input(&self) -> Option<&Ident> {
-        for_input(&self.ident, &self.input_name, &self.concretes)
+        for_input(
+            &self.ident,
+            self.input_name.is_some() || self.input_name_suffix.is_some(),
+            &self.concretes,
+        )
     }
 }
 
@@ -544,6 +726,7 @@ attributes! {
         skip: bool,
         skip_input: bool,
         process_with: Option<Expr>,
+        guard: Option<Expr>,
         // for SimpleObject
         skip_output: bool,
         visible: Option<Visible>,
@@ -551,6 +734,7 @@ attributes! {
         secret: bool,
         shareable: bool,
         deprecation: Deprecation,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
@@ -572,6 +756,7 @@ attributes! {
         name: Option<String>,
         name_type: bool,
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         rename_fields: Option<RenameRule>,
         visible: Option<Visible>,
         inaccessible: bool,
@@ -613,10 +798,12 @@ attributes! {
     one {
         name: Option<String>,
         validator: Option<Validators>,
+        guard: Option<Expr>,
         visible: Option<Visible>,
         inaccessible: bool,
         secret: bool,
         deprecation: Deprecation,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
@@ -635,6 +822,7 @@ attributes! {
         internal: bool,
         name: Option<String>,
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         name_type: bool,
         rename_fields: Option<RenameRule>,
         visible: Option<Visible>,
@@ -664,10 +852,35 @@ attributes! {
         inaccessible: bool,
         secret: bool,
         deprecation: Deprecation,
+        flatten: bool,
+        cost: Option<i32>,
+        from_context: Option<String>,
     }
     many {
         tags("tag"): String,
         directives("directive"): Expr,
+    }
+}
+
+impl InterfaceFieldArgument {
+    /// See [`Argument::check_flatten`]. The name says which argument it is.
+    pub fn check_flatten(&self, interface: &Ident) -> syn::Result<()> {
+        let unused = first_set(&[
+            ("desc", self.desc.is_some()),
+            ("default", self.default.is_some()),
+            ("default_with", self.default_with.is_some()),
+            ("visible", self.visible.is_some()),
+            ("inaccessible", self.inaccessible),
+            ("deprecation", self.deprecation.is_set()),
+            ("tag", !self.tags.is_empty()),
+            ("directive", !self.directives.is_empty()),
+            ("cost", self.cost.is_some()),
+            ("from_context", self.from_context.is_some()),
+        ]);
+        match unused.filter(|_| self.flatten) {
+            Some(name) => Err(no_use_flattened(interface, name)),
+            None => Ok(()),
+        }
     }
 }
 
@@ -711,12 +924,14 @@ attributes! {
         inaccessible: bool,
         shareable: bool,
         override_from: Option<String>,
+        authenticated: bool,
     }
     many {
         args("arg"): InterfaceFieldArgument,
         tags("tag"): String,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
     }
 }
 
@@ -725,6 +940,8 @@ attributes! {
         ident: Ident = variant.ident,
     }
     body { fields: Fields<Ty> = variant.fields }
+    // The enum may be a `OneofObject` too.
+    refuses federation::NOT_OF_VARIANTS;
 }
 
 attributes! {
@@ -745,13 +962,17 @@ attributes! {
         inaccessible: bool,
         // for OneofObject
         input_name: Option<String>,
+        input_name_suffix: Option<LitStr>,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
     }
     many {
         fields("field"): InterfaceField,
         tags("tag"): String,
         directives("directive"): Expr,
         requires_scopes: String,
+        policy: String,
+        context: String,
     }
 }
 
@@ -759,7 +980,11 @@ impl Interface {
     /// The type, if it has something that only the derive macro of an input object
     /// reads.
     pub fn for_input(&self) -> Option<&Ident> {
-        for_input(&self.ident, &self.input_name, &[])
+        for_input(
+            &self.ident,
+            self.input_name.is_some() || self.input_name_suffix.is_some(),
+            &[],
+        )
     }
 }
 
@@ -775,11 +1000,14 @@ attributes! {
         inaccessible: bool,
         specified_by_url: Option<String>,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         requires_scopes: String,
         directives("directive"): Expr,
+        policy: String,
     }
 }
 
@@ -814,6 +1042,7 @@ attributes! {
         skip_object_guard: bool,
         visible: Option<Visible>,
         complexity: Option<Expr>,
+        shared: bool,
     }
     many {
         directives("directive"): Expr,
@@ -825,6 +1054,7 @@ attributes! {
         ident: Option<Ident> = field.ident,
         ty: Ty = field.ty,
     }
+    refuses federation::NAMES;
 }
 
 attributes! {
@@ -846,10 +1076,16 @@ attributes! {
         visible: Option<Visible>,
         serial: bool,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
         directives("directive"): Expr,
+        requires_scopes: String,
+        policy: String,
+        cache_tag: String,
+        context: String,
     }
 }
 
@@ -858,6 +1094,7 @@ attributes! {
         ident: Option<Ident> = field.ident,
         ty: Ty = field.ty,
     }
+    refuses federation::NAMES;
 }
 
 attributes! {
@@ -1024,9 +1261,13 @@ attributes! {
         inaccessible: bool,
         specified_by_url: Option<String>,
         crate_path("crate"): Option<Path>,
+        authenticated: bool,
+        cost: Option<i32>,
     }
     many {
         tags("tag"): String,
+        requires_scopes: String,
+        policy: String,
     }
 }
 
@@ -1038,6 +1279,7 @@ attributes! {
         rename_fields: Option<RenameRule>,
         rename_args: Option<RenameRule>,
         guard: Option<Expr>,
+        unshared("shared"): Unshared,
         crate_path("crate"): Option<Path>,
     }
 }
@@ -1120,4 +1362,48 @@ impl TypeDirectiveLocation {
     pub fn location_trait_identifier(&self) -> Ident {
         format_ident!("Directive_At_{}", self.to_string())
     }
+}
+
+/// What the attributes say of the directives of federation that few things have.
+macro_rules! federated {
+    ($($name:ident { $($part:ident: $value:ident,)* })*) => {$(
+        impl $name {
+            pub fn federation(&self) -> Federation<'_> {
+                Federation {
+                    $($part: federated!(@$value self $part),)*
+                    ..Federation::default()
+                }
+            }
+        }
+    )*};
+    (@copy $this:ident $part:ident) => { $this.$part };
+    (@list $this:ident $part:ident) => { &$this.$part };
+    (@text $this:ident $part:ident) => { $this.$part.as_deref() };
+    (@reference $this:ident $part:ident) => { $this.$part.as_ref() };
+}
+
+federated! {
+    SimpleObjectField {
+        authenticated: copy, policy: list, override_label: text, cost: copy,
+        list_size: reference, cache_tag: list,
+    }
+    ObjectField {
+        authenticated: copy, policy: list, override_label: text, cost: copy,
+        list_size: reference, cache_tag: list,
+    }
+    InterfaceField { authenticated: copy, policy: list, }
+    SimpleObject { authenticated: copy, policy: list, cost: copy, cache_tag: list, context: list, }
+    Object { authenticated: copy, policy: list, cost: copy, cache_tag: list, context: list, }
+    InterfaceFieldArgument { cost: copy, from_context: text, }
+    Interface { authenticated: copy, policy: list, context: list, }
+    MergedObject {
+        authenticated: copy, policy: list, cost: copy, cache_tag: list, context: list,
+    }
+    NewType { authenticated: copy, policy: list, cost: copy, }
+    Union { context: list, }
+    Enum { authenticated: copy, policy: list, cost: copy, }
+    Scalar { authenticated: copy, policy: list, cost: copy, }
+    Argument { cost: copy, from_context: text, }
+    InputObjectField { cost: copy, }
+    OneofObjectField { cost: copy, }
 }

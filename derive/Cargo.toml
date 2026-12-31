@@ -10,7 +10,7 @@ name = "graphql-turbo-derive"
 readme = "../README.md"
 exclude = ["/tests/", "/benches/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "2.0.1"
+version = "2.1.0"
 
 [lib]
 proc-macro = true
@@ -19,6 +19,7 @@ proc-macro = true
 # See the feature of the same name of `graphql-turbo`.
 default = ["resolvers"]
 resolvers = []
+shared-subscriptions = ["graphql-turbo-codegen/shared-subscriptions"]
 
 [dependencies]
 graphql-turbo-codegen.workspace = true

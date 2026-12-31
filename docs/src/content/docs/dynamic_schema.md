@@ -86,6 +86,8 @@ A resolver returns a `FieldValue`:
 - `with_type("Book")` on one of these, where the field has an interface or a union.
 - `None` for `null`.
 
+A field that may not be `null` and has a resolver that returns `null` is an error. To say why, return an `Err`. A resolver that reports an error with `ctx.add_error` and returns `null` has only that error in the response, if it has the path of the field.
+
 `ctx.args` has the arguments, with the defaults filled in. `ResolverContext` also is a [`Context`](context.md), so `ctx.data` and `ctx.look_ahead` are there.
 
 ## Guards

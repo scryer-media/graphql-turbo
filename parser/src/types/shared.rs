@@ -14,7 +14,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub struct Shared<T>(List<T>);
 
 enum List<T> {
-    /// As it was read.
+    /// As it was read. If it is empty, it was there, such as the `{}` of a field: a list
+    /// that was not is the other kind.
     Read(Arc<[T]>),
     /// Changed since, so it may be again, or too long to be copied to where the count of
     /// its copies is. Nothing for an empty list, as most are.
@@ -35,6 +36,22 @@ impl<T: Clone> Shared<T> {
         match &mut self.0 {
             List::Changed(items) => Arc::make_mut(items.get_or_insert_default()),
             List::Read(_) => unreachable!("changed above"),
+        }
+    }
+}
+
+impl<T> Shared<T> {
+    /// An empty list that is there, unlike the default.
+    pub(super) fn given_empty() -> Self {
+        Self(List::Read(Arc::default()))
+    }
+
+    /// Whether the list is there, which one with items always is.
+    #[inline]
+    pub(super) fn is_given(&self) -> bool {
+        match &self.0 {
+            List::Read(_) => true,
+            List::Changed(items) => items.as_deref().is_some_and(|items| !items.is_empty()),
         }
     }
 }
@@ -101,7 +118,11 @@ impl<T> FromIterator<T> for Shared<T> {
             // Those of a `Vec` stay where they are.
             return Self::from(items.collect::<Vec<T>>());
         }
-        Self(List::Read(items.collect()))
+        let items: Arc<[T]> = items.collect();
+        match items.is_empty() {
+            true => Self::default(),
+            false => Self(List::Read(items)),
+        }
     }
 }
 
@@ -198,5 +219,24 @@ mod tests {
         let empty = Shared::<i32>::from(Vec::new());
         assert!(matches!(empty.0, List::Changed(None)));
         assert_eq!(size_of::<Shared<i32>>(), size_of::<&[i32]>());
+    }
+
+    #[test]
+    fn an_empty_list_is_given_only_if_that_is_said() {
+        let given = Shared::<i32>::given_empty();
+        assert!(given.is_empty() && given.is_given() && given.clone().is_given());
+        assert_eq!(given, Shared::default());
+        let mut cleared = Shared::from(vec![1]);
+        assert!(cleared.is_given());
+        cleared.to_mut().clear();
+        for empty in [
+            Shared::default(),
+            Shared::from(Vec::new()),
+            // How many there are is not known before.
+            [1, 2].into_iter().filter(|it| *it > 2).collect(),
+            cleared,
+        ] {
+            assert!(!empty.is_given());
+        }
     }
 }

@@ -42,9 +42,36 @@ Set a list if your pages are on another host or port than the server, or if a pr
 
 Wait for `connection_ack` before subscribing. The server sends a `next` message for each result. When the stream ends, `complete` ends that operation. The connection can carry other operations, each with its own ID. A client can send `complete` to stop an operation early.
 
-`on_connection_init` receives the client's initialization payload. Resolvers can read the returned connection data through `Context::data`. An initialization error ends the connection. The server does not recheck the token on each event. If access depends on that token, end the resolver's stream when the token expires.
+`on_connection_init` receives the client's initialization payload. Resolvers can read the returned connection data through `Context::data`. An initialization error ends the connection. The server does not recheck the token on each event. If access depends on that token, [end the connection](#connections-that-expire) when the token expires.
 
 `on_ping` is called when a client sends a `ping` message, with either protocol, and what it returns is the payload of the `pong`. If it returns an error, the connection ends.
+
+## Connections that expire
+
+A `WebSocketHandle` in the data of a connection ends it. `close_after` sets the time that it has left, such as that of its token:
+
+```rust
+# extern crate graphql_turbo;
+use std::time::Duration;
+
+use graphql_turbo::{
+    Data, Result, Value,
+    http::{WebSocketHandle, WebSocketOptions},
+};
+
+# async fn time_left(_: &Value) -> Result<Duration> { Ok(Duration::from_secs(60)) }
+let options = WebSocketOptions::default().on_connection_init(|payload| async move {
+    let handle = WebSocketHandle::default();
+    handle.close_after(time_left(&payload).await?);
+    let mut data = Data::default();
+    data.insert(handle);
+    Ok(data)
+});
+```
+
+When the time is over, all operations of the connection end, and it is closed with the code 4403. A copy of the handle is for the same connections. Keep one to call `close` when a user logs out, or `close_after` with another time when the client sends a new token, as in a mutation that finds the handle with `Context::data`. One handle can also be in the data of all connections of a user. What an operation has not sent yet is lost, so a mutation that ends its own connection uses `close_after` with a short time.
+
+A client that takes nothing of what it is sent does not hold this up: its connection ends without a code.
 
 ## Clients that are gone
 
@@ -180,6 +207,8 @@ The operations of a connection also share two limits of the schema while they ru
 - [`limit_waiting`](limits.md#the-schema), 2,048 by default, is for the fields and items of all of them that wait at once. An operation can always have 16 that wait, or `limit_waiting` divided by `max_operations` if that is less, whatever the others do. The 128 MiB that waiting objects take before others do with less are for all operations too.
 - [`limit_response_bytes`](limits.md#the-schema), 64 MiB by default, is for their responses that are not finished, together. Once these are as long, only the operation that got them there goes on until its response is sent or the client ends it. Then the others do.
 
+An event of a [shared subscription](subscription.md#one-event-for-many-subscribers) that is resolved for several subscribers has the limits of a request of its own, and no part in these. A connection starts one of them at a time. Meanwhile its operations resolve the other events that they are the first to ask for themselves, and share the limits as above. So with shared subscriptions a connection can have as much at once as these limits say, and one more request.
+
 An idle subscription has no part in either. What an operation has counted there is free again as soon as its response is there or it ends.
 
 ### Many subscriptions with the same query
@@ -203,6 +232,7 @@ A client sends a message as one frame or as several. **A message that is sent as
 | 4400 | 1002 | The message is not one of the protocol, or the `id` in it is too long. |
 | 4401 | 1011 | An operation came before the connection was accepted. |
 | 4403 | `connection_error` | `on_connection_init` returned an error. |
+| 4403 | 4403 | The time of the connection [is over](#connections-that-expire), or the server ended it. |
 | 4408 | `connection_error` | No `connection_init` came in time. |
 | 4409 | — | There is an operation of this `id` already. |
 | 4429 | `connection_error` | `connection_init` came twice. |

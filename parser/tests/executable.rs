@@ -34,6 +34,57 @@ fn operations() {
 }
 
 #[test]
+fn an_empty_selection_set_is_not_one_that_is_not_there() {
+    check("{}", "query@1:1 {@1:1}");
+    check("query A { }", "query@1:1 A {@1:9}");
+    check(
+        "{a b{} c{ # none\n}}",
+        "query@1:1 {@1:1 field@1:2 a@1:2 field@1:4 b@1:4 {@1:5} field@1:8 c@1:8 {@1:9}}",
+    );
+    check(
+        "{...{} ...on B{} ...F} fragment F on B {}",
+        "query@1:1 {@1:1 inline@1:2 {@1:5} inline@1:8 on@1:11 B@1:14 {@1:15} \
+         spread@1:18 F@1:21} fragment@1:24 F on@1:35 B@1:38 {@1:40}",
+    );
+}
+
+#[test]
+fn a_selection_set_that_is_made() {
+    assert!(SelectionSet::empty().is_given());
+    assert!(SelectionSet::empty().items.is_empty());
+    assert!(!SelectionSet::default().is_given());
+    assert!(!SelectionSet::new(Vec::new()).is_given());
+}
+
+/// `{}` is read again as what it was, and nothing else is.
+#[cfg(feature = "serde")]
+#[test]
+fn an_empty_selection_set_as_data() {
+    for text in [
+        "{}",
+        "{a b{}}",
+        "{...{}}",
+        "{a{...{...{}}} ...F} fragment F on B {}",
+        "{... @c {} ... on B {} b{... {} c}}",
+    ] {
+        let document = parse_query(text).unwrap();
+        let data = serde_json::to_string(&document).unwrap();
+        let again: ExecutableDocument = serde_json::from_str(&data).unwrap();
+        assert_eq!(
+            print::executable(&again),
+            print::executable(&document),
+            "{text}"
+        );
+    }
+    let as_data = |set: &SelectionSet| serde_json::to_string(set).unwrap();
+    assert_eq!(as_data(&SelectionSet::default()), r#"{"items":[]}"#);
+    assert_eq!(
+        as_data(&SelectionSet::empty()),
+        r#"{"items":[{"pos":{"line":0,"column":0},"node":{"InlineFragment":{"pos":{"line":0,"column":0},"node":{"type_condition":null,"directives":[],"selection_set":{"pos":{"line":0,"column":0},"node":{"items":[]}}}}}}]}"#
+    );
+}
+
+#[test]
 fn operations_and_fragments_keep_their_order() {
     let names: Vec<_> = (0..40).map(|at| format!("n{}", at * 7 % 40)).collect();
     let text: String = names

@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64-simd",
  "bytes",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-actix-web"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "actix-http",
  "actix-rt",
@@ -1125,7 +1125,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-axum"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "axum",
  "bytes",
@@ -1145,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-codegen"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1164,7 +1164,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-derive"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "graphql-turbo",
  "graphql-turbo-codegen",
@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-extras"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "email_address",
  "futures-util",
@@ -1210,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-parser"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "graphql-turbo-value",
  "indexmap",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-value"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "bytes",
  "foldhash",

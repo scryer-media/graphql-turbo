@@ -26,7 +26,7 @@ license = "MIT OR Apache-2.0"
 name = "graphql-turbo"
 readme = "README.md"
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "2.0.1"
+version = "2.1.0"
 
 [features]
 apollo_tracing = []
@@ -87,6 +87,11 @@ incremental-delivery = ["resolvers", "graphql-turbo-parser/incremental-delivery"
 # enabled. The first one also brings the conversions from and to its types.
 serde_json = ["dep:serde_json", "graphql-turbo-value/serde_json"]
 regex = ["dep:regex", "dep:regex-syntax"]
+# Resolve the events of a subscription once for all subscribers that ask for the same.
+shared-subscriptions = [
+  "graphql-turbo-derive/shared-subscriptions",
+  "graphql-turbo-value/shared-text",
+]
 sonic-rs = ["graphql-turbo-value/sonic-rs"]
 
 [[bench]]
@@ -211,11 +216,11 @@ members = [
 ]
 
 [workspace.dependencies]
-graphql-turbo = { path = ".", version = "2.0.1", default-features = false }
-graphql-turbo-codegen = { path = "codegen", version = "2.0.1" }
-graphql-turbo-derive = { path = "derive", version = "2.0.1", default-features = false }
-graphql-turbo-parser = { path = "parser", version = "2.0.1" }
-graphql-turbo-value = { path = "value", version = "2.0.1", default-features = false }
+graphql-turbo = { path = ".", version = "2.1.0", default-features = false }
+graphql-turbo-codegen = { path = "codegen", version = "2.1.0" }
+graphql-turbo-derive = { path = "derive", version = "2.1.0", default-features = false }
+graphql-turbo-parser = { path = "parser", version = "2.1.0" }
+graphql-turbo-value = { path = "value", version = "2.1.0", default-features = false }
 
 
 serde = { version = "1.0.197", default-features = false, features = ["std", "derive"] }

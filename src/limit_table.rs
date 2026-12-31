@@ -521,6 +521,66 @@ macro_rules! limit_table {
                 fn limit_input_values(max_values);
             }
             {
+                /// The input values that a request reads in all, of `limit_input_reads`.
+                InputReads = "INPUT_READS" => TooManyInputReads;
+                // How many input values the resolvers of a request read in all.
+                //
+                // `input_values` is for the memory and this for the time: a resolver that
+                // returns gives its values back, and the next one reads the same variable
+                // again. It is 40 times what they may hold at once, and with a list of 1,000 ids
+                // it is what a field of 10,000 objects reads.
+                //
+                // In `SafeMax`: 40 times what they may hold at once there. That takes 40 times as
+                // long as the default, and is less than a `u32` can count.
+                number input_reads = 10_000_000, safe 400_000_000;
+                /// Set how many input values the resolvers of a request may read in all.
+                /// (default: 10,000,000)
+                ///
+                /// This is for time, as [`limit_input_values`](Self::limit_input_values) is for
+                /// memory. A list in a variable is read again by each field that takes it, and for
+                /// each object that has the field. If the resolvers return at once they never hold
+                /// much, but a short query can have one long list read tens of thousands of times.
+                /// The default is enough for a field that takes a list of 1,000 ids and is resolved
+                /// for nearly 10,000 objects. Raise it if your clients need more.
+                ///
+                /// With [`LimitMode::SafeMax`](crate::LimitMode::SafeMax) it is the larger of this and
+                /// 400,000,000. Both numbers are 40 times those of `limit_input_values`.
+                ///
+                /// The values count as they do there, and are not given back. What the request
+                /// brings itself comes on top of the limit, once. An argument that is a single
+                /// number, a boolean, an enum or a text of less than 64 bytes does not count: it
+                /// takes no more than its field.
+                ///
+                /// A field whose arguments go beyond it has an error with the code
+                /// [`ErrorCode::TooManyInputReads`](crate::ErrorCode::TooManyInputReads), and so has
+                /// each one after it that takes more than such a single value. The requests of a
+                /// batch count together, and each event of a subscription for itself. A number
+                /// beyond 4,294,967,295 is no limit.
+                ///
+                /// ```
+                /// use graphql_turbo::*;
+                /// # struct Query;
+                /// # #[Object]
+                /// # impl Query {
+                /// #     async fn count(&self, numbers: Vec<i32>) -> usize { numbers.len() }
+                /// # }
+                ///
+                /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+                /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+                ///     .limit_input_reads(50)
+                ///     .finish()
+                ///     .unwrap();
+                /// let query = "query($n: [Int!]!) { a: count(numbers: $n) b: count(numbers: $n) }";
+                /// let variables = Variables::from_value(value!({ "n": (vec![1; 100]) }));
+                /// let response = schema.execute(Request::new(query).variables(variables)).await;
+                /// // The list counts for 101 with its numbers. The request brings it once, and to
+                /// // read it for the second field as well is more than 50.
+                /// assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyInputReads));
+                /// # });
+                /// ```
+                fn limit_input_reads(max_values);
+            }
+            {
                 /// The errors of fields, of `limit_execution_errors`.
                 ExecutionErrors = "EXECUTION_ERRORS" => TooManyExecutionErrors;
                 // How many errors of fields a response has at most, unless the schema says
@@ -767,6 +827,11 @@ macro_rules! limit_table {
             {
                 /// How often it may go through each thing in a larger one beyond `walk_least`.
                 walk_per_entry: usize = 8;
+            }
+            {
+                /// Whether what is below `__schema` and `__type` counts for neither the depth nor
+                /// the complexity. The setter is `exempt_introspection`.
+                exempt_introspection: bool = false;
             }
         }
     };

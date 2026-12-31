@@ -22,6 +22,8 @@ pub(crate) struct LimitsUsed {
     /// The most that one of the steps read which each may read as many: the check of the
     /// variables, the validation, and the fields, of which it is the most held at once.
     pub(crate) input_values: usize,
+    /// What the fields read in all.
+    pub(crate) input_reads: usize,
     pub(crate) execution_errors: usize,
     pub(crate) response_bytes: usize,
 }
@@ -35,6 +37,7 @@ impl LimitsUsed {
             measured: None,
             items: None,
             input_values: 0,
+            input_reads: 0,
             execution_errors: 0,
             response_bytes: 0,
         }
@@ -85,8 +88,9 @@ impl<'a> LimitUsage<'a> {
     /// as a whole if an extension answered in place of the validation.
     ///
     /// The input values are the most that resolvers held at once, or that the check of the
-    /// variables or the validation went through if that is more. They are those beyond the
-    /// ones that the request has itself.
+    /// variables or the validation went through if that is more. The input reads are all that
+    /// resolvers read, also what they hold no more. Both are those beyond the ones that the
+    /// request has itself.
     #[must_use]
     pub fn used(&self, kind: LimitKind) -> Option<usize> {
         let measured = self.used.measured.as_ref();
@@ -105,6 +109,7 @@ impl<'a> LimitUsage<'a> {
             // One with an error does not run.
             LimitKind::ValidationErrors => Some(0),
             LimitKind::InputValues => Some(self.used.input_values),
+            LimitKind::InputReads => Some(self.used.input_reads),
             LimitKind::ExecutionErrors => Some(self.used.execution_errors),
             LimitKind::ResponseBytes => Some(self.used.response_bytes),
         }

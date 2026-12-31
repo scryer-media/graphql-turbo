@@ -3,6 +3,8 @@
 
 //! What the objects of an interface say, for those who only see the interface.
 
+#[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+use super::UnsharedBy;
 use super::{CacheControl, MetaField, MetaType, Registry, Text};
 use crate::hash::{HashMap, IndexMap};
 
@@ -155,6 +157,44 @@ impl Registry {
                 fields
                     .is_some_and(|fields| fields.values().any(|field| field.complexity().is_some()))
             })
+    }
+
+    /// Why a field may be another for each of those who ask for it, for all that its type
+    /// and the types that implement it say. So may one that takes an input with a guard, as
+    /// that is asked with the data of a subscriber.
+    #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+    pub(crate) fn unshared_by(&self, field: &MetaField) -> Option<UnsharedBy> {
+        let takes_guarded = || self.input_guards.guards(field);
+        let by = field.unshared_by();
+        by.or_else(|| takes_guarded().then_some(UnsharedBy::GuardedInput))
+    }
+
+    /// Marks the fields of an interface that are not the same for all subscribers in one of
+    /// the types that implement it: what is selected on the interface may be that. The guards
+    /// of the inputs have to be found before.
+    #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+    pub(super) fn inherit_unshared(&mut self) {
+        let mut unshared = Vec::new();
+        for (name, ty) in &self.types {
+            let MetaType::Interface { fields, .. } = ty else {
+                continue;
+            };
+            for object in ty.possible_types().into_iter().flatten() {
+                let object = self.types.get(object).and_then(MetaType::fields);
+                let Some(object) = object else { continue };
+                unshared.extend(fields.keys().filter_map(|field| {
+                    let by = self.unshared_by(object.get(field)?)?;
+                    Some((name.clone(), field.clone(), by))
+                }));
+            }
+        }
+        for (interface, field, by) in unshared {
+            if let Some(MetaType::Interface { fields, .. }) = self.types.get_mut(&interface)
+                && let Some(field) = fields.get_mut(&field)
+            {
+                field.set_unshared_by(by);
+            }
+        }
     }
 
     /// Marks the arguments of an interface as secret that are so for one of the types

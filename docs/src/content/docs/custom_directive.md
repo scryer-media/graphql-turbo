@@ -59,6 +59,44 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
+The builder of a [dynamic schema](dynamic_schema.md) has the same method. For a directive that is only known while the program runs, use `executable_directive` with its definition and a function that makes the `CustomDirective` from the arguments:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::{BoxFuture, Context, CustomDirective, ResolveFut, ServerResult, Value, dynamic::*};
+struct Suffix(String);
+
+impl CustomDirective for Suffix {
+    fn resolve_field<'a>(&'a self, _ctx: &'a Context<'_>, resolve: ResolveFut<'a>) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            Ok(match resolve.await? {
+                Some(Value::String(text)) => Some(Value::from(text + &self.0)),
+                value => value,
+            })
+        })
+    }
+}
+
+# fn main() -> Result<(), SchemaError> {
+let version = Field::new("version", TypeRef::named(TypeRef::STRING), |_| {
+    FieldFuture::from_value(Some(Value::from("1.0")))
+});
+let concat = DirectiveDefinition::new("concat")
+    .argument(InputValue::new("value", TypeRef::named_nn(TypeRef::STRING)))
+    .location(DirectiveLocation::FIELD);
+let schema = Schema::build("Query", None, None)
+    .register(Object::new("Query").field(version))
+    .executable_directive(concat, |arguments| {
+        Ok(Suffix(arguments.try_get("value")?.string()?.to_owned()))
+    })
+    .finish()?;
+# let _ = schema;
+# Ok(())
+# }
+```
+
+The function gets the arguments with their defaults, after their validators, and its error is that of the field. The definition needs the location `FIELD`, or `finish` returns `SchemaError::NotOnFields`, and can have more. The directive is allowed and checked there, but only runs on fields.
+
 ## Type system directives
 
 To create a custom type system directive, you can use the `#[TypeDirective]` macro on a function:

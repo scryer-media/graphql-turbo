@@ -33,7 +33,7 @@ use crate::{
     },
     executor::DynExecutor,
     extensions::{Extensions, LimitsUsed},
-    http::ResponseFormat,
+    http::{ResponseFormat, Statuses},
     int_width::{InputRules, OwnRules, OwnRulesStream},
     parser::{
         Positioned,
@@ -56,6 +56,8 @@ use crate::{
     dynamic::{Named, root_value},
     subscription::RootSubscription,
 };
+#[cfg(feature = "shared-subscriptions")]
+use crate::{shared_subscriptions::NotShared, subscription::check_shared};
 
 impl<Query, Mutation, Subscription> Schema<Query, Mutation, Subscription>
 where
@@ -131,8 +133,29 @@ impl SchemaInner {
         checks.persisted.load(manifest, in_force)
     }
 
+    /// Whether subscribers with this request have their answers together.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) async fn check_shared_subscription(
+        &self,
+        mut request: Request,
+    ) -> Result<(), NotShared> {
+        let (schema_env, checks) = (&self.env, &self.checks);
+        let extensions = self.create_extensions(SharedData::default());
+        let prepared = prepare_request(extensions, &mut request, schema_env, checks, true);
+        let (env, _) = OwnRules::new(Box::pin(prepared))
+            .await
+            .map_err(|refusal| NotShared::Refused(refusal.into_response().errors))?;
+        if env.prepared.operation.node.ty != OperationType::Subscription
+            || schema_env.registry.subscription_type.is_none()
+            || introspection_only(schema_env, &env)
+        {
+            return Err(NotShared::NoSubscription);
+        }
+        check_shared(schema_env, &env)
+    }
+
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
-        Extensions::new(&self.extensions, self.env.clone(), session_data)
+        Extensions::new(&self.env.extensions, self.env.clone(), session_data)
     }
 
     /// The object that a query or a mutation begins with. Fails with the operation if there
@@ -200,7 +223,7 @@ impl SchemaInner {
 
     pub(crate) fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
         request.take_one_response();
-        let format = request.response_format;
+        let format = (request.response_format, request.statuses);
         let condition = std::mem::take(&mut request.condition);
         let complete = move |mut response| {
             complete(&mut response, format, self.error_mapper.as_ref());
@@ -209,7 +232,12 @@ impl SchemaInner {
         };
         // Two boxes and not one, or the future of a request with hooks would have
         // the room of one without.
-        if !self.extensions.iter().any(|factory| factory.is_enabled()) {
+        if !self
+            .env
+            .extensions
+            .iter()
+            .any(|factory| factory.is_enabled())
+        {
             let future = self.answer(None, request);
             Box::pin(OwnRules::new(future).map(complete))
         } else {
@@ -300,7 +328,7 @@ impl SchemaInner {
         request: Request,
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
-        let format = request.response_format;
+        let format = (request.response_format, request.statuses);
         let session_data = SharedData::from(session_data);
         let extensions = self.create_extensions(session_data);
 
@@ -571,11 +599,15 @@ fn no_stream() -> Response {
 /// The last thing that is done with a response before a transport gets it. It is done
 /// in place: a response is large to move, and this is for each event.
 #[inline]
-fn complete(response: &mut Response, format: ResponseFormat, error_mapper: Option<&ErrorMapper>) {
+fn complete(
+    response: &mut Response,
+    format: (ResponseFormat, Statuses),
+    error_mapper: Option<&ErrorMapper>,
+) {
     if let Some(error_mapper) = error_mapper {
         map_errors(response, error_mapper);
     }
-    response.format = format;
+    (response.format, response.statuses) = format;
 }
 
 /// Lets the schema change each error, those of parts as well.
@@ -595,7 +627,7 @@ fn map_errors(response: &mut Response, error_mapper: &ErrorMapper) {
 type PreparedRequest = Result<(QueryEnv, CacheControl), Refusal>;
 
 /// Why a request is not executed.
-enum Refusal {
+pub(super) enum Refusal {
     Errors(Vec<ServerError>),
     /// It is no query, and came with `GET`.
     NeedsPost,
@@ -606,7 +638,7 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn into_response(self) -> Response {
+    pub(super) fn into_response(self) -> Response {
         match self {
             Self::Errors(errors) => Response::from_request_errors(errors),
             Self::NeedsPost => Response::needs_post(),
@@ -854,7 +886,7 @@ fn share_document(
 
 /// The future of a request has room for this one in it, so it holds little: there is
 /// only a pointer to what an extension or a store does.
-async fn prepare_request(
+pub(super) async fn prepare_request(
     mut extensions: Extensions,
     request: &mut Request,
     schema_env: &SchemaEnvInner,
@@ -1185,7 +1217,7 @@ async fn prepare_request(
         variables: std::mem::take(&mut request.variables),
         prepared,
         seldom,
-        http_headers: Default::default(),
+        found: Default::default(),
         limits: schema_env.limits_of(mode).clone(),
         answer,
         requested,

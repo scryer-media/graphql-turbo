@@ -55,9 +55,10 @@ mod type_ref;
 mod union;
 mod value_accessor;
 
+pub(crate) use checks::Guards as InputGuards;
 pub use directive::{Directive, DirectiveDefinition};
 pub use r#enum::{Enum, EnumItem};
-pub use field::{Field, FieldFuture, FieldValue, ResolverContext};
+pub use field::{Field, FieldFuture, FieldValue, ListSize, ResolverContext};
 pub use indexmap;
 pub use input_object::InputObject;
 pub use input_value::InputValue;
@@ -69,6 +70,9 @@ pub use scalar::Scalar;
 pub use schema::{Schema, SchemaBuilder};
 pub(crate) use seam::{NamedObject, Types};
 pub(crate) use subscription::Named;
+#[cfg(feature = "shared-subscriptions")]
+#[cfg_attr(docsrs, doc(cfg(feature = "shared-subscriptions")))]
+pub use subscription::SharedFieldFuture;
 pub use subscription::{Subscription, SubscriptionField, SubscriptionFieldFuture};
 pub use r#type::Type;
 pub use type_ref::TypeRef;

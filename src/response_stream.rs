@@ -65,6 +65,23 @@ impl Sent {
             None => None,
         }
     }
+
+    /// Has `put` leave a response, unless there is one that was sent in this poll.
+    #[inline]
+    fn leave(&self, cx: &Context<'_>, put: impl FnOnce(&mut Option<Response>)) {
+        let context = self.context.get();
+        debug_assert!(context.is_some(), "a response is sent, but not in a stream");
+        if let response @ None = &mut *self.response.borrow_mut() {
+            put(response);
+        }
+        // The stream is polled for the next item, and its future with it. What that
+        // polls with a waker of its own has to be woken, or it is not polled again.
+        // Such is what is in a `FuturesUnordered`. That takes a context of its own,
+        // while the one of the stream is still borrowed, so the two addresses differ.
+        if context != Some(address(cx)) {
+            cx.waker().wake_by_ref();
+        }
+    }
 }
 
 pin_project_lite::pin_project! {
@@ -198,27 +215,41 @@ impl Future for Sending {
     }
 }
 
+/// The same as [`send`] for a response that is made where the stream takes it from, so it is
+/// not moved there. It is made once, and what it is made of is dropped then: who sends it may
+/// wait for long to be asked for the next one.
+#[cfg(feature = "shared-subscriptions")]
+pub(crate) fn send_made<T>(from: T, make: impl FnOnce(&T) -> Response) -> impl Future<Output = ()> {
+    let (mut from, mut make) = (Some(from), Some(make));
+    std::future::poll_fn(move |cx| {
+        if make.is_none() {
+            return Poll::Ready(());
+        }
+        with_sent(|sent| {
+            sent.leave(cx, |response| {
+                if let Some(from) = &from
+                    && let Some(make) = make.take()
+                {
+                    *response = Some(make(from));
+                }
+            });
+        });
+        if make.is_none() {
+            // This may run code of the application, for which nothing is borrowed any more.
+            from = None;
+        }
+        Poll::Pending
+    })
+}
+
 /// Takes the response, unless another one was sent in this poll. Then this one is for the
 /// next.
 // Once, whoever sends: then looking up what the thread has is part of it, and no call for
 // each event.
 #[inline(never)]
 fn leave_with_thread(sending: &mut Option<Response>, cx: &Context<'_>) {
-    with_sent(|sent| {
-        let context = sent.context.get();
-        debug_assert!(context.is_some(), "a response is sent, but not in a stream");
-        if let response @ None = &mut *sent.response.borrow_mut() {
-            // It is large, and this moves it once.
-            std::mem::swap(response, sending);
-        }
-        // The stream is polled for the next item, and its future with it. What that
-        // polls with a waker of its own has to be woken, or it is not polled again.
-        // Such is what is in a `FuturesUnordered`. That takes a context of its own,
-        // while the one of the stream is still borrowed, so the two addresses differ.
-        if context != Some(address(cx)) {
-            cx.waker().wake_by_ref();
-        }
-    });
+    // It is large, and this moves it once.
+    with_sent(|sent| sent.leave(cx, |response| std::mem::swap(response, sending)));
 }
 
 #[cfg(test)]

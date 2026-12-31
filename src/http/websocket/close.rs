@@ -25,7 +25,8 @@ pub enum WsCloseCode {
     InvalidMessage,
     /// 4401: an operation came before the connection was accepted.
     Unauthorized,
-    /// 4403: the connection was not accepted.
+    /// 4403: the connection was not accepted, or may no longer be open. See
+    /// [`WebSocketHandle`](crate::http::WebSocketHandle).
     Forbidden,
     /// 4408: the message that initialises the connection did not come in time.
     InitTimeout,

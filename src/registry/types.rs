@@ -5,9 +5,11 @@
 //! and read with the functions of [`MetaType`]. As in a row, its texts are borrowed from
 //! its table and what few types have is in a box.
 
+use std::borrow::Cow;
+
 use super::{
-    CacheControl, MetaDirectiveInvocation, MetaEnumValue, MetaField, MetaInputValue, MetaVisibleFn,
-    ScalarCheckFn, Text, federation,
+    CacheControl, FederationDirective, MetaDirectiveInvocation, MetaEnumValue, MetaField,
+    MetaInputValue, MetaVisibleFn, ScalarCheckFn, Text, federation, federation_directives::List,
 };
 #[cfg(feature = "resolvers")]
 use super::{Context, is_visible};
@@ -53,6 +55,7 @@ more! {
         resolvable: bool = true,
         interface_object: bool = false,
         specified_by_url: Option<Text> = None,
+        federation: List<FederationDirective> = Cow::Borrowed(&[]),
     }
 }
 
@@ -81,7 +84,7 @@ impl MetaTypeAbout {
 pub enum MetaType {
     /// Scalar
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Scalars>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Scalars>
     Scalar {
         about: MetaTypeAbout,
         /// Says why a value is not one of the scalar. Without it, any is.
@@ -89,7 +92,7 @@ pub enum MetaType {
     },
     /// Object
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Objects>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Objects>
     Object {
         about: MetaTypeAbout,
         /// The fields of the object type
@@ -101,7 +104,7 @@ pub enum MetaType {
     },
     /// Interface
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Interfaces>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Interfaces>
     Interface {
         about: MetaTypeAbout,
         /// The fields of the interface
@@ -111,7 +114,7 @@ pub enum MetaType {
     },
     /// Union
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Unions>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Unions>
     Union {
         about: MetaTypeAbout,
         /// The object types that could be the union
@@ -119,7 +122,7 @@ pub enum MetaType {
     },
     /// Enum
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Enums>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Enums>
     Enum {
         about: MetaTypeAbout,
         /// The values of the enum
@@ -127,7 +130,7 @@ pub enum MetaType {
     },
     /// Input object
     ///
-    /// Reference: <https://spec.graphql.org/October2021/#sec-Input-Objects>
+    /// Reference: <https://spec.graphql.org/September2026/#sec-Input-Objects>
     InputObject {
         about: MetaTypeAbout,
         /// The fields of the input object
@@ -176,6 +179,13 @@ macro_rules! builders {
                 directive_invocations: Vec<MetaDirectiveInvocation> => set_directive_invocations
                 $(, $part: $ty => $set)*
             );
+
+            #[doc(hidden)] // For the macros.
+            #[must_use]
+            pub fn federation(mut self, directives: List<FederationDirective>) -> Self {
+                self.0.set_federation(directives);
+                self
+            }
 
             #[must_use]
             pub fn build(self) -> MetaType {
@@ -429,6 +439,15 @@ impl MetaType {
         /// Provide a specification URL for a scalar, it must link to a human-readable
         /// specification of the data format, serialization and coercion rules for it.
         text specified_by_url set_specified_by_url;
+    }
+
+    federation_part!();
+
+    #[doc(hidden)] // For the macro of a scalar, which has no builder.
+    #[must_use]
+    pub fn with_federation(mut self, directives: List<FederationDirective>) -> Self {
+        self.set_federation(directives);
+        self
     }
 
     pub(super) fn add_key(&mut self, key: Text) {

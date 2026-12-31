@@ -65,6 +65,26 @@ macro_rules! shared_methods {
         ) -> ::std::result::Result<(), $crate::persisted_queries::LoadError> {
             self.0.load_persisted_queries(manifest)
         }
+
+        /// Whether the events of a subscription are resolved once for all subscribers that send
+        /// it, see [`shared_subscriptions`](crate::shared_subscriptions). This is for the tests
+        /// of an application: nothing else tells that a selection is no longer shared.
+        ///
+        /// The request is read and checked as any other, without session data. No resolver and
+        /// no guard runs, and nothing is subscribed to. How many groups a topic has is not
+        /// looked at.
+        ///
+        /// # Errors
+        ///
+        /// Says the first thing for which each subscriber resolves the events itself.
+        #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+        #[cfg_attr(docsrs, doc(cfg(feature = "shared-subscriptions")))]
+        pub async fn check_shared_subscription(
+            &self,
+            request: impl Into<$crate::Request> + Send,
+        ) -> ::std::result::Result<(), $crate::shared_subscriptions::NotShared> {
+            self.0.check_shared_subscription(request.into()).await
+        }
     };
 }
 

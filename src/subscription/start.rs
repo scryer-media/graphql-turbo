@@ -3,6 +3,8 @@
 
 //! How a subscription begins, and the streams it then has.
 
+#[cfg(feature = "shared-subscriptions")]
+use std::any::Any;
 use std::{
     future::Future,
     pin::Pin,
@@ -21,8 +23,17 @@ use crate::{
     ServerResult, Value,
     base::{EventStream, ResolverError},
     parser::types::Field,
-    resolver_utils::{Assured, AssuredThen, Call, Output, Returned, Sent, Told, resolve_returned},
+    resolver_utils::{
+        Assured, AssuredThen, Call, Output, Returned, Sent, Told, guard_subscription,
+        resolve_returned,
+    },
     schema::no_object,
+};
+#[cfg(feature = "shared-subscriptions")]
+use crate::{
+    SchemaEnv,
+    resolver_utils::View,
+    shared_subscriptions::{Member, SharedStream},
 };
 
 /// The events of a field.
@@ -46,6 +57,19 @@ pub(crate) trait EventKind: 'static {
         field: &'a Positioned<Field>,
         told: &'a Told<'_>,
     ) -> impl Future<Output = ServerResult<Value>> + Send + 'a;
+
+    /// How to get to an event that several subscribers have together.
+    #[cfg(feature = "shared-subscriptions")]
+    type View: Copy + Send + Sync + 'static;
+
+    /// Such an event of a field, for one of them or for all.
+    #[cfg(feature = "shared-subscriptions")]
+    fn shared<'a>(
+        view: Self::View,
+        schema_env: &'a SchemaEnv,
+        field: &'a Field,
+        event: &'a (dyn Any + Send + Sync),
+    ) -> Self::Event<'a>;
 }
 
 /// The events of a schema of Rust types, which know how to resolve themselves.
@@ -63,6 +87,19 @@ impl EventKind for Typed {
     ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
         resolve_returned(event, ctx, field, Some(told))
     }
+
+    #[cfg(feature = "shared-subscriptions")]
+    type View = for<'a> fn(&'a (dyn Any + Send + Sync)) -> Returned<'a>;
+
+    #[cfg(feature = "shared-subscriptions")]
+    fn shared<'a>(
+        view: Self::View,
+        _schema_env: &'a SchemaEnv,
+        _field: &'a Field,
+        event: &'a (dyn Any + Send + Sync),
+    ) -> Returned<'a> {
+        view(event)
+    }
 }
 
 /// What became of subscribing to a field. The code the macros generate makes
@@ -76,7 +113,23 @@ pub(crate) enum Start<'a, K: EventKind> {
     Unknown,
     /// Something was wrong with an argument.
     Failed(Box<ServerError>),
-    Later(BoxFuture<'a, Result<Messages<'a, K::Event<'a>>, NotStarted>>),
+    Later(BoxFuture<'a, Result<Started<'a, K>, NotStarted>>),
+}
+
+/// The events that a subscriber gets.
+pub(crate) enum Started<'a, K: EventKind> {
+    Own(Messages<'a, K::Event<'a>>),
+    /// Others may have them too. Whether it has its answers together with them is up to what
+    /// it asks for.
+    #[cfg(feature = "shared-subscriptions")]
+    Shared(SharedSource<K>),
+}
+
+/// A subscriber of a hub.
+#[cfg(feature = "shared-subscriptions")]
+pub(crate) struct SharedSource<K: EventKind> {
+    pub(crate) member: Member,
+    pub(crate) view: K::View,
 }
 
 /// Why there is no stream.
@@ -146,7 +199,7 @@ where
     Subscribed(Start::Later(Box::into_pin(Box::new(AssuredThen::new(
         future,
         both_are,
-        |stream, stream_is| Ok(messages(Assured::new(stream, stream_is))),
+        |stream, stream_is| Ok(Started::Own(messages(Assured::new(stream, stream_is)))),
     )))))
 }
 
@@ -163,7 +216,7 @@ where
         future,
         both_are,
         |result: Result<S, E>, stream_is| match result {
-            Ok(stream) => Ok(messages(Assured::new(stream, stream_is))),
+            Ok(stream) => Ok(Started::Own(messages(Assured::new(stream, stream_is)))),
             Err(err) => Err(NotStarted::Refused(err.into())),
         },
     )))))
@@ -181,9 +234,88 @@ where
         future,
         both_are,
         |result: Result<S, NotStarted>, stream_is| {
-            result.map(|stream| messages(Assured::new(stream, stream_is)))
+            result.map(|stream| Started::Own(messages(Assured::new(stream, stream_is))))
         },
     )))))
+}
+
+/// The resolver returns events that several subscribers have together.
+#[cfg(feature = "shared-subscriptions")]
+#[doc(hidden)]
+pub fn subscribe_shared<'a, T, F>(
+    both_are: (Sent<F>, Sent<SharedStream<T>>),
+    future: F,
+) -> Subscribed<'a>
+where
+    T: OutputType + 'static,
+    F: Future<Output = SharedStream<T>> + 'a,
+{
+    Subscribed(Start::Later(Box::into_pin(Box::new(AssuredThen::new(
+        future,
+        both_are,
+        |stream: SharedStream<T>, _| shared::<Typed>(stream.member, view_shared::<T>),
+    )))))
+}
+
+/// The same, or an error.
+#[cfg(feature = "shared-subscriptions")]
+#[doc(hidden)]
+pub fn try_subscribe_shared<'a, T, E, F>(
+    both_are: (Sent<F>, Sent<SharedStream<T>>),
+    future: F,
+) -> Subscribed<'a>
+where
+    T: OutputType + 'static,
+    E: ResolverError,
+    F: Future<Output = Result<SharedStream<T>, E>> + 'a,
+{
+    Subscribed(Start::Later(Box::into_pin(Box::new(AssuredThen::new(
+        future,
+        both_are,
+        |result: Result<SharedStream<T>, E>, _| match result {
+            Ok(stream) => shared::<Typed>(stream.member, view_shared::<T>),
+            Err(err) => Err(NotStarted::Refused(err.into())),
+        },
+    )))))
+}
+
+/// The same for a field with a guard, see [`subscribe_guarded`].
+#[cfg(feature = "shared-subscriptions")]
+#[doc(hidden)]
+pub fn subscribe_guarded_shared<'a, T, F>(
+    both_are: (Sent<F>, Sent<SharedStream<T>>),
+    future: F,
+) -> Subscribed<'a>
+where
+    T: OutputType + 'static,
+    F: Future<Output = Result<SharedStream<T>, NotStarted>> + 'a,
+{
+    Subscribed(Start::Later(Box::into_pin(Box::new(AssuredThen::new(
+        future,
+        both_are,
+        |result: Result<SharedStream<T>, NotStarted>, _| {
+            shared::<Typed>(result?.member, view_shared::<T>)
+        },
+    )))))
+}
+
+/// The subscriber does not start if the hub has no place for it.
+#[cfg(feature = "shared-subscriptions")]
+pub(crate) fn shared<'a, K: EventKind>(
+    mut member: Member,
+    view: K::View,
+) -> Result<Started<'a, K>, NotStarted> {
+    match member.take_failure() {
+        Some(err) => Err(NotStarted::Refused(err)),
+        None => Ok(Started::Shared(SharedSource { member, view })),
+    }
+}
+
+/// The events of a hub have the type of the hub, so there is always one.
+#[cfg(feature = "shared-subscriptions")]
+fn view_shared<T: OutputType + 'static>(event: &(dyn Any + Send + Sync)) -> Returned<'_> {
+    let event = event.downcast_ref::<T>();
+    Returned::view(event.map_or(View::null(), Output::view))
 }
 
 /// What a request for a stream comes to, once it has been read and checked.
@@ -231,27 +363,34 @@ impl<T: SubscriptionType> RootSubscription<Typed> for T {
         let Some(slot) = T::FIELDS.slot(ctx.item.node.name.node.as_str()) else {
             return Start::Unknown;
         };
-        if !T::FIELDS.is_guarded(slot) {
+        let inputs = guard_subscription(ctx);
+        if !T::FIELDS.is_guarded(slot) && inputs.is_none() {
             return SubscriptionType::subscribe(self, slot, ctx).0;
         }
+        let guard = match T::FIELDS.is_guarded(slot) {
+            true => SubscriptionType::guard(self, slot, ctx),
+            false => Call::none(),
+        };
         let subscribe = move || SubscriptionType::subscribe(self, slot, ctx);
-        after_guard(
-            SubscriptionType::guard(self, slot, ctx),
-            Box::new(subscribe),
-            ctx,
-        )
+        after_guard(guard, inputs, Box::new(subscribe), ctx)
     }
 }
 
-/// Subscribes once the guard of the type agrees. Before that no argument is read, and the
-/// guard of the field is not asked.
+/// Subscribes once the guard of the type agrees, and then those of the input fields. Before
+/// that no argument is read, and the guard of the field is not asked.
 fn after_guard<'a>(
     guard: Call<'a>,
+    inputs: Option<BoxFuture<'a, ServerResult<()>>>,
     subscribe: Box<dyn FnOnce() -> Subscribed<'a> + Send + 'a>,
     ctx: &'a Context<'a>,
 ) -> Start<'a, Typed> {
     Start::Later(Box::pin(async move {
         if let Err(err) = guard.wait(ctx).await {
+            return NotStarted::fail(err);
+        }
+        if let Some(inputs) = inputs
+            && let Err(err) = inputs.await
+        {
             return NotStarted::fail(err);
         }
         match subscribe().0 {

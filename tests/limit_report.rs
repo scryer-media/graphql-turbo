@@ -117,7 +117,7 @@ fn request() -> Request {
 
 #[tokio::test]
 async fn the_whole_report() {
-    let numbers = |of: [Option<usize>; 15], limits: [Option<usize>; 15]| {
+    let numbers = |of: [Option<usize>; 16], limits: [Option<usize>; 16]| {
         let pair = |at: usize| json!({ "used": of[at], "limit": limits[at] });
         json!({
             "COMPLEXITY": pair(0),
@@ -133,13 +133,14 @@ async fn the_whole_report() {
             "FIELD_COMPARISONS": pair(10),
             "VALIDATION_ERRORS": pair(11),
             "INPUT_VALUES": pair(12),
-            "EXECUTION_ERRORS": pair(13),
-            "RESPONSE_BYTES": pair(14),
+            "INPUT_READS": pair(13),
+            "EXECUTION_ERRORS": pair(14),
+            "RESPONSE_BYTES": pair(15),
         })
     };
     // The list has 1,001 values. It is read twice and sent once, with the 7 items of the document. The
     // response is `{"a":1000,"b":1000}`.
-    let of = [2, 1, 2, 0, 0, 2, 7, 0, 0, 0, 0, 0, 994, 0, 19].map(Some);
+    let of = [2, 1, 2, 0, 0, 2, 7, 0, 0, 0, 0, 0, 994, 994, 0, 19].map(Some);
     for schema in both!(.limit_aliases(10).limit_depth(1).extension(LimitReport::always())) {
         let limits = [
             None,
@@ -155,6 +156,7 @@ async fn the_whole_report() {
             Some(1_000_000),
             Some(100),
             Some(250_000),
+            Some(10_000_000),
             Some(10_000),
             Some(67_108_864),
         ];
@@ -169,6 +171,7 @@ async fn the_whole_report() {
     for schema in both!(
         .limit_aliases(1)
         .limit_input_values(993)
+        .limit_input_reads(993)
         .limit_mode(SafeMax)
         .extension(LimitReport::always())
     ) {
@@ -186,6 +189,7 @@ async fn the_whole_report() {
             Some(10_000_000),
             Some(100_000),
             Some(10_000_000),
+            Some(400_000_000),
             Some(500_000),
             Some(268_435_456),
         ];
@@ -194,6 +198,12 @@ async fn the_whole_report() {
             {
                 "limit": "INPUT_VALUES",
                 "code": "TOO_MANY_INPUT_VALUES",
+                "configured": 993,
+                "used": 994,
+            },
+            {
+                "limit": "INPUT_READS",
+                "code": "TOO_MANY_INPUT_READS",
                 "configured": 993,
                 "used": 994,
             },

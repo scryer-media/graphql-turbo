@@ -7,7 +7,7 @@ use std::fmt::{self, Display, Formatter};
 use http::StatusCode;
 
 #[cfg(feature = "resolvers")]
-use crate::http::ResponseFormat;
+use crate::http::{ResponseFormat, Statuses};
 use crate::{Value, limit_table::limit_table};
 
 /// A closed list of names that clients get, each with the variant that stands for it.
@@ -183,12 +183,30 @@ wire_names! {
     /// The arguments of a request take more values at once than `limit_input_values`
     /// allows. The extensions have the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
+    /// The fields of a request read more values of arguments, one after the other, than
+    /// `limit_input_reads` allows. The extensions have the `limit`.
+    TooManyInputReads = "TOO_MANY_INPUT_READS",
     /// The JSON of a request has more values than `max_json_values` allows. The
     /// extensions have the `limit`.
     TooManyJsonValues = "TOO_MANY_JSON_VALUES",
     /// A client opens more operations over one connection than `max_operations` of
     /// a WebSocket allows. The extensions have the `limit`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
+    /// A subscription to a shared topic, when as many of them have subscribers as
+    /// `max_topics` of its `SharedOptions` allows.
+    TooManySubscriptionTopics = "TOO_MANY_SUBSCRIPTION_TOPICS",
+    /// A subscriber of shared events is so far behind that some that it has not got are no
+    /// longer kept, and `Lag::End` ends its subscription.
+    SubscriptionLagged = "SUBSCRIPTION_LAGGED",
+    /// An event that is resolved for several subscribers has no answer: a resolver panicked, or
+    /// the spawner of the hub refused the task for it or dropped it. The subscription goes on
+    /// with the next event.
+    SharedEventFailed = "SHARED_EVENT_FAILED",
+    /// The options of a hub have `distinct` or `report_skipped`, and a field without
+    /// `#[graphql(shared)]` returned one of its streams. The server is at fault, not the request.
+    SubscriptionNotShared = "SUBSCRIPTION_NOT_SHARED",
+    /// A subscription to shared events after the application closed their hub.
+    SubscriptionClosed = "SUBSCRIPTION_CLOSED",
     /// The requests of the operations over one connection hold more bytes than
     /// `max_operations_size` of a WebSocket allows. The extensions have the `limit`.
     OperationsTooLarge = "OPERATIONS_TOO_LARGE",
@@ -212,6 +230,14 @@ wire_names! {
     BatchNotSupported = "BATCH_NOT_SUPPORTED",
     /// The server does not answer questions about its schema.
     IntrospectionDisabled = "INTROSPECTION_DISABLED",
+    /// A guard or a resolver of the application returns this if the server does not know who
+    /// the client is, which can sign in and send the request again. The library itself never
+    /// does. Apollo Server and its clients use the same name.
+    Unauthenticated = "UNAUTHENTICATED",
+    /// A guard or a resolver of the application returns this if the server knows who the
+    /// client is, and this one may not have what it asks for. The library itself never does.
+    /// Apollo Server and its clients use the same name.
+    Forbidden = "FORBIDDEN",
     /// The HTTP method is not one for this request. The header `Allow` has those
     /// that are.
     MethodNotAllowed = "METHOD_NOT_ALLOWED",
@@ -283,8 +309,9 @@ macro_rules! limit_kinds {
             /// What a schema limits, and a request can use up or go beyond.
             ///
             /// Each has a setter of the [`SchemaBuilder`](crate::SchemaBuilder). The limits of a
-            /// single value, such as `limit_decoded_bytes`, are not among them, and neither are those
-            /// of a transport. [`ErrorCode::limit_kind`] says which of them an error is about.
+            /// single value, such as `limit_decoded_bytes`, are not among them, and neither are
+            /// those of a transport. [`ErrorCode::limit_kind`] says which
+            /// of them an error is about.
             ///
             /// ```
             /// use graphql_turbo::{ErrorCode, LimitKind};
@@ -334,10 +361,17 @@ macro_rules! limit_kinds {
                     | Self::InternalServerError
                     | Self::ServerShuttingDown
                     | Self::TooManyOperations
+                    | Self::TooManySubscriptionTopics
+                    | Self::SubscriptionLagged
+                    | Self::SharedEventFailed
+                    | Self::SubscriptionNotShared
+                    | Self::SubscriptionClosed
                     | Self::OperationsTooLarge
                     | Self::BatchTooLarge
                     | Self::BatchNotSupported
                     | Self::IntrospectionDisabled
+                    | Self::Unauthenticated
+                    | Self::Forbidden
                     | Self::MethodNotAllowed
                     | Self::UnsupportedMediaType
                     | Self::UnsupportedContentEncoding
@@ -374,9 +408,17 @@ limit_table!(limit_kinds);
 /// It is 400 for a document that cannot be parsed, and 422 for one that can but is
 /// not to be executed with this schema and these variables.
 #[cfg(feature = "resolvers")]
-pub(crate) const fn status_for(code: Option<ErrorCode>, negotiated: ResponseFormat) -> StatusCode {
+pub(crate) const fn status_for(
+    code: Option<ErrorCode>,
+    negotiated: ResponseFormat,
+    statuses: Statuses,
+) -> StatusCode {
     match (negotiated, code) {
         (ResponseFormat::LegacyJson, _) => StatusCode::OK,
+        // The request has no query, and one without what it needs has this status.
+        (_, Some(code)) if statuses.persisted_query && code.is_protocol_reply() => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
         (_, code) => status_of(code),
     }
 }
@@ -396,7 +438,9 @@ impl ErrorCode {
     /// which it does by itself, and so is no failure.
     ///
     /// These have the status 200, whatever content type was negotiated. Another
-    /// one makes proxies and some clients drop the body that says what to do.
+    /// one makes proxies and some clients drop the body that says what to do. The
+    /// specification of GraphQL over HTTP wants another one, which
+    /// [`persisted_query_status`](crate::http::RequestOptions::persisted_query_status) sets.
     pub(crate) const fn is_protocol_reply(self) -> bool {
         matches!(
             self,
@@ -416,6 +460,9 @@ impl ErrorCode {
             | Self::InvalidJson
             | Self::BodyNotReceived
             | Self::InvalidBodyEncoding
+            // An extension refuses with these, and has the status of one without a code.
+            | Self::Unauthenticated
+            | Self::Forbidden
             | Self::PersistedQueryHashMismatch
             | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
             Self::ValidationFailed
@@ -446,7 +493,11 @@ impl ErrorCode {
             | Self::ResponseTooLarge
             | Self::TooManyLookaheadSelections
             | Self::TooManyInputValues
+            | Self::TooManyInputReads
             | Self::TooManyOperations
+            | Self::TooManySubscriptionTopics
+            | Self::SubscriptionLagged
+            | Self::SubscriptionClosed
             | Self::OperationsTooLarge
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded
@@ -455,9 +506,11 @@ impl ErrorCode {
             | Self::BatchNotSupported
             | Self::IntrospectionDisabled
             | Self::PersistedQueryNotInList => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::InternalServerError | Self::DataNotLoaded | Self::UploadStorageFailed => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::InternalServerError
+            | Self::DataNotLoaded
+            | Self::SharedEventFailed
+            | Self::SubscriptionNotShared
+            | Self::UploadStorageFailed => StatusCode::INTERNAL_SERVER_ERROR,
             Self::SchemaOnly => StatusCode::NOT_IMPLEMENTED,
             Self::ServerShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
@@ -495,6 +548,30 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    /// The page has these two, and the status that a refusal with them has.
+    #[cfg(feature = "resolvers")]
+    #[test]
+    fn the_table_of_the_codes_of_guards_is_that_of_the_code() {
+        let text = crate::book::page("error_codes.md");
+        let (_, section) = text
+            .split_once("\n## Guards\n")
+            .expect("it has the section");
+        let (section, _) = section.split_once("\n## ").expect("others are after it");
+        let rows: Vec<_> = section
+            .lines()
+            .filter(|line| line.starts_with("| `"))
+            .collect();
+        let codes = [ErrorCode::Unauthenticated, ErrorCode::Forbidden];
+        assert_eq!(rows.len(), codes.len(), "{section}");
+        for (row, code) in rows.iter().zip(codes) {
+            let status = code.refusal_status().as_u16();
+            assert!(
+                row.starts_with(&format!("| `{code}` | {status} | ")),
+                "{row}"
+            );
+        }
+    }
 
     #[test]
     fn codes_are_distinct_and_read_back() {

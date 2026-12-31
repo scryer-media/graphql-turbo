@@ -16,11 +16,11 @@ use syn::{
 use crate::{
     Mode,
     args::{
-        Argument, DerivedField, ObjectField, RenameRule, RenameRuleExt, RenameTarget,
-        TypeDirectiveLocation,
+        Argument, DerivedField, Mark, ObjectField, RenameRule, RenameRuleExt, RenameTarget,
+        TypeDirectiveLocation, Unshared,
     },
     code::code,
-    entry::{Field, FieldCode, InputMap, InputValue},
+    entry::{Field, FieldCode, InputMap, InputValue, register_flat_args},
     item::Docs,
     output_type::OutputType,
     static_desc::{self, Column},
@@ -60,8 +60,15 @@ impl<'a> Arguments<'a> {
                 let message = "Only an argument of an `entity` resolver can be a `key`.";
                 return Err(Error::new_spanned(ident, message).into());
             }
-            let name = arg_name(ident, arg, rename_args);
-            names.add(&name, ident)?;
+            arg.check_flatten(&ident.ident, ty)?;
+            // The library takes the fields of the type for an argument without a name.
+            let name = match arg.flatten {
+                true => String::new(),
+                false => arg_name(ident, arg, rename_args),
+            };
+            if !arg.flatten {
+                names.add(&name, ident)?;
+            }
             let value = InputValue::argument(&name, ty, arg)?;
             if let Some(entries) = &mut all.entries {
                 let entry = arg
@@ -102,11 +109,18 @@ pub fn register_args(
     args: &[InputArg],
     rename_args: Option<RenameRule>,
 ) -> GeneratorResult<Vec<TokenStream>> {
+    let map = match args.iter().any(|(_, _, arg)| arg.flatten) {
+        true => InputMap::FlatField,
+        false => InputMap::Field,
+    };
     let register = |(ident, ty, arg): &InputArg| {
+        if arg.flatten {
+            return Ok(register_flat_args(&schema_type(ty), arg.secret));
+        }
         let name = arg_name(ident, arg, rename_args);
         Ok(InputValue::argument(&name, ty, arg)?.register(
             crate_name,
-            InputMap::Field,
+            map,
             &schema_type(ty),
             arg.desc.as_ref().map(|desc| desc as &dyn ToTokens),
             &gen_directive_calls(
@@ -140,6 +154,8 @@ impl<'a> InputValue<'a> {
             tags: &arg.tags,
             secret: arg.secret,
             pattern: crate::validators::pattern(&arg.validator),
+            guard: None,
+            federation: arg.federation(),
         })
     }
 }
@@ -169,6 +185,8 @@ pub struct Resolvers<'a> {
     pub complex: bool,
     /// The guard that is for all fields.
     pub guard: Option<&'a Expr>,
+    /// What the type says of all fields.
+    pub unshared: Unshared,
     pub names: Names,
     pub table: Table,
     /// What was read, for an object that needs code to register itself.
@@ -179,8 +197,8 @@ pub struct Resolvers<'a> {
 
 /// What a method adds to the fields.
 pub enum Read {
-    /// The fields of this type.
-    Flattened(Box<Type>),
+    /// The fields of this type, and whether they are marked, see [`Unshared::marks`].
+    Flattened(Box<Type>, Option<Mark>),
     Field(Box<ReadField>),
 }
 
@@ -201,10 +219,11 @@ impl Resolvers<'_> {
         self.fields
             .iter()
             .map(|read| match read {
-                Read::Flattened(ty) => Ok(register_flattened(
+                Read::Flattened(ty, unshared) => Ok(register_flattened(
                     self.crate_name,
                     &quote!(#ty),
                     self.complex,
+                    *unshared,
                 )),
                 Read::Field(field) => self.register_field(field),
             })
@@ -221,7 +240,7 @@ impl Resolvers<'_> {
             args,
             cfg,
         } = read;
-        let register = field.entry(name).register(
+        let register = field.entry(name, self.marks(field)).register(
             crate_name,
             ty,
             FieldCode {
@@ -239,6 +258,13 @@ impl Resolvers<'_> {
         Ok(quote!(#(#cfg)* #register))
     }
 
+    /// See [`Unshared::marks`].
+    fn marks(&self, field: &ObjectField) -> Option<Mark> {
+        let of_type = self.guard.is_some() && !field.skip_object_guard;
+        let is_guarded = field.guard.is_some() || of_type;
+        field.unshared.marks(self.unshared, is_guarded, self.mode)
+    }
+
     /// What a field costs, which only matters to a query.
     fn complexity<'a>(&self, field: &'a ObjectField) -> Option<&'a Expr> {
         field
@@ -249,6 +275,8 @@ impl Resolvers<'_> {
 
     /// Adds the fields of what a method returns.
     pub fn flatten(&mut self, method: &mut ImplItemFn, field: &ObjectField) -> GeneratorResult<()> {
+        let whose = "A flattened field";
+        field.federation().refuse(&method.sig.ident, whose)?;
         self.entries = None;
         // Only used to inject the context placeholder if required.
         extract_input_args(self.crate_name, method)?;
@@ -265,7 +293,9 @@ impl Resolvers<'_> {
             },
             field.guards(),
         );
-        self.fields.push(Read::Flattened(Box::new(ty.value_type())));
+        let unshared = self.marks(field);
+        self.fields
+            .push(Read::Flattened(Box::new(ty.value_type()), unshared));
         Ok(())
     }
 
@@ -287,6 +317,10 @@ impl Resolvers<'_> {
         } else {
             Named::Field.check(&name, &method.sig.ident)?;
         }
+
+        field
+            .federation()
+            .check(Some(&method.sig.ident), &field.override_from)?;
 
         // The first parameter of a batch resolver is the objects instead of
         // `self`.
@@ -314,7 +348,7 @@ impl Resolvers<'_> {
         let signature = method.sig.clone();
         let ty = output_type(&signature)?;
         let schema_ty = match field.batch {
-            true => batch_value_type(&ty)?,
+            true => batch_value_type(&ty, "object")?,
             false => ty.value_type(),
         };
 
@@ -325,12 +359,13 @@ impl Resolvers<'_> {
             }
             Err(()) => (None, get_rustdoc(&Docs::of(&method.attrs))?),
         };
+        let unshared = self.marks(&field);
         if let Some(entries) = &mut self.entries {
             let entry = arguments.entries.as_ref().and_then(|args| {
                 let ty = static_desc::static_type(&schema_ty, self.self_type.map(|ty| ty as _))?;
                 static_desc::field(
                     crate_name,
-                    &field.entry(&name),
+                    &field.entry(&name, unshared),
                     &ty,
                     literal.as_ref()?.as_deref(),
                     args,
@@ -401,7 +436,7 @@ impl ObjectField {
         }
     }
 
-    fn entry<'a>(&'a self, name: &'a str) -> Field<'a> {
+    fn entry<'a>(&'a self, name: &'a str, unshared: Option<Mark>) -> Field<'a> {
         Field {
             name,
             deprecation: &self.deprecation,
@@ -415,21 +450,59 @@ impl ObjectField {
             tags: &self.tags,
             override_from: self.override_from.as_deref(),
             requires_scopes: &self.requires_scopes,
+            shared: false,
+            unshared,
+            federation: self.federation(),
         }
     }
 }
 
 /// The statements that add the fields of another object, to a map or a list.
-pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream, to_list: bool) -> TokenStream {
+pub fn register_flattened(
+    crate_name: &syn::Path,
+    ty: &TokenStream,
+    to_list: bool,
+    unshared: Option<Mark>,
+) -> TokenStream {
     let add = match to_list {
         true => quote!(::std::iter::Extend::extend(&mut fields, more);),
         false => quote!(registry.join_fields(&mut fields, more);),
     };
-    code! {[crate_name, ty, add]
+    let mark = unshared.map(|mark| mark_unshared(crate_name, mark));
+    code! {[crate_name, ty, mark, add]
         #crate_name::__private::assertions::object::<#ty>();
         {
             let more = registry.flattened_fields::<#ty>();
+            #mark
             #add
+        }
+    }
+}
+
+/// Marks the fields in `more`, see [`Unshared::marks`].
+pub fn mark_unshared(crate_name: &syn::Path, mark: Mark) -> TokenStream {
+    match mark {
+        Mark::Unshared => quote!(let more = #crate_name::__private::unshared_fields(more);),
+        Mark::Guarded => quote!(let more = #crate_name::__private::guarded_fields(more);),
+    }
+}
+
+/// The same for an object that a struct holds with no guard before it, if there are others
+/// with one. `flattened_fields` counts those: they are asked for as a resolver is.
+pub fn register_part(
+    crate_name: &syn::Path,
+    ty: &TokenStream,
+    unshared: Option<Mark>,
+) -> TokenStream {
+    let mark = unshared.map(|mark| mark_unshared(crate_name, mark));
+    code! {[crate_name, ty, mark]
+        #crate_name::__private::assertions::object::<#ty>();
+        if let ::std::option::Option::Some(#crate_name::__private::MetaType::Object { fields: more, .. }) =
+            registry.create_fake_output_type::<#ty>()
+        {
+            let more = ::std::iter::Iterator::collect(::std::iter::IntoIterator::into_iter(more));
+            #mark
+            registry.join_fields(&mut fields, more);
         }
     }
 }
@@ -533,19 +606,26 @@ fn take_batch_objects(method: &mut ImplItemFn) -> Result<FnArg, Error> {
     }
 }
 
-/// The type of the field a `batch` resolver is for: what it returns a `Vec` of.
-fn batch_value_type(ty: &OutputType<'_>) -> Result<Type, Error> {
-    let ty = ty.value_type();
-    if let Type::Path(path) = &ty
+/// What a type is a `Vec` of.
+pub fn element_of_vec(ty: &Type) -> Option<&Type> {
+    if let Type::Path(path) = ty
         && let Some(last) = path.path.segments.last()
         && last.ident == "Vec"
         && let PathArguments::AngleBracketed(args) = &last.arguments
         && let Some(GenericArgument::Type(value)) = args.args.first()
     {
-        return Ok(value.clone());
+        return Some(value);
     }
-    Err(Error::new_spanned(
-        &ty,
-        "A batch resolver must return a `Vec` with one value for each object.",
-    ))
+    None
+}
+
+/// The type of the field a `batch` resolver is for: what it returns a `Vec` of, with a value
+/// for `each`.
+pub fn batch_value_type(ty: &OutputType<'_>, each: &str) -> Result<Type, Error> {
+    let ty = ty.value_type();
+    element_of_vec(&ty).cloned().ok_or_else(|| {
+        let message =
+            format!("A batch resolver must return a `Vec` with one value for each {each}.");
+        Error::new_spanned(&ty, message)
+    })
 }

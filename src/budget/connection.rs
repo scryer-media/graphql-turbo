@@ -21,6 +21,9 @@ use std::{
     task::{Context, Poll},
 };
 
+#[cfg(feature = "shared-subscriptions")]
+use std::sync::atomic::AtomicBool;
+
 use super::{Meter, Requested, held::PART};
 use crate::validation::Limits;
 
@@ -49,6 +52,25 @@ pub(crate) struct Connection {
     noted: AtomicUsize,
     /// The number of the last operation.
     last: AtomicU64,
+    /// Whether an event is resolved for a group of subscribers that it was the first to ask
+    /// for.
+    #[cfg(feature = "shared-subscriptions")]
+    resolves_shared: AtomicBool,
+}
+
+/// An event of a group that one of the operations was the first to ask for, for as long as it
+/// is resolved.
+///
+/// That has the limits of a request of its own, and no part of what the operations have
+/// together. So a connection has one of these at a time, however many groups it is in.
+#[cfg(feature = "shared-subscriptions")]
+pub(crate) struct ResolvesShared(Arc<Connection>);
+
+#[cfg(feature = "shared-subscriptions")]
+impl Drop for ResolvesShared {
+    fn drop(&mut self) {
+        self.0.resolves_shared.store(false, Ordering::Release);
+    }
 }
 
 /// The part that one operation has.
@@ -79,6 +101,13 @@ impl Connection {
         self.noted.load(Ordering::Relaxed) != 0
     }
 
+    /// `None` if there is one already.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn resolve_shared(self: &Arc<Self>) -> Option<ResolvesShared> {
+        let had = self.resolves_shared.swap(true, Ordering::Acquire);
+        (!had).then(|| ResolvesShared(self.clone()))
+    }
+
     /// Whether one operation has to be done before the others go on.
     pub(crate) fn is_full(&self) -> bool {
         self.goes_on.load(Ordering::Relaxed) != 0
@@ -97,6 +126,11 @@ impl Operation {
 
     fn held(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) const fn connection(&self) -> &Arc<Connection> {
+        &self.connection
     }
 
     /// Whether the connection is not to ask it now, as another one has to be done first.
@@ -241,6 +275,11 @@ pub(crate) trait Asked {
     /// Whether it was sent, by what makes it. That has nothing any more then, but is still
     /// there until the next answer is asked for.
     fn is_sent(&self) -> bool;
+    /// How long it is so far.
+    #[inline]
+    fn bytes(&self) -> usize {
+        self.meter().counters.bytes()
+    }
 }
 
 impl<'a> Answering<'a> {
@@ -298,20 +337,11 @@ impl<'a> Answering<'a> {
     #[cold]
     #[inline(never)]
     fn note(&mut self, operation: &Operation, asked: &impl Asked) {
-        let Meter {
-            counters,
-            requested,
-            ..
-        } = asked.meter();
+        let requested = asked.meter().requested;
         let waiting = requested.pending.load(Ordering::Relaxed) as usize;
         let held = requested.held() as usize;
         self.noted = Some(Noted { waiting, held });
-        operation.has(
-            waiting,
-            held,
-            counters.bytes(),
-            asked.limits().response_bytes,
-        );
+        operation.has(waiting, held, asked.bytes(), asked.limits().response_bytes);
     }
 }
 

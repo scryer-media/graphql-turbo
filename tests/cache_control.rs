@@ -131,6 +131,8 @@ async fn header_of_a_response() {
         ("{ plainSixty { id ten } }", "max-age=10"),
         ("{ hinted { id } }", "max-age=50"),
         ("{ hintedList { id } }", "max-age=50"),
+        ("{ hinted {} }", "max-age=50"),
+        ("{ nodeSixty {} }", "max-age=20"),
         // One further down takes nothing from the one around it.
         ("{ hinted { plain { id } } }", "no-store"),
         ("{ hinted { plainForty { id } } }", "max-age=40"),

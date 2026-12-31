@@ -13,33 +13,8 @@ use crate::{
     validation::Limits,
 };
 
-/// How the pages of a language write a number.
-#[derive(Debug)]
-pub(crate) struct Language {
-    folder: &'static str,
-    none: &'static str,
-    /// Between two in one cell of a table.
-    and: &'static str,
-    each: &'static str,
-    seconds: &'static str,
-}
-
-pub(crate) const LANGUAGES: [Language; 2] = [
-    Language {
-        folder: "",
-        none: "none",
-        and: ", ",
-        each: " each",
-        seconds: "seconds",
-    },
-    Language {
-        folder: "zh-cn/",
-        none: "无",
-        and: "、",
-        each: "各 ",
-        seconds: "秒",
-    },
-];
+/// How a table says that there is no value.
+const NONE: &str = "none";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Stated {
@@ -57,71 +32,68 @@ struct Stands {
     cells: Vec<String>,
 }
 
-impl Language {
-    pub(crate) fn page(&self, name: &str) -> String {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/src/content/docs")
-            .join(self.folder)
-            .join(name);
-        fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
-    }
+pub(crate) fn page(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/src/content/docs")
+        .join(name);
+    fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+}
 
-    pub(crate) fn write(&self, value: Stated) -> String {
-        match value {
-            Stated::Count(usize::MAX) | Stated::None => self.none.to_owned(),
-            Stated::Count(number) => with_commas(number),
-            Stated::Bytes(bytes) => {
-                // The most that 32 bits can say is one less than 4 GiB.
-                let bytes = bytes as u64 + u64::from(bytes == u32::MAX as usize);
-                let units = [(30, "GiB"), (20, "MiB"), (10, "KiB")];
-                let (bits, unit) = units
-                    .into_iter()
-                    .find(|(bits, _)| bytes % (1 << bits) == 0)
-                    .expect("a size in whole KiB");
-                format!("{} {unit}", bytes >> bits)
-            }
-            Stated::Time(time) => format!("{} {}", time.as_secs(), self.seconds),
+pub(crate) fn write(value: Stated) -> String {
+    match value {
+        Stated::Count(usize::MAX) | Stated::None => NONE.to_owned(),
+        Stated::Count(number) => with_commas(number),
+        Stated::Bytes(bytes) => {
+            // The most that 32 bits can say is one less than 4 GiB.
+            let bytes = bytes as u64 + u64::from(bytes == u32::MAX as usize);
+            let units = [(30, "GiB"), (20, "MiB"), (10, "KiB")];
+            let (bits, unit) = units
+                .into_iter()
+                .find(|(bits, _)| bytes % (1 << bits) == 0)
+                .expect("a size in whole KiB");
+            format!("{} {unit}", bytes >> bits)
         }
+        Stated::Time(time) => format!("{} seconds", time.as_secs()),
     }
+}
 
-    /// The table of a page that has a row for this method, by the methods.
-    fn table(&self, page: &str, method: &str) -> BTreeMap<String, Stands> {
-        let mut tables = vec![BTreeMap::new()];
-        for line in self.page(page).lines() {
-            if !line.starts_with('|') {
-                tables.push(BTreeMap::new());
-                continue;
-            }
-            let cells: Vec<String> = line
-                .trim_matches('|')
-                .split(" | ")
-                .map(|cell| cell.trim().to_owned())
-                .collect();
-            let names: Vec<&str> = cells[0].split('`').skip(1).step_by(2).collect();
-            let alike = cells[1].replace(self.each, "");
-            let values: Vec<&str> = if alike == cells[1] {
-                cells[1].split(self.and).collect()
-            } else {
-                vec![&alike; names.len()]
+/// The table of a page that has a row for this method, by the methods.
+fn table(of: &str, method: &str) -> BTreeMap<String, Stands> {
+    let mut tables = vec![BTreeMap::new()];
+    for line in page(of).lines() {
+        if !line.starts_with('|') {
+            tables.push(BTreeMap::new());
+            continue;
+        }
+        let cells: Vec<String> = line
+            .trim_matches('|')
+            .split(" | ")
+            .map(|cell| cell.trim().to_owned())
+            .collect();
+        let names: Vec<&str> = cells[0].split('`').skip(1).step_by(2).collect();
+        let alike = cells[1].replace(" each", "");
+        let values: Vec<&str> = if alike == cells[1] {
+            cells[1].split(", ").collect()
+        } else {
+            vec![&alike; names.len()]
+        };
+        if names.is_empty() {
+            continue;
+        }
+        let table = tables.last_mut().expect("there is one");
+        for (at, name) in names.into_iter().enumerate() {
+            let row = Stands {
+                value: values.get(at).copied().unwrap_or_default().to_owned(),
+                cells: cells.clone(),
             };
-            if names.is_empty() {
-                continue;
-            }
-            let table = tables.last_mut().expect("there is one");
-            for (at, name) in names.into_iter().enumerate() {
-                let row = Stands {
-                    value: values.get(at).copied().unwrap_or_default().to_owned(),
-                    cells: cells.clone(),
-                };
-                let other = table.insert(name.to_owned(), row);
-                assert!(other.is_none(), "{self:?} {name} has two rows");
-            }
+            let other = table.insert(name.to_owned(), row);
+            assert!(other.is_none(), "{of}: {name} has two rows");
         }
-        tables
-            .into_iter()
-            .find(|table| table.contains_key(method))
-            .unwrap_or_else(|| panic!("{self:?} {page} has no row for {method}"))
     }
+    tables
+        .into_iter()
+        .find(|table| table.contains_key(method))
+        .unwrap_or_else(|| panic!("{of} has no row for {method}"))
 }
 
 fn with_commas(number: usize) -> String {
@@ -138,31 +110,22 @@ fn with_commas(number: usize) -> String {
 
 /// The table that has the first of these methods has all of them, with these defaults, and
 /// no others.
-pub(crate) fn assert_table(page: &str, methods: &[(&str, Stated)]) {
-    for language in &LANGUAGES {
-        let table = language.table(page, methods[0].0);
-        let stated: BTreeMap<&str, &str> = table
-            .iter()
-            .map(|(name, row)| (name.as_str(), row.value.as_str()))
-            .collect();
-        let written = methods
-            .iter()
-            .map(|(name, value)| (*name, language.write(*value)));
-        let written: BTreeMap<&str, String> = written.collect();
-        let code = written.iter().map(|(name, value)| (*name, value.as_str()));
-        assert_eq!(stated, code.collect(), "{language:?} {page}");
-    }
+pub(crate) fn assert_table(of: &str, methods: &[(&str, Stated)]) {
+    let table = table(of, methods[0].0);
+    let stated: BTreeMap<&str, &str> = table
+        .iter()
+        .map(|(name, row)| (name.as_str(), row.value.as_str()))
+        .collect();
+    let written = methods.iter().map(|(name, value)| (*name, write(*value)));
+    let written: BTreeMap<&str, String> = written.collect();
+    let code = written.iter().map(|(name, value)| (*name, value.as_str()));
+    assert_eq!(stated, code.collect(), "{of}");
 }
 
-/// The page says this in both languages, with the value in the place of `{}`.
-pub(crate) fn assert_says(page: &str, value: Stated, texts: [&str; 2]) {
-    for (language, text) in LANGUAGES.iter().zip(texts) {
-        let text = text.replace("{}", &language.write(value));
-        assert!(
-            language.page(page).contains(&text),
-            "{language:?} {page} does not say: {text}"
-        );
-    }
+/// The page says this, with the value in the place of `{}`.
+pub(crate) fn assert_says(of: &str, value: Stated, text: &str) {
+    let text = text.replace("{}", &write(value));
+    assert!(page(of).contains(&text), "{of} does not say: {text}");
 }
 
 /// A row of `limit_table`.
@@ -257,35 +220,33 @@ limit_table!(rows);
 
 #[test]
 fn the_table_of_limits_is_that_of_the_code() {
-    for language in &LANGUAGES {
-        let mut table = language.table("limits.md", "limit_depth");
-        for row in rows() {
-            let name = row.setter;
-            let cells = table
-                .remove(name)
-                .unwrap_or_else(|| panic!("{language:?} has no row for {name}"))
-                .cells;
-            assert_eq!(cells[1], language.write(row.default), "{language:?} {name}");
-            assert_eq!(cells[2], language.write(row.safe), "{language:?} {name}");
-            let codes: Vec<String> = row
-                .codes
-                .iter()
-                .map(|code| format!("`{}`", code.as_str()))
-                .collect();
-            let first = codes.first().map_or(language.none, String::as_str);
-            assert_eq!(cells[3], first, "{language:?} {name}");
-            for code in codes.iter().skip(1) {
-                assert!(cells[4].contains(code), "{language:?} {name}: {code}");
-            }
+    let mut table = table("limits.md", "limit_depth");
+    for row in rows() {
+        let name = row.setter;
+        let cells = table
+            .remove(name)
+            .unwrap_or_else(|| panic!("limits.md has no row for {name}"))
+            .cells;
+        assert_eq!(cells[1], write(row.default), "{name}");
+        assert_eq!(cells[2], write(row.safe), "{name}");
+        let codes: Vec<String> = row
+            .codes
+            .iter()
+            .map(|code| format!("`{}`", code.as_str()))
+            .collect();
+        let first = codes.first().map_or(NONE, String::as_str);
+        assert_eq!(cells[3], first, "{name}");
+        for code in codes.iter().skip(1) {
+            assert!(cells[4].contains(code), "{name}: {code}");
         }
-        if cfg!(not(feature = "big-numbers")) {
-            table.remove("limit_big_number_digits");
-        }
-        if cfg!(not(feature = "incremental-delivery")) {
-            table.remove("limit_label_bytes");
-        }
-        assert!(table.is_empty(), "{language:?}: no limit is {table:?}");
     }
+    if cfg!(not(feature = "big-numbers")) {
+        table.remove("limit_big_number_digits");
+    }
+    if cfg!(not(feature = "incremental-delivery")) {
+        table.remove("limit_label_bytes");
+    }
+    assert!(table.is_empty(), "no limit is {table:?}");
 }
 
 /// The most that a schema can say for a limit is in the error for one that says more.
@@ -307,80 +268,45 @@ fn the_text_about_limits_has_the_numbers_of_the_code() {
         nested_selections: usize::MAX,
         ..limits
     };
-    let texts = if crate::parser::STACK_GROWS {
-        [
-            "at most, or {} [with `grow-stack`]",
-            "(#更深的请求) 时为 {}。",
-        ]
+    let text = if crate::parser::STACK_GROWS {
+        "at most, or {} [with `grow-stack`]"
     } else {
-        ["It can be {} at most, or", "最大为 {}，[启用"]
+        "It can be {} at most, or"
     };
     let waiting = Stated::Count(limits.waiting);
     let decoded = Stated::Bytes(limits.input.bytes as usize);
-    for (page, value, texts) in [
+    for (page, value, text) in [
         (
             "limits.md",
             most(recursive, LimitKind::RecursiveDepth),
-            texts,
+            text,
         ),
-        (
-            "limits.md",
-            most(nested, LimitKind::NestedSelections),
-            texts,
-        ),
+        ("limits.md", most(nested, LimitKind::NestedSelections), text),
         (
             "limits.md",
             Stated::Bytes(limits.held),
-            [
-                "the objects among them take {}.",
-                "其中的对象共占用 {} 内存",
-            ],
+            "the objects among them take {}.",
         ),
         (
             "limits.md",
             Stated::Count(limits.looked_at as usize),
-            ["after the first {} of a request", "一个请求的前 {} 个不计"],
+            "after the first {} of a request",
         ),
-        (
-            "websockets.md",
-            waiting,
-            [
-                "{} by default, is for the fields",
-                "默认 {}，限制所有操作中",
-            ],
-        ),
+        ("websockets.md", waiting, "{} by default, is for the fields"),
         (
             "websockets.md",
             Stated::Bytes(limits.held),
-            ["The {} that waiting objects", "可占用的 {} 内存"],
+            "The {} that waiting objects",
         ),
         (
             "websockets.md",
             Stated::Bytes(limits.response_bytes),
-            [
-                "{} by default, is for their responses",
-                "默认 {}，限制所有未完成响应",
-            ],
+            "{} by default, is for their responses",
         ),
-        (
-            "dataloader.md",
-            waiting,
-            [
-                "while {} fields and items wait",
-                "有 {} 个字段和列表项在等待",
-            ],
-        ),
-        (
-            "custom_scalars.md",
-            decoded,
-            ["It may stand for {},", "解码后最多 {}，"],
-        ),
-        (
-            "scalars.md",
-            decoded,
-            ["stands for at most {}:", "解码后最多 {}："],
-        ),
+        ("dataloader.md", waiting, "while {} fields and items wait"),
+        ("custom_scalars.md", decoded, "It may stand for {},"),
+        ("scalars.md", decoded, "stands for at most {}:"),
     ] {
-        assert_says(page, value, texts);
+        assert_says(page, value, text);
     }
 }

@@ -6,7 +6,7 @@ The default features are `resolvers` and `serde_json`. This example adds batchin
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.0.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
+graphql-turbo = { version = "2.1.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
 ```
 
 ## Requests
@@ -25,8 +25,9 @@ graphql-turbo = { version = "2.0.0", features = ["dataloader", "tokio", "graphiq
 | `resolvers` | All that executes a request. On by default. A build without it [only writes the schema](sdl_export.md#a-build-without-the-resolvers). |
 | `dynamic-schema` | [Schemas that are built at run time](dynamic_schema.md). |
 | `incremental-delivery` | `@defer` and `@stream` for queries and mutations, after a draft of the specification. See [HTTP requests](http_requests.md#responses-in-parts). |
+| `shared-subscriptions` | Resolves an event of a subscription [once for many subscribers](subscription.md#one-event-for-many-subscribers). |
 | `dataloader` | [DataLoader](dataloader.md). |
-| `tokio` | Provides `TokioSpawner` and `TokioTimer` for a Tokio-backed loader. Enable `dataloader` separately. |
+| `tokio` | Provides `TokioSpawner` and `TokioTimer`, for a loader or a hub of shared subscriptions on Tokio. Enable `dataloader` or `shared-subscriptions` separately. |
 | `regex` | The [validator](input_value_validators.md) `regex`. |
 | `grow-stack` | Adds to the stack for [requests that are nested deeper](limits.md#deeper-requests). It needs a C compiler. |
 
@@ -67,8 +68,8 @@ To build without `serde_json`:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.0.0", default-features = false, features = ["resolvers", "sonic-rs"] }
-graphql-turbo-axum = { version = "2.0.0", default-features = false, features = ["sonic-rs"] }
+graphql-turbo = { version = "2.1.0", default-features = false, features = ["resolvers", "sonic-rs"] }
+graphql-turbo-axum = { version = "2.1.0", default-features = false, features = ["sonic-rs"] }
 ```
 
 ## Hash tables

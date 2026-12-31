@@ -116,7 +116,7 @@ pub async fn test_key_of_boxed_and_flattened_inputs() {
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
     assert!(
-        sdl.contains(r#"@key(fields: "id key { x y inner { v } many }")"#),
+        sdl.contains(r#"@key(fields: "id key { x y { v } inner { v } many { v } }")"#),
         "{sdl}"
     );
 }
@@ -1715,5 +1715,53 @@ async fn entities_that_are_not_compiled() {
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({ "_entities": [{ "id": "1" }] })
+    );
+}
+
+/// A key has the fields of an input object however it is wrapped. One that has itself in it
+/// ends there, and a scalar has no fields, not even one whose value is an object.
+#[test]
+fn test_key_of_wrapped_inputs() {
+    #[derive(InputObject)]
+    struct Part {
+        id: i32,
+        next: Option<Box<Part>>,
+        more: Vec<Leaf>,
+    }
+
+    #[derive(InputObject)]
+    struct Leaf {
+        v: Option<i32>,
+    }
+
+    #[derive(SimpleObject)]
+    struct Found {
+        id: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn find(
+            &self,
+            _parts: Option<Vec<Option<Part>>>,
+            _json: Json<Vec<i32>>,
+            _jsons: Option<Vec<Json<i32>>>,
+            _leaf: Option<Leaf>,
+        ) -> Option<Found> {
+            None
+        }
+    }
+
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
+        .sdl_with_options(SDLExportOptions::new().federation());
+    assert!(
+        sdl.contains(
+            r#"type Found @key(fields: "parts { id next more { v } } json jsons leaf { v }") {"#
+        ),
+        "{sdl}"
     );
 }

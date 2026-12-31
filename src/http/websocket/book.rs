@@ -14,9 +14,8 @@ use super::{
 use crate::{
     LimitMode,
     book::{
-        LANGUAGES,
         Stated::{self, Bytes, Count, Time},
-        assert_says, assert_table,
+        assert_says, assert_table, page,
     },
     http::{MAX_PIECE_SIZE, RequestHead, RequestOptions},
 };
@@ -58,20 +57,18 @@ fn the_table_of_websocket_options_is_that_of_the_code() {
 
 #[test]
 fn the_codes_of_the_limits_of_a_connection_are_those_of_the_code() {
-    for language in &LANGUAGES {
-        for (name, limit) in ConnectionLimit::ALL {
-            let code = limit.error(1).code.expect("it has one");
-            let (name, code) = (format!("`{name}`"), format!("`{}`", code.as_str()));
-            for (page, first, other) in [
-                ("websockets.md", &name, &code),
-                ("error_codes.md", &code, &name),
-            ] {
-                let start = format!("| {first} |");
-                let page_text = language.page(page);
-                let mut rows = page_text.lines().filter(|line| line.starts_with(&start));
-                let row = rows.next().unwrap_or_default();
-                assert!(row.contains(other), "{language:?} {page} {first}: {row}");
-            }
+    for (name, limit) in ConnectionLimit::ALL {
+        let code = limit.error(1).code.expect("it has one");
+        let (name, code) = (format!("`{name}`"), format!("`{}`", code.as_str()));
+        for (of, first, other) in [
+            ("websockets.md", &name, &code),
+            ("error_codes.md", &code, &name),
+        ] {
+            let start = format!("| {first} |");
+            let text = page(of);
+            let mut rows = text.lines().filter(|line| line.starts_with(&start));
+            let row = rows.next().unwrap_or_default();
+            assert!(row.contains(other), "{of} {first}: {row}");
         }
     }
 }
@@ -81,85 +78,73 @@ fn the_text_about_websockets_has_the_numbers_of_the_code() {
     let accepted = accepted();
     let (strict, safe) = (LimitMode::Strict, LimitMode::SafeMax);
     let operations = |mode| stated("max_operations", Operations, mode);
-    for (page, value, texts) in [
+    for (page, value, text) in [
         (
             "websockets.md",
             Time(DEFAULT_KEEPALIVE_INTERVAL),
-            ["asks each client every {} ", "服务端每 {}询问一次"],
+            "asks each client every {} ",
         ),
         (
             "websockets.md",
             Time(2 * DEFAULT_KEEPALIVE_INTERVAL),
-            ["ends after 30 to {}.", "在 30 到 {}后结束"],
+            "ends after 30 to {}.",
         ),
         (
             "websockets.md",
             Time(DEFAULT_WRITE_TIMEOUT),
-            ["has waited for {} without", "一条消息等待了 {}，"],
+            "has waited for {} without",
         ),
         (
             "websockets.md",
             Time(2 * DEFAULT_WRITE_TIMEOUT),
-            ["noticed after {} at most", "最多 {}就会被发现"],
+            "noticed after {} at most",
         ),
         (
             "websockets.md",
             operations(safe),
-            ["a connection has {} operations", "一个连接可以有 {} 个操作"],
+            "a connection has {} operations",
         ),
         (
             "websockets.md",
             stated("max_operations_size", OperationsSize, safe),
-            ["operations of {} together", "合计 {}；"],
+            "operations of {} together",
         ),
         (
             "websockets.md",
             Bytes(MAX_PIECE_SIZE),
-            [
-                "A message of more than {} goes out",
-                "超过 {} 的消息用多个帧",
-            ],
+            "A message of more than {} goes out",
         ),
         (
             "websockets.md",
             Count(MAX_ID),
-            ["an `id` of at most {} bytes", "`id` 最多 {} 字节"],
+            "an `id` of at most {} bytes",
         ),
         (
             "websockets.md",
             Bytes(accepted.max_frame_size()),
-            [
-                "sent as one frame has at most {} by default",
-                "用一个帧发送的消息最多 {}。",
-            ],
+            "sent as one frame has at most {} by default",
         ),
         (
             "websockets.md",
             Bytes(RequestOptions::default().max_json_size),
-            ["`max_json_size`, which is {}.", "`max_json_size`，即 {}。"],
+            "`max_json_size`, which is {}.",
         ),
         (
             "websockets.md",
             Bytes(accepted.read_buffer_size()),
-            ["It is {}: how much", "它是 {}：一次"],
+            "It is {}: how much",
         ),
         (
             "limits.md",
             operations(strict),
-            [
-                "It has {} operations at once",
-                "一个连接最多同时有 {} 个操作",
-            ],
+            "It has {} operations at once",
         ),
         (
             "limits.md",
             operations(safe),
-            [
-                "and {} with `LimitMode::SafeMax`",
-                "`LimitMode::SafeMax` 时为 {} 个",
-            ],
+            "and {} with `LimitMode::SafeMax`",
         ),
     ] {
-        assert_says(page, value, texts);
+        assert_says(page, value, text);
     }
 }

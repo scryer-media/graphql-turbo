@@ -12,11 +12,12 @@ use crate::{
     Mode,
     args::{
         self, RenameRuleExt, RenameTarget, Resolvability, SimpleObjectField, TypeDirectiveLocation,
+        Unshared,
     },
     assertion::{Also, Derived},
     code::code,
     entry::{Field, FieldCode, Object},
-    resolver::register_flattened,
+    resolver::{mark_unshared, register_flattened, register_part},
     static_desc::{self, FieldTable},
     table::{FieldGuard, Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
@@ -140,6 +141,12 @@ fn expand(
         }
     }
 
+    // As `Table::part` tells them apart.
+    let is_guarded = |field: &args::SimpleObjectField| {
+        field.guard.is_some() || (object_args.guard.is_some() && !field.skip_object_guard)
+    };
+    let has_guarded_part = (s.fields.iter()).any(|field| field.flatten && is_guarded(field));
+
     let mut names = Names::of(Named::Field);
     for SimpleObjectFieldGenerator { field, derived } in &processed_fields {
         if (field.skip || field.skip_output) && derived.is_none() {
@@ -177,6 +184,9 @@ fn expand(
             field.owned
         };
 
+        let unshared = field
+            .unshared
+            .marks(object_args.unshared, is_guarded(field), mode);
         let entry = Field {
             name: &field_name,
             deprecation: &field.deprecation,
@@ -190,7 +200,16 @@ fn expand(
             tags: &field.tags,
             override_from: field.override_from.as_deref(),
             requires_scopes: &field.requires_scopes,
+            shared: false,
+            unshared,
+            federation: field.federation(),
         };
+        entry
+            .federation
+            .check(field.ident.as_ref(), &field.override_from)?;
+        if field.flatten {
+            entry.federation.refuse(ident, "A flattened field")?;
+        }
         // What a field costs only matters to a query.
         let complexity = field.complexity.as_ref().filter(|_| mode == Mode::Full);
         let in_code = field.flatten || !field.directives.is_empty() || complexity.is_some();
@@ -233,7 +252,10 @@ fn expand(
 
         if !tabled {
             schema_fields.push(if field.flatten {
-                register_flattened(&crate_name, &quote!(#ty), false)
+                match has_guarded_part && !is_guarded(field) {
+                    true => register_part(&crate_name, &quote!(#ty), unshared),
+                    false => register_flattened(&crate_name, &quote!(#ty), false, unshared),
+                }
             } else {
                 entry.register(
                     &crate_name,
@@ -362,6 +384,10 @@ fn expand(
             Some(names.join(" "))
         }
     };
+    // The guard of the struct is asked before the fields of its `ComplexObject` as well.
+    let is_guarded = object_args.guard.is_some();
+    let mark = (object_args.unshared).marks(Unshared(false), is_guarded, mode);
+    let complex_unshared = mark.filter(|_| object_args.complex);
     let object = Object {
         cache_control: &object_args.cache_control,
         extends: object_args.extends,
@@ -374,6 +400,8 @@ fn expand(
         subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
+        complex_unshared,
+        federation: object_args.federation(),
     };
     let complex = object_args
         .complex
@@ -404,13 +432,16 @@ fn expand(
     let mut concat_complex_fields = quote!();
     let mut add_complex_fields = quote!();
     if object_args.complex {
-        concat_complex_fields = code! {[crate_name]
+        let mark = complex_unshared.map(|mark| mark_unshared(&crate_name, mark));
+        concat_complex_fields = code! {[crate_name, mark]
             let more = <Self as #crate_name::__private::ComplexObject>::fields(registry);
+            #mark
             registry.join_fields(&mut fields, more);
         };
         // There the fields are borrowed already.
-        add_complex_fields = code! {[crate_name]
+        add_complex_fields = code! {[crate_name, mark]
             let more = <Self as #crate_name::__private::ComplexObject>::fields(registry);
+            #mark
             registry.join_fields(fields, more);
         };
     }

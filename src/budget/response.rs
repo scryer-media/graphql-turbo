@@ -8,6 +8,8 @@ use std::sync::{Mutex, OnceLock, atomic::Ordering};
 use graphql_turbo_value::Rendered;
 
 use super::{Counters, Meter};
+#[cfg(feature = "dynamic-schema")]
+use crate::hash::HashSet;
 #[cfg(feature = "incremental-delivery")]
 use crate::parser::__private::plan::Later;
 use crate::{
@@ -68,6 +70,45 @@ impl Counters {
     pub(crate) fn note_error(&self, error: &ServerError) -> u32 {
         self.add_bytes(length_of(error));
         self.errors.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Counts what an answer took that was made once for several, as if it was made here.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn count_as(&self, other: &Self) {
+        // Destructured, so that nothing new is left out.
+        let Self {
+            bytes,
+            errors,
+            values,
+            held_values,
+            sure_values,
+            refused_values,
+            read_values,
+            ahead,
+            looked_at,
+            is_made,
+            #[cfg(feature = "incremental-delivery")]
+                parts: _,
+        } = other;
+        for (own, other) in [
+            (&self.bytes, bytes),
+            (&self.values, values),
+            (&self.held_values, held_values),
+            (&self.sure_values, sure_values),
+        ] {
+            own.store(other.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        for (own, other) in [
+            (&self.refused_values, refused_values),
+            (&self.read_values, read_values),
+            (&self.errors, errors),
+            (&self.ahead, ahead),
+            (&self.looked_at, looked_at),
+        ] {
+            own.store(other.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        self.is_made
+            .store(is_made.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
     pub(crate) fn bytes_left(&self, limits: &Limits) -> usize {
@@ -305,6 +346,8 @@ impl Answer {
                 response.errors.append(&mut errors);
             }
         }
+        #[cfg(feature = "dynamic-schema")]
+        drop_told_nulls(&mut response.errors);
         counters.add_bytes(uncounted);
         if let Err(err) = counters.check(limits) {
             // The error may be there already, from where the work ended.
@@ -325,6 +368,22 @@ impl Answer {
             error_order::sort_errors(&mut response.errors, operation);
         }
     }
+}
+
+/// Takes out the errors that only say that a value is `null`, where a resolver told why it
+/// is: there is one error for a place in the response. The error is looked for here and not
+/// where the value is, so that it is one pass, and none for a response without errors.
+#[cfg(feature = "dynamic-schema")]
+fn drop_told_nulls(errors: &mut Vec<ServerError>) {
+    if errors.len() < 2 || !errors.iter().any(ServerError::is_unwanted_null) {
+        return;
+    }
+    let told = errors.iter().filter(|error| !error.is_unwanted_null());
+    let told: HashSet<&[PathSegment]> = told.map(ServerError::path).collect();
+    let is_kept = |error: &ServerError| !error.is_unwanted_null() || !told.contains(error.path());
+    let kept: Vec<bool> = errors.iter().map(is_kept).collect();
+    let mut kept = kept.into_iter();
+    errors.retain(|_| kept.next().unwrap_or(true));
 }
 
 /// How long an error is as JSON, about.

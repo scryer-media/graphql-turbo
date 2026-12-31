@@ -429,6 +429,7 @@ fn arguments_of_an_entity_resolver() {
         ("deprecation", "deprecation"),
         ("tag = \"b\"", "tag"),
         ("directive = a::apply()", "directive"),
+        ("flatten", "flatten"),
     ] {
         let expected = format!(
             "An argument of an entity resolver has no use for `{name}`: it is not in the schema."
@@ -813,4 +814,307 @@ fn arguments_of_directives() {
             assert_eq!(errors(kind, location, &item), [why], "{item}");
         }
     }
+}
+
+/// The name of an input type is the whole one or has a suffix, and not both.
+#[test]
+fn a_suffix_for_the_name_of_an_input() {
+    const WHOLE: &str =
+        "`input_name` is the whole name, so `input_name_suffix` cannot be there as well.";
+    const TYPE: &str = "With `name_type` the name is that of `TypeName`, which has no suffix.";
+    const NAME: &str = "`AIn-` cannot be the name of a type: a name has the letters `a` to `z` \
+                        and `A` to `Z`, `_`, and digits after the first of these";
+    for (args, expected) in [
+        ("input_name_suffix = \"In\"", &[][..]),
+        ("input_name = \"B\", input_name_suffix = \"In\"", &[WHOLE]),
+        ("name_type, input_name_suffix = \"In\"", &[TYPE]),
+        ("input_name_suffix = \"In-\"", &[NAME]),
+        ("input_name_suffix = 1", &["Unexpected type `int`"]),
+        (
+            "concrete(name = \"A\", params(i32), input_name = \"B\", input_name_suffix = \"In\")",
+            &[WHOLE],
+        ),
+    ] {
+        for (kind, item) in [
+            (MacroKind::InputObject, "struct A { a: i32 }"),
+            (MacroKind::OneofObject, "enum A { B(i32) }"),
+        ] {
+            let item = format!("#[graphql({args})] {item}");
+            assert_eq!(errors(kind, "", &item), expected, "{item}");
+        }
+    }
+    let args = "concrete(name = \"B\", params(i32), input_name_suffix = \"In\")";
+    assert_eq!(
+        errors(
+            MacroKind::Object,
+            args,
+            "impl<T> A<T> { fn a(&self) -> i32 { 1 } }"
+        ),
+        ["`input_name_suffix` is for the derive macros, not for `#[Object]`."]
+    );
+}
+
+/// The fields of its type are in the schema instead of a flattened argument.
+#[test]
+fn a_flattened_argument_has_nothing_to_say_about_itself() {
+    let no_use = |name: &str| {
+        format!(
+            "An argument with `flatten` has no use for `{name}`: the fields of its type are in the \
+             schema instead of it."
+        )
+    };
+    let marks = [
+        ("desc = \"b\"", "desc"),
+        ("default", "default"),
+        ("default_with = \"a()\"", "default_with"),
+        ("visible = false", "visible"),
+        ("inaccessible", "inaccessible"),
+        ("deprecation", "deprecation"),
+        ("tag = \"b\"", "tag"),
+        ("directive = a::apply()", "directive"),
+        ("cost = 1", "cost"),
+        ("from_context = \"$b { c }\"", "from_context"),
+    ];
+    for kind in [
+        MacroKind::Object,
+        MacroKind::ComplexObject,
+        MacroKind::Subscription,
+    ] {
+        let of = |mark: &str, ty: &str| {
+            let item = format!(
+                "impl A {{ async fn a(&self, #[graphql(flatten, {mark})] b: {ty}) -> i32 {{ 0 }} }}"
+            );
+            errors(kind, "", &item)
+        };
+        assert_eq!(of("secret, process_with = \"f\"", "B"), [""; 0]);
+        for (mark, name) in marks.into_iter().chain([("name = \"c\"", "name")]) {
+            assert_eq!(of(mark, "B"), [no_use(name)], "{kind:?}: {mark}");
+        }
+        for text in ["&str", "Option<Cow<'_, str>>"] {
+            assert_eq!(
+                of("", text),
+                ["Only an input object has fields that can be flattened."],
+                "{kind:?}: {text}"
+            );
+        }
+    }
+    let interface = |mark: &str| {
+        let item = format!(
+            "#[graphql(field(name = \"a\", ty = \"i32\", arg(name = \"b\", ty = \"B\", flatten, {mark})))]
+             enum A {{ C(C) }}"
+        );
+        errors(MacroKind::Interface, "", &item)
+    };
+    assert_eq!(interface("secret"), [""; 0]);
+    for (mark, name) in marks {
+        assert_eq!(interface(mark), [no_use(name)], "{mark}");
+    }
+    let item = "fn a(#[graphql(flatten)] b: B) {}";
+    assert_eq!(
+        errors(MacroKind::Directive, "location = \"Field\"", item),
+        ["An argument of a directive cannot be flattened."]
+    );
+}
+
+#[test]
+fn a_flattened_input_field_has_no_guard() {
+    let errors = errors(
+        MacroKind::InputObject,
+        "",
+        "struct A { #[graphql(flatten, guard = \"D\")] b: B }",
+    );
+    let expected = "A flattened field is not in the schema, so no request gives it: put the guard \
+                    on the fields of its input object.";
+    assert_eq!(errors, [expected]);
+}
+
+/// The directives of federation that few things have.
+#[test]
+fn arguments_of_federation_directives() {
+    let field = |attribute: &str| format!("struct A {{ #[graphql({attribute})] a: i32 }}");
+    let object = |attribute: &str| {
+        format!("impl A {{ #[graphql({attribute})] async fn a(&self, b: i32) -> i32 {{ 1 }} }}")
+    };
+    let missing = "`override_label` is a part of `override_from`, which is missing.";
+    for (attribute, expected) in [
+        (
+            "authenticated, cost = -1, policy = \"a\", policy = \"b\"",
+            None,
+        ),
+        ("list_size", Some("Unexpected meta-item format `word`")),
+        (
+            "list_size(slicing_arguments(\"b\"), assumed_size = 1)",
+            None,
+        ),
+        ("override_from = \"b\", override_label = \"c\"", None),
+        ("override_label = \"c\"", Some(missing)),
+        ("cost = \"1\"", Some("Unexpected type `string`")),
+        ("cost = 1, cost = 2", Some("Duplicate field `cost`")),
+        (
+            "list_size(size = 1)",
+            Some(
+                "Unknown option: `size`. Available values: `assumed_size`, \
+                 `require_one_slicing_argument`, `sized_fields`, `slicing_arguments`",
+            ),
+        ),
+    ] {
+        for (kind, item) in [
+            (MacroKind::SimpleObject, field(attribute)),
+            (MacroKind::Object, object(attribute)),
+        ] {
+            let found = errors(kind, "", &item);
+            let found: Vec<_> = found.iter().map(String::as_str).collect();
+            assert_eq!(found, Vec::from_iter(expected), "{item}");
+        }
+    }
+
+    let merged = |attributes: &str| {
+        let item = format!("#[graphql({attributes})] struct A(B);");
+        errors(MacroKind::MergedObject, "", &item)
+    };
+    let all = "authenticated, requires_scopes = \"a\", requires_scopes = \"b c\", \
+               policy = \"a\", cost = 1, cache_tag = \"a\", context = \"a\"";
+    assert_eq!(merged(all), [""; 0]);
+    assert_eq!(merged("requires_scopes = 1"), ["Unexpected type `int`"]);
+    let newtype = |attributes: &str| {
+        let item = format!("#[graphql({attributes})] struct A(i32);");
+        errors(MacroKind::NewType, "", &item)
+    };
+    let all = "name, authenticated, requires_scopes = \"a\", requires_scopes = \"b c\", \
+               policy = \"a\", cost = 1";
+    assert_eq!(newtype(all), [""; 0]);
+    assert_eq!(
+        newtype("name, requires_scopes = 1"),
+        ["Unexpected type `int`"]
+    );
+
+    // What no router reads there.
+    for (kind, item) in [
+        (MacroKind::Union, "#[graphql(cost = 1)] enum A { B(B) }"),
+        (
+            MacroKind::InputObject,
+            "#[graphql(cost = 1)] struct A { a: i32 }",
+        ),
+        (
+            MacroKind::Interface,
+            "#[graphql(cost = 1, field(name = \"a\", ty = \"i32\"))] enum A { B(B) }",
+        ),
+    ] {
+        assert_eq!(errors(kind, "", item), ["Unknown option: `cost`"], "{item}");
+    }
+
+    // Those that federation had before are not for these either.
+    let subscription = |attribute: &str| {
+        let method = "async fn a(&self) -> impl Stream<Item = i32> { todo!() }";
+        let item = format!("impl A {{ #[graphql({attribute})] {method} }}");
+        errors(MacroKind::Subscription, "", &item)
+    };
+    for attribute in ["cost", "authenticated", "inaccessible", "requires_scopes"] {
+        let expected = format!("Unknown option: `{attribute}`");
+        let found = subscription(&format!("{attribute} = \"a\""));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with(&expected), "{found:?}");
+    }
+    // Nor is one for a member, whose other attributes are let through.
+    for (kind, item) in [
+        (
+            MacroKind::MergedObject,
+            "struct A(#[graphql(cost = 1, b)] B);",
+        ),
+        (
+            MacroKind::MergedSubscription,
+            "struct A(#[graphql(cost = 1, b)] B);",
+        ),
+        (
+            MacroKind::NewType,
+            "#[graphql(name)] struct A(#[graphql(cost = 1, b)] i32);",
+        ),
+        (MacroKind::Union, "enum A { B(#[graphql(cost = 1, b)] B) }"),
+    ] {
+        assert_eq!(errors(kind, "", item), ["Unknown option: `cost`"], "{item}");
+    }
+    let variant = |attribute: &str| {
+        let interface = "#[graphql(field(name = \"a\", ty = \"i32\"))]";
+        let item = format!("{interface} enum A {{ #[graphql({attribute})] B(B) }}");
+        errors(MacroKind::Interface, "", &item)
+    };
+    assert_eq!(
+        variant("authenticated"),
+        ["Unknown option: `authenticated`"]
+    );
+    assert_eq!(variant("cost = 1"), [""; 0]);
+
+    // What is not in the schema itself.
+    let flattened = "A flattened field has no use for `cost`: it is not in the schema.";
+    for (kind, item) in [
+        (MacroKind::SimpleObject, field("flatten, cost = 1")),
+        (MacroKind::InputObject, field("flatten, cost = 1")),
+        (
+            MacroKind::ComplexObject,
+            "impl A { #[graphql(flatten, cost = 1)] async fn a(&self) -> B { B } }".to_owned(),
+        ),
+    ] {
+        assert_eq!(errors(kind, "", &item), [flattened], "{item}");
+    }
+    for attribute in ["policy", "requires_scopes"] {
+        let expected = format!(
+            "A newtype without a name of its own has no use for `{attribute}`: it is not in the \
+             schema."
+        );
+        assert_eq!(newtype(&format!("{attribute} = \"a\"")), [expected]);
+    }
+    let directive = "fn a(#[graphql(from_context = \"$b { c }\")] b: i32) {}";
+    let expected = "Only an argument of a field can have a value `from_context`.";
+    let options = "location = \"Object\"";
+    assert_eq!(
+        errors(MacroKind::TypeDirective, options, directive),
+        [expected]
+    );
+
+    // An entity resolver is not in the schema, and neither are its arguments.
+    let entity = "impl A { #[graphql(entity, cost = 1)] async fn a(&self, b: i32) -> B { B } }";
+    let expected = "An entity resolver has no use for `cost`: it is not in the schema.";
+    assert_eq!(errors(MacroKind::Object, "", entity), [expected]);
+    let entity = "impl A { #[graphql(entity)]
+        async fn a(&self, #[graphql(from_context = \"$b { c }\")] b: i32) -> B { B } }";
+    let expected =
+        "An argument of an entity resolver has no use for `from_context`: it is not in the schema.";
+    assert_eq!(errors(MacroKind::Object, "", entity), [expected]);
+}
+
+/// With `batch`, it takes a list of each key and returns one of the entities.
+#[test]
+fn an_entity_resolver_for_many() {
+    let batch = |attribute: &str, signature: &str| {
+        let item =
+            format!("impl A {{ #[graphql({attribute})] async fn a{signature} {{ todo!() }} }}");
+        errors(MacroKind::Object, "", &item)
+    };
+    let good =
+        "(&self, ids: Vec<i32>, #[graphql(key)] b: std::vec::Vec<ID>) -> Result<Vec<Option<B>>>";
+    assert_eq!(batch("entity, batch, guard = C", good), [""; 0]);
+    assert_eq!(
+        batch("entity, batch", "(&self, id: i32) -> Vec<B>"),
+        [
+            "An argument of a batch entity resolver must be a `Vec`, which has one value for \
+             each representation."
+        ]
+    );
+    assert_eq!(
+        batch("entity, batch", "(&self, ids: Vec<i32>) -> Option<B>"),
+        ["A batch resolver must return a `Vec` with one value for each representation."]
+    );
+    // It is not in the schema, so there is nothing to flatten.
+    assert_eq!(
+        batch(
+            "entity, batch",
+            "(&self, #[graphql(flatten)] by: Vec<By>) -> Vec<B>"
+        ),
+        ["An argument of an entity resolver has no use for `flatten`: it is not in the schema."]
+    );
+    // It is for entities only.
+    assert_eq!(
+        batch("batch", "(&self, ids: Vec<i32>) -> Vec<B>"),
+        ["Unknown option: `batch`"]
+    );
 }

@@ -10,6 +10,9 @@ use crate::{
     registry::{
         Deprecation, MetaDirective, MetaDirectiveInvocation, MetaField, MetaInputValue, MetaType,
         Registry, Text, federation,
+        federation_directives::{
+            FederationVersion, Used, override_label, write_directives, write_sets,
+        },
     },
 };
 
@@ -42,6 +45,7 @@ pub struct SDLExportOptions {
     use_space_ident: bool,
     indent_width: u8,
     builtin_directives: bool,
+    federation_version: FederationVersion,
 }
 
 impl Default for SDLExportOptions {
@@ -56,6 +60,7 @@ impl Default for SDLExportOptions {
             use_space_ident: false,
             indent_width: 2,
             builtin_directives: false,
+            federation_version: FederationVersion::V2_5,
         }
     }
 }
@@ -103,6 +108,37 @@ impl SDLExportOptions {
     pub fn federation(self) -> Self {
         Self {
             federation: true,
+            ..self
+        }
+    }
+
+    /// Set the version of the federation directives to link, if federation is enabled. A
+    /// schema that uses a directive of a newer one links that. Without this, it is the
+    /// oldest that has all that the schema uses, and never older than 2.5.
+    ///
+    /// ```
+    /// use graphql_turbo::{FederationVersion, SDLExportOptions, *};
+    ///
+    /// struct Query;
+    ///
+    /// #[Object]
+    /// impl Query {
+    ///     async fn hello(&self) -> i32 {
+    ///         1
+    ///     }
+    /// }
+    ///
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let options = SDLExportOptions::new().federation();
+    /// assert!(schema.sdl_with_options(options).contains("federation/v2.5"));
+    /// let options = options.federation_version(FederationVersion::V2_9);
+    /// assert!(schema.sdl_with_options(options).contains("federation/v2.9"));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn federation_version(self, version: FederationVersion) -> Self {
+        Self {
+            federation_version: version,
             ..self
         }
     }
@@ -157,15 +193,7 @@ impl Registry {
     pub(crate) fn export_sdl(&self, options: SDLExportOptions) -> String {
         let mut sdl = String::with_capacity(self.sdl_size(&options));
 
-        for ty in self.types.values() {
-            if ty.name().starts_with("__") {
-                continue;
-            }
-
-            if options.federation && federation::TYPES.contains(&ty.name()) {
-                continue;
-            }
-
+        for ty in self.exported_types(&options) {
             self.export_type(ty, &mut sdl, &options);
         }
 
@@ -184,14 +212,20 @@ impl Registry {
         });
 
         if options.federation {
+            let used = self.federation_used(&options);
             writeln!(sdl, "extend schema @link(").ok();
             writeln!(
                 sdl,
-                "{}url: \"https://specs.apollo.dev/federation/v2.5\",",
-                tab(&options)
+                "{}url: \"https://specs.apollo.dev/federation/v{}\",",
+                tab(&options),
+                used.version.number()
             )
             .ok();
-            let names = FEDERATION_DIRECTIVES.map(|name| format!("\"@{name}\""));
+            let names: Vec<_> = FEDERATION_DIRECTIVES
+                .into_iter()
+                .chain(used.imports())
+                .map(|name| format!("\"@{name}\""))
+                .collect();
             writeln!(sdl, "{}import: [{}]", tab(&options), names.join(", ")).ok();
             writeln!(sdl, ")").ok();
 
@@ -223,6 +257,66 @@ impl Registry {
         self.export_schema(&mut sdl, &options);
 
         sdl
+    }
+
+    /// The types that are written.
+    fn exported_types(&self, options: &SDLExportOptions) -> impl Iterator<Item = &MetaType> {
+        let federation = options.federation;
+        self.types.values().filter(move |ty| {
+            let name = ty.name();
+            let is_system = matches!(ty, MetaType::Scalar { .. }) && SYSTEM_SCALARS.contains(&name);
+            if name.starts_with("__") || is_system {
+                return false;
+            }
+            let is_left_out = || {
+                federation::TYPES.contains(&name)
+                    || (Some(name) == self.subscription_type.as_deref()
+                        && !self.federation_subscription)
+                    || self.is_empty_query(name)
+            };
+            !(federation && is_left_out())
+        })
+    }
+
+    /// The first directive of the schema's own that has the name of one that its SDL for
+    /// federation has to import.
+    pub(super) fn imported_twice(&self) -> Option<&Text> {
+        let is_newer = |name: &&Text| Used::NEWER.contains(&&***name);
+        let mut own = self
+            .directives
+            .values()
+            .map(|it| &it.name)
+            .filter(is_newer)
+            .peekable();
+        // It is so in few schemas, and the others are not looked through.
+        own.peek()?;
+        let used = self.federation_used(&SDLExportOptions::new().federation());
+        own.find(|name| used.imports().any(|import| import == &***name))
+    }
+
+    /// What the types that are written use of the federation directives.
+    fn federation_used(&self, options: &SDLExportOptions) -> Used {
+        let mut used = Used::new(options.federation_version);
+        for directive in self.directives.values() {
+            for argument in directive.args.values() {
+                used.add(argument.federation());
+            }
+        }
+        for ty in self.exported_types(options) {
+            used.add(ty.federation());
+            for field in ty.fields().into_iter().flat_map(|fields| fields.values()) {
+                used.add(field.federation());
+                for argument in field.args().values() {
+                    used.add(argument.federation());
+                }
+            }
+            if let MetaType::InputObject { input_fields, .. } = ty {
+                for field in input_fields.values() {
+                    used.add(field.federation());
+                }
+            }
+        }
+        used
     }
 
     /// About how long the SDL is, and seldom less than that: what has a name, a type or a
@@ -391,10 +485,15 @@ impl Registry {
                 write_inaccessible(sdl, field.inaccessible());
                 write_tags(sdl, field.tags());
                 if let Some(from) = field.override_from() {
-                    write!(sdl, " @override(from: \"{}\")", escape_string(from)).ok();
+                    write!(sdl, " @override(from: \"{}\"", escape_string(from)).ok();
+                    if let Some(label) = override_label(field.federation()) {
+                        write!(sdl, ", label: \"{}\"", escape_string(label)).ok();
+                    }
+                    sdl.push(')');
                 }
 
                 write_requires_scopes(sdl, field.requires_scopes());
+                write_directives(sdl, field.federation());
             }
 
             sdl.push('\n');
@@ -405,46 +504,35 @@ impl Registry {
         let name = ty.name();
         match ty {
             MetaType::Scalar { .. } => {
-                if !SYSTEM_SCALARS.contains(&name) {
-                    write_description(sdl, options, 0, ty.description());
-                    write!(sdl, "scalar {}", name).ok();
+                write_description(sdl, options, 0, ty.description());
+                write!(sdl, "scalar {}", name).ok();
 
-                    if let Some(specified_by_url) = ty.specified_by_url() {
-                        write!(
-                            sdl,
-                            " @specifiedBy(url: \"{}\")",
-                            escape_string(specified_by_url)
-                        )
-                        .ok();
-                    }
-
-                    if options.federation {
-                        write_inaccessible(sdl, ty.inaccessible());
-                        write_tags(sdl, ty.tags());
-                        write_requires_scopes(sdl, ty.requires_scopes());
-                    }
-
-                    write_applied(sdl, ty.directive_invocations());
-
-                    sdl.push_str("\n\n");
+                if let Some(specified_by_url) = ty.specified_by_url() {
+                    write!(
+                        sdl,
+                        " @specifiedBy(url: \"{}\")",
+                        escape_string(specified_by_url)
+                    )
+                    .ok();
                 }
+
+                if options.federation {
+                    write_inaccessible(sdl, ty.inaccessible());
+                    write_tags(sdl, ty.tags());
+                    write_requires_scopes(sdl, ty.requires_scopes());
+                    write_directives(sdl, ty.federation());
+                }
+
+                write_applied(sdl, ty.directive_invocations());
+
+                sdl.push_str("\n\n");
             }
             MetaType::Object { fields, .. } => {
-                if Some(name) == self.subscription_type.as_deref()
-                    && options.federation
-                    && !self.federation_subscription
-                {
-                    return;
-                }
-
-                if options.federation && self.is_empty_query(name) {
-                    return;
-                }
-
-                write_description(sdl, options, 0, ty.description());
-
+                // An extension has no description: `ObjectTypeExtension`.
                 if options.federation && ty.extends() {
-                    write!(sdl, "extend ").ok();
+                    sdl.push_str("extend ");
+                } else {
+                    write_description(sdl, options, 0, ty.description());
                 }
 
                 write!(sdl, "type {}", name).ok();
@@ -473,6 +561,7 @@ impl Registry {
                     write_tags(sdl, ty.tags());
 
                     write_requires_scopes(sdl, ty.requires_scopes());
+                    write_directives(sdl, ty.federation());
                 }
 
                 sdl.push_str(" {\n");
@@ -480,10 +569,11 @@ impl Registry {
                 sdl.push_str("}\n\n");
             }
             MetaType::Interface { fields, .. } => {
-                write_description(sdl, options, 0, ty.description());
-
+                // An extension has no description: `InterfaceTypeExtension`.
                 if options.federation && ty.extends() {
-                    write!(sdl, "extend ").ok();
+                    sdl.push_str("extend ");
+                } else {
+                    write_description(sdl, options, 0, ty.description());
                 }
                 write!(sdl, "interface {}", name).ok();
                 self.write_implements(sdl, name);
@@ -497,6 +587,7 @@ impl Registry {
                     write_tags(sdl, ty.tags());
 
                     write_requires_scopes(sdl, ty.requires_scopes());
+                    write_directives(sdl, ty.federation());
                 }
 
                 write_applied(sdl, ty.directive_invocations());
@@ -513,6 +604,7 @@ impl Registry {
                     write_inaccessible(sdl, ty.inaccessible());
                     write_tags(sdl, ty.tags());
                     write_requires_scopes(sdl, ty.requires_scopes());
+                    write_directives(sdl, ty.federation());
                 }
 
                 write_applied(sdl, ty.directive_invocations());
@@ -575,6 +667,7 @@ impl Registry {
                     if options.federation {
                         write_inaccessible(sdl, field.inaccessible());
                         write_tags(sdl, field.tags());
+                        write_directives(sdl, field.federation());
                     }
                     write_applied(sdl, field.directive_invocations());
                     sdl.push('\n');
@@ -589,6 +682,7 @@ impl Registry {
                 if options.federation {
                     write_inaccessible(sdl, ty.inaccessible());
                     write_tags(sdl, ty.tags());
+                    write_directives(sdl, ty.federation());
                 }
 
                 write_applied(sdl, ty.directive_invocations());
@@ -683,6 +777,7 @@ fn write_arguments(
         if options.federation {
             write_inaccessible(sdl, arg.inaccessible());
             write_tags(sdl, arg.tags());
+            write_directives(sdl, arg.federation());
         }
         write_applied(sdl, arg.directive_invocations());
     }
@@ -829,23 +924,7 @@ fn write_requires_scopes(sdl: &mut String, requires_scopes: &[Text]) {
     if requires_scopes.is_empty() {
         return;
     }
-    write!(
-        sdl,
-        " @requiresScopes(scopes: [{}])",
-        requires_scopes
-            .iter()
-            .map(|x| {
-                "[".to_string()
-                    + &x.split_whitespace()
-                        .map(|y| format!("\"{}\"", escape_string(y)))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                    + "]"
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
-    .ok();
+    write_sets(sdl, "requiresScopes(scopes", requires_scopes);
 }
 
 pub(super) fn escape_string(s: &str) -> String {

@@ -13,9 +13,9 @@ use tracing::{Instrument, Level, Span, span, span_enabled};
 use crate::{
     Response, ServerError, ServerResult, ValidationResult, Value, Variables,
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, FieldInfo, NextExecute,
-        NextParseQuery, NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
-        TellOptions,
+        BoxFuture, EventSharing, Extension, ExtensionContext, ExtensionFactory, FieldInfo,
+        NextExecute, NextParseQuery, NextRequest, NextResolve, NextSubscribe, NextValidation,
+        ResolveInfo, TellOptions,
     },
     parser::types::ExecutableDocument,
 };
@@ -99,6 +99,10 @@ impl ExtensionFactory for Tracing {
     fn is_enabled(&self) -> bool {
         is_taken()
     }
+
+    fn event_sharing(&self) -> EventSharing {
+        TracingFactory(TellOptions::new()).event_sharing()
+    }
 }
 
 struct TracingFactory(TellOptions);
@@ -113,6 +117,11 @@ impl ExtensionFactory for TracingFactory {
 
     fn is_enabled(&self) -> bool {
         is_taken()
+    }
+
+    /// The spans of the fields are where the resolvers run.
+    fn event_sharing(&self) -> EventSharing {
+        EventSharing::ResolveOnce
     }
 }
 

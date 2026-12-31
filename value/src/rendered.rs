@@ -4,11 +4,13 @@
 //! JSON text as a value, so a resolver can write its answer straight to the
 //! bytes that are sent instead of building a tree of values first.
 
+#[cfg(feature = "shared-text")]
+use std::sync::Arc;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     fmt,
-    ops::Range,
+    ops::{Deref, Range},
 };
 
 use serde_core::{
@@ -45,12 +47,73 @@ pub struct Rendered(Box<Parts>);
 struct Parts {
     text: Vec<u8>,
     /// Values that belong in the text, by where they go. In order.
-    holes: Vec<Hole>,
+    holes: Holes,
     /// How much longer the JSON is than the text: it has the values above as well, but not
     /// the commas of [`JsonWriter::apart`].
     beside: isize,
     /// How much of all this was noted already, see [`JsonWriter::uncharged`].
     charged: usize,
+}
+
+// Every answer takes some of these, whether the text of any value is shared or not.
+const _: () = assert!(size_of::<Parts>() <= 2 * size_of::<Vec<u8>>() + 2 * size_of::<usize>());
+
+/// The values beside a text.
+#[derive(Clone)]
+enum Holes {
+    Own(Vec<Hole>),
+    /// The text of all copies of this value, see [`ConstValue::share`]. Then there is
+    /// nothing else but how long it is, as that is all `beside`.
+    #[cfg(feature = "shared-text")]
+    Shared(Arc<Vec<u8>>),
+}
+
+impl Default for Holes {
+    fn default() -> Self {
+        Self::Own(Vec::new())
+    }
+}
+
+impl Holes {
+    #[cfg(not(feature = "shared-text"))]
+    #[inline]
+    fn list(&mut self) -> &mut Vec<Hole> {
+        let Self::Own(list) = self;
+        list
+    }
+
+    /// The list. One that had a text instead has none after this.
+    #[cfg(feature = "shared-text")]
+    #[inline]
+    fn list(&mut self) -> &mut Vec<Hole> {
+        loop {
+            match *self {
+                Self::Own(ref mut list) => return list,
+                Self::Shared(_) => *self = Self::default(),
+            }
+        }
+    }
+
+    fn memory(&self) -> usize {
+        match self {
+            Self::Own(list) => list.capacity() * size_of::<Hole>(),
+            #[cfg(feature = "shared-text")]
+            Self::Shared(_) => 0,
+        }
+    }
+}
+
+impl Deref for Holes {
+    type Target = [Hole];
+
+    #[inline]
+    fn deref(&self) -> &[Hole] {
+        match self {
+            Self::Own(list) => list,
+            #[cfg(feature = "shared-text")]
+            Self::Shared(_) => &[],
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -66,9 +129,19 @@ const _: () = assert!(size_of::<Option<ConstValue>>() == size_of::<ConstValue>()
 const _: () = assert!(size_of::<Hole>() <= size_of::<ConstValue>() + align_of::<ConstValue>());
 
 impl Parts {
+    /// The text that it has together with others.
+    #[inline]
+    fn shared(&self) -> Option<&[u8]> {
+        match &self.holes {
+            Holes::Own(_) => None,
+            #[cfg(feature = "shared-text")]
+            Holes::Shared(text) => Some(text),
+        }
+    }
+
     /// How much memory there is for text and holes.
     fn memory(&self) -> usize {
-        self.text.capacity() + self.holes.capacity() * size_of::<Hole>()
+        self.text.capacity() + self.holes.memory()
     }
 
     fn len(&self) -> usize {
@@ -146,7 +219,10 @@ impl Rendered {
     /// Whether this is the JSON of `other`. It is read only if it begins as that would, so
     /// a long list or object is not read to be compared with a scalar.
     pub(crate) fn stands_for(&self, other: &ConstValue) -> bool {
-        let Parts { text, holes, .. } = &*self.0;
+        let (text, holes) = match self.0.shared() {
+            Some(text) => (text, &[][..]),
+            None => (&*self.0.text, &*self.0.holes),
+        };
         let is_space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
         let start = text.iter().position(|byte| !is_space(byte));
         let first = holes.first();
@@ -173,7 +249,9 @@ impl Rendered {
 
     /// The text, copied only if there are values beside it.
     fn text(&self) -> Cow<'_, [u8]> {
-        if self.0.holes.is_empty() {
+        if let Some(text) = self.0.shared() {
+            Cow::Borrowed(text)
+        } else if self.0.holes.is_empty() {
             Cow::Borrowed(&self.0.text)
         } else {
             Cow::Owned(self.to_text())
@@ -228,6 +306,13 @@ impl Rendered {
             return out;
         }
         let mut rendered = self;
+        if let Some(text) = rendered.0.shared() {
+            let mut out = before.into_owned();
+            out.reserve_exact(len + after.len());
+            out.extend_from_slice(text);
+            out.extend_from_slice(after);
+            return out;
+        }
         if rendered.0.holes.is_empty() {
             let mut out = join(before, rendered.take_text(), after.len());
             out.extend_from_slice(after);
@@ -243,12 +328,12 @@ impl Rendered {
             let (holes, end) = (rendered.0.holes.len(), rendered.0.text.len());
             rendered.write_range(at + 1..holes, from..end, &mut after);
             afters.push(after);
-            if let Some(ConstValue::Rendered(inner)) = rendered.0.holes[at].value.take() {
+            if let Some(ConstValue::Rendered(inner)) = rendered.0.holes.list()[at].value.take() {
                 rendered = inner;
             }
         }
         let after_len: usize = afters.iter().map(Vec::len).sum();
-        let mut out = if !rendered.0.holes.is_empty() {
+        let mut out = if !rendered.0.holes.is_empty() || rendered.0.shared().is_some() {
             before.reserve_exact(rendered.len() + after_len);
             rendered.write_to(&mut before);
             keep_spare(rendered.0);
@@ -292,6 +377,9 @@ impl Rendered {
     }
 
     pub(crate) fn write_to(&self, out: &mut impl Output) {
+        if let Some(text) = self.0.shared() {
+            return out.long(text);
+        }
         self.write_range(0..self.0.holes.len(), 0..self.0.text.len(), out);
     }
 }
@@ -522,7 +610,8 @@ const GATHER: usize = 16 * 1024;
 /// making one text of it first: long pieces go there as they are, and only
 /// short ones are gathered.
 pub struct JsonPieces<'a> {
-    gathered: Vec<u8>,
+    /// Only its text is used. Its memory is one of the buffers of the thread.
+    gathered: JsonWriter,
     out: &'a mut dyn std::io::Write,
     result: std::io::Result<()>,
 }
@@ -531,10 +620,26 @@ impl<'a> JsonPieces<'a> {
     /// Writes to `out`.
     pub fn new(out: &'a mut dyn std::io::Write) -> Self {
         Self {
-            gathered: Vec::new(),
+            gathered: JsonWriter::with_capacity(0),
             out,
             result: Ok(()),
         }
+    }
+
+    /// Makes room for about this much JSON, unless it is so long that it goes where it is
+    /// written to in pieces.
+    #[doc(hidden)]
+    pub fn reserve(&mut self, bytes: usize) {
+        let gathered = self.gathered.text_mut();
+        if bytes <= GATHER / 2 && gathered.len() + bytes <= GATHER {
+            gathered.reserve(bytes);
+        }
+    }
+
+    /// Where to write a little JSON.
+    #[doc(hidden)]
+    pub fn text(&mut self) -> &mut Vec<u8> {
+        self.short()
     }
 
     /// Writes a value.
@@ -554,6 +659,7 @@ impl<'a> JsonPieces<'a> {
     /// The first error of what is written to.
     pub fn finish(mut self) -> std::io::Result<()> {
         self.flush();
+        self.gathered.keep_memory();
         self.result
     }
 
@@ -564,31 +670,32 @@ impl<'a> JsonPieces<'a> {
     }
 
     fn flush(&mut self) {
-        let mut gathered = std::mem::take(&mut self.gathered);
-        self.write(&gathered);
+        let gathered = self.gathered.text_mut();
+        if self.result.is_ok() {
+            self.result = self.out.write_all(gathered);
+        }
         gathered.clear();
-        self.gathered = gathered;
     }
 }
 
 impl Output for JsonPieces<'_> {
     fn long(&mut self, text: &[u8]) {
-        if self.gathered.len() + text.len() > GATHER {
+        if self.gathered.text_mut().len() + text.len() > GATHER {
             self.flush();
         }
         if text.len() > GATHER / 2 {
             self.flush();
             self.write(text);
         } else {
-            self.gathered.extend_from_slice(text);
+            self.gathered.text_mut().extend_from_slice(text);
         }
     }
 
     fn short(&mut self) -> &mut Vec<u8> {
-        if self.gathered.len() > GATHER / 2 {
+        if self.gathered.text_mut().len() > GATHER / 2 {
             self.flush();
         }
-        &mut self.gathered
+        self.gathered.text_mut()
     }
 }
 
@@ -685,15 +792,15 @@ impl JsonWriter {
     /// Makes room for `holes` more values that are not there yet.
     #[doc(hidden)]
     pub fn reserve_holes(&mut self, holes: usize) {
-        self.0.0.holes.reserve_exact(holes);
+        self.0.0.holes.list().reserve_exact(holes);
     }
 
     /// A writer with room for `capacity` bytes.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        let mut parts = SPARE
-            .with(|spare| spare.borrow_mut().take())
-            .unwrap_or_default();
+        // There are none any more for what is written while the thread ends.
+        let spare = SPARE.try_with(|spare| spare.borrow_mut().take());
+        let mut parts = spare.ok().flatten().unwrap_or_default();
         if parts.text.capacity() < capacity {
             // There is nothing in it that would have to be moved.
             parts.text = Vec::with_capacity(capacity);
@@ -867,7 +974,7 @@ impl JsonWriter {
         parts.text.truncate(mark.text);
         if mark.holes < parts.holes.len() {
             parts.beside -= length_of(&parts.holes[mark.holes..]).cast_signed();
-            parts.holes.truncate(mark.holes);
+            parts.holes.list().truncate(mark.holes);
         }
     }
 
@@ -884,11 +991,11 @@ impl JsonWriter {
             let beside = length_of(holes).cast_signed();
             parts.beside -= beside;
             new.0.0.beside = beside;
-            let holes = parts.holes.drain(mark.holes..).map(|hole| Hole {
+            let holes = parts.holes.list().drain(mark.holes..).map(|hole| Hole {
                 at: hole.at - mark.text,
                 value: hole.value,
             });
-            new.0.0.holes.extend(holes);
+            new.0.0.holes.list().extend(holes);
         }
         parts.text.truncate(mark.text);
         new.0.0.charged = parts.take_charged(new.0.0.len());
@@ -898,11 +1005,13 @@ impl JsonWriter {
     /// Leaves a place for a value that is not there yet, and says which.
     #[doc(hidden)]
     pub fn hole(&mut self) -> usize {
-        self.0.0.holes.push(Hole {
-            at: self.0.0.text.len(),
+        let parts = &mut *self.0.0;
+        let holes = parts.holes.list();
+        holes.push(Hole {
+            at: parts.text.len(),
             value: None,
         });
-        self.0.0.holes.len() - 1
+        holes.len() - 1
     }
 
     /// Puts a value in the place left for it.
@@ -911,7 +1020,7 @@ impl JsonWriter {
         let parts = &mut *self.0.0;
         parts.beside += value.json_len().cast_signed();
         parts.charged += value.charged();
-        parts.holes[hole].value = Some(value);
+        parts.holes.list()[hole].value = Some(value);
     }
 
     /// How much there is that [`JsonWriter::charge`] was not called for.
@@ -973,7 +1082,9 @@ impl JsonWriter {
     #[doc(hidden)]
     pub fn put(&mut self, value: ConstValue) {
         match value {
-            ConstValue::Rendered(rendered) if rendered.0.text.len() <= COPY_MAX => {
+            ConstValue::Rendered(rendered)
+                if rendered.0.text.len() <= COPY_MAX && rendered.0.shared().is_none() =>
+            {
                 self.append(rendered);
             }
             ConstValue::Rendered(_) | ConstValue::List(_) | ConstValue::Object(_) => {
@@ -987,6 +1098,12 @@ impl JsonWriter {
     /// Writes text that may be needed again.
     #[doc(hidden)]
     pub fn copy_text(&mut self, Rendered(parts): &mut Rendered) {
+        if let Some(text) = parts.shared() {
+            self.0.0.text.extend_from_slice(text);
+            let len = text.len();
+            self.0.0.charged += parts.take_charged(len);
+            return;
+        }
         let end = Mark::end(parts);
         self.copy_parts(parts, Mark::default(), end);
     }
@@ -1015,7 +1132,7 @@ impl JsonWriter {
             let beside = length_of(holes);
             out.beside += beside.cast_signed();
             len += beside;
-            out.holes.extend(holes.iter().map(|hole| Hole {
+            out.holes.list().extend(holes.iter().map(|hole| Hole {
                 at: hole.at - from.text + text,
                 value: hole.value.clone(),
             }));
@@ -1063,10 +1180,12 @@ impl JsonWriter {
         let at = out.text.len();
         out.text.extend_from_slice(&parts.text);
         if !parts.holes.is_empty() {
-            out.holes.extend(parts.holes.drain(..).map(|hole| Hole {
-                at: at + hole.at,
-                value: hole.value,
-            }));
+            out.holes
+                .list()
+                .extend(parts.holes.list().drain(..).map(|hole| Hole {
+                    at: at + hole.at,
+                    value: hole.value,
+                }));
             out.beside += parts.beside;
         }
         out.charged += parts.charged;
@@ -1084,8 +1203,10 @@ impl JsonWriter {
 /// Keeps a buffer that nothing needs any more for [`JsonWriter::with_capacity`].
 /// Those of the values beside its text are kept as well.
 fn keep_spare(mut parts: Box<Parts>) {
-    if !parts.holes.is_empty() {
-        keep_holes(&mut parts.holes);
+    // One that has a text together with others lets go of it here.
+    let holes = parts.holes.list();
+    if !holes.is_empty() {
+        keep_holes(holes);
     }
     let memory = parts.memory();
     if parts.text.capacity() > SPARE_TEXT || memory - parts.text.capacity() > SPARE_HOLES {
@@ -1094,7 +1215,8 @@ fn keep_spare(mut parts: Box<Parts>) {
     parts.text.clear();
     parts.beside = 0;
     parts.charged = 0;
-    SPARE.with(|spare| {
+    // While the thread ends there is nowhere to keep it, and it is dropped.
+    let _ = SPARE.try_with(|spare| {
         let mut spare = spare.borrow_mut();
         if spare.parts.len() < SPARE_MAX && spare.bytes + memory <= SPARE_ALL {
             spare.bytes += memory;
@@ -1220,6 +1342,49 @@ impl ConstValue {
             ConstValue::Object(fields) => fields.values().map(Self::charged).sum(),
             _ => 0,
         }
+    }
+
+    /// Lets all copies of a value have its text together, so that to copy it takes no more
+    /// for a long one. The text is put together here if there are values beside it. A value
+    /// that is no text stays as it is.
+    #[cfg(feature = "shared-text")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn share(self) -> Self {
+        match self {
+            Self::Rendered(rendered) if rendered.0.shared().is_none() => {
+                let mut text = match rendered.0.holes.is_empty() {
+                    true => rendered.take_text(),
+                    false => rendered.into_text(Cow::Borrowed(&[]), &[]),
+                };
+                // It is there for as long as the slowest of those that have it.
+                text.shrink_to_fit();
+                Self::Rendered(Rendered(Box::new(Parts {
+                    beside: text.len().cast_signed(),
+                    holes: Holes::Shared(Arc::new(text)),
+                    ..Parts::default()
+                })))
+            }
+            value => value,
+        }
+    }
+
+    /// Whether a client gets the same text for both. Nothing is read as JSON for it. Two
+    /// values of [`ConstValue::share`] are the same at once if one is a copy of the other, and
+    /// differ at once if one is longer.
+    #[cfg(feature = "shared-text")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_same_text(&self, other: &Self) -> bool {
+        if let (Self::Rendered(one), Self::Rendered(other)) = (self, other)
+            && let (Holes::Shared(one), Holes::Shared(other)) = (&one.0.holes, &other.0.holes)
+        {
+            return Arc::ptr_eq(one, other) || one == other;
+        }
+        let [mut one, mut two] = [Vec::new(), Vec::new()];
+        self.write_json(&mut one);
+        other.write_json(&mut two);
+        one == two
     }
 
     /// Takes how much of the text was not noted, and forgets what was. The value may
@@ -1699,6 +1864,86 @@ mod tests {
     }
 
     #[test]
+    fn pieces_are_gathered_in_memory_that_is_there() {
+        let kept = || SPARE.with(|spare| spare.borrow().parts.len());
+        let bytes = || SPARE.with(|spare| spare.borrow().bytes);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let short = ConstValue::from("a");
+                let long = ConstValue::from("b".repeat(GATHER));
+                for value in [&short, &long, &short] {
+                    let mut out = Vec::new();
+                    let mut pieces = JsonPieces::new(&mut out);
+                    pieces.reserve(8);
+                    pieces.raw(b"[");
+                    pieces.value(value);
+                    pieces.raw(b"]");
+                    // It has the only one there is.
+                    assert_eq!(kept(), 0);
+                    pieces.finish().unwrap();
+                    assert_eq!(kept(), 1);
+                    let ConstValue::String(text) = value else {
+                        unreachable!()
+                    };
+                    assert_eq!(String::from_utf8(out).unwrap(), format!("[\"{text}\"]"));
+                    assert!(bytes() <= SPARE_TEXT + SPARE_HOLES);
+                }
+                // Nothing of it is in what is written next.
+                assert!(JsonWriter::with_capacity(0).is_empty());
+            });
+        });
+    }
+
+    #[test]
+    fn json_is_written_while_a_thread_ends() {
+        use std::sync::mpsc::{Sender, channel};
+
+        /// Writes a value when its thread ends.
+        struct AtTheEnd(Sender<(bool, String)>);
+
+        impl Drop for AtTheEnd {
+            fn drop(&mut self) {
+                let is_gone = SPARE.try_with(|_| ()).is_err();
+                let mut inner = JsonWriter::with_capacity(8);
+                inner.raw("1");
+                let mut list = JsonWriter::default();
+                list.raw("[");
+                list.put(inner.finish());
+                list.raw("]");
+                let mut out = Vec::new();
+                let mut pieces = JsonPieces::new(&mut out);
+                pieces.value(&list.finish());
+                pieces.finish().unwrap();
+                let text = String::from_utf8(out).unwrap();
+                self.0.send((is_gone, text)).unwrap();
+            }
+        }
+
+        impl AsRef<[u8]> for AtTheEnd {
+            fn as_ref(&self) -> &[u8] {
+                &[]
+            }
+        }
+
+        let (sender, texts) = channel();
+        let thread = std::thread::spawn(move || {
+            // In which order the values of a thread go is up to the platform. This one is
+            // inside the buffers, so it goes with them on every platform, and they are gone
+            // for it by then.
+            let mut parts = Box::<Parts>::default();
+            parts.holes.list().push(Hole {
+                at: 0,
+                value: Some(ConstValue::Binary(bytes::Bytes::from_owner(AtTheEnd(
+                    sender,
+                )))),
+            });
+            SPARE.with(|spare| spare.borrow_mut().parts.push(parts));
+        });
+        thread.join().unwrap();
+        assert_eq!(Vec::from_iter(texts), [(true, "[1]".to_owned())]);
+    }
+
+    #[test]
     fn what_is_beside_a_text_is_kept_with_it() {
         let kept = || SPARE.with(|spare| spare.borrow().parts.len());
         std::thread::scope(|scope| {
@@ -1880,5 +2125,120 @@ mod tests {
             assert_eq!(value.take_uncharged(), json.len() - known);
             assert_eq!(value.take_uncharged(), json.len());
         }
+    }
+
+    #[cfg(feature = "shared-text")]
+    #[test]
+    fn copies_have_their_text_together() {
+        let long = "b".repeat(2 * COPY_MAX);
+        let inside = || {
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            out.string(&long);
+            out.raw("]");
+            out.finish()
+        };
+        for (value, text) in [
+            (written_value("{\"a\":1}"), "{\"a\":1}".to_owned()),
+            (inside(), format!("[\"{long}\"]")),
+            (
+                {
+                    let mut out = JsonWriter::default();
+                    out.raw("{\"a\":");
+                    out.put(inside());
+                    out.raw("}");
+                    out.finish()
+                },
+                format!("{{\"a\":[\"{long}\"]}}"),
+            ),
+        ] {
+            let shared = value.clone().share();
+            let copy = shared.clone();
+            let address = |value: &ConstValue| match value {
+                ConstValue::Rendered(rendered) => rendered.0.shared().unwrap().as_ptr(),
+                _ => unreachable!(),
+            };
+            assert_eq!(address(&shared), address(&copy));
+            assert_eq!(address(&shared), address(&copy.clone().share()));
+
+            assert_eq!(json(&shared), text);
+            assert_eq!(shared.json_len(), text.len());
+            assert_eq!(shared, value);
+            assert_eq!(
+                shared.clone().into_tree().unwrap(),
+                value.clone().into_tree().unwrap()
+            );
+            assert_eq!(serde_json::to_string(&shared).unwrap(), text);
+            assert_eq!(
+                json(&crate::to_value(vec![shared.clone()]).unwrap()),
+                format!("[{text}]")
+            );
+
+            // Each copy is noted by whoever has it.
+            for mut copy in [shared.clone(), copy] {
+                assert_eq!(copy.take_uncharged(), text.len());
+            }
+            let ConstValue::Rendered(rendered) = &shared else {
+                unreachable!()
+            };
+            let mut noted = rendered.clone();
+            assert_eq!(noted.charge(), text.len());
+            assert_eq!(noted.charge(), 0);
+
+            // Alone, inside other text, and copied from there.
+            let whole = rendered.clone().into_text(Cow::Borrowed(b"<"), b">");
+            assert_eq!(whole, format!("<{text}>").into_bytes());
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            out.put(shared.clone());
+            out.raw(",");
+            out.copy_text(&mut rendered.clone());
+            out.raw("]");
+            let list = out.finish();
+            assert_eq!(list.json_len(), 2 * text.len() + 3);
+            assert_eq!(json(&list), format!("[{text},{text}]"));
+            let mut out = JsonWriter::default();
+            out.raw(" ");
+            out.put(shared.clone());
+            let ConstValue::Rendered(outer) = out.finish() else {
+                unreachable!()
+            };
+            let whole = outer.into_text(Cow::Borrowed(b"<"), b">");
+            assert_eq!(whole, format!("< {text}>").into_bytes());
+            // The first is still as it was.
+            assert_eq!(json(&shared), text);
+        }
+        assert_eq!(ConstValue::from(1).share(), ConstValue::from(1));
+    }
+
+    #[cfg(feature = "shared-text")]
+    #[test]
+    fn texts_are_compared_byte_by_byte() {
+        let shared = |text| written_value(text).share();
+        let one = shared("{\"a\":1}");
+        assert!(one.is_same_text(&one.clone()));
+        for (text, is_same) in [
+            ("{\"a\":1}", true),
+            ("{\"a\":2}", false),
+            ("{\"a\":1 }", false),
+            ("{\"a\":10}", false),
+            ("{}", false),
+        ] {
+            assert_eq!(one.is_same_text(&shared(text)), is_same, "{text}");
+            assert_eq!(shared(text).is_same_text(&one), is_same, "{text}");
+            // Also if only one of them is shared.
+            assert_eq!(one.is_same_text(&written_value(text)), is_same, "{text}");
+        }
+        assert!(shared("null").is_same_text(&ConstValue::Null));
+        assert!(!one.is_same_text(&ConstValue::Null));
+        // It has another text for the same value.
+        assert!(!shared("1.0").is_same_text(&ConstValue::from(1)));
+    }
+
+    #[cfg(feature = "shared-text")]
+    fn written_value(text: &str) -> ConstValue {
+        let mut out = JsonWriter::default();
+        out.raw(text);
+        out.finish()
     }
 }

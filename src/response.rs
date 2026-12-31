@@ -19,9 +19,12 @@ use crate::{
     CacheControl, ErrorCode, Result, ServerError, Value,
     budget::length_of,
     error_code::{status_for, status_of},
-    http::{Condition, ResponseFormat},
+    http::{Condition, ResponseFormat, Statuses},
     members::read_members,
 };
+
+/// Room for what is around the data of a response without errors.
+const AROUND_DATA: usize = 64;
 
 /// Query response
 #[non_exhaustive]
@@ -44,6 +47,7 @@ pub struct Response {
 
     outcome: Outcome,
     pub(crate) format: ResponseFormat,
+    pub(crate) statuses: Statuses,
     /// The one of the request.
     #[cfg(not(feature = "incremental-delivery"))]
     condition: Condition,
@@ -310,7 +314,7 @@ impl Response {
 
     /// Create a response from the errors that a request was refused with before
     /// it was executed, such as those of parsing and validation. It has no
-    /// `data`, as the [specification](https://spec.graphql.org/September2025/#sec-Response-Format)
+    /// `data`, as the [specification](https://spec.graphql.org/September2026/#sec-Response-Format)
     /// wants it.
     #[must_use]
     pub fn from_request_errors(errors: Vec<ServerError>) -> Self {
@@ -525,13 +529,33 @@ impl Response {
     /// Only [`ResponseFormat::LegacyJson`] has 200 instead of 400, 422 and 500, for a
     /// GraphQL request that was read. What is no such request, is past a limit of the
     /// transport or came with the wrong method has its status in each format.
+    ///
+    /// Two options of the server have other statuses instead of some of these 200, if the
+    /// request was read with them:
+    /// [`partial_success_status`](crate::http::RequestOptions::partial_success_status) and
+    /// [`persisted_query_status`](crate::http::RequestOptions::persisted_query_status).
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         match self.outcome {
             Outcome::NotTaken(code) => status_of(code),
-            Outcome::Refused(code) if self.is_request_error() => status_for(code, self.format),
-            Outcome::Refused(_) | Outcome::Executed => http::StatusCode::OK,
+            Outcome::Refused(code) if self.is_request_error() => {
+                status_for(code, self.format, self.statuses)
+            }
+            Outcome::Refused(_) | Outcome::Executed => self.status_with_data(),
         }
+    }
+
+    /// The status of a response with `data`.
+    fn status_with_data(&self) -> http::StatusCode {
+        if self.statuses.partial_success
+            && self.format == ResponseFormat::GraphqlResponse
+            && !self.errors.is_empty()
+            && self.has_data()
+        {
+            // The crate has no name for it, as it is not registered.
+            return http::StatusCode::from_u16(294).unwrap_or(http::StatusCode::OK);
+        }
+        http::StatusCode::OK
     }
 
     /// The value of the header `Cache-Control` of the HTTP response to send this
@@ -656,7 +680,7 @@ impl Response {
     /// wrote is copied as it is.
     #[must_use]
     pub fn to_json(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.data.json_size_hint() + 64);
+        let mut out = Vec::with_capacity(self.data.json_size_hint() + AROUND_DATA);
         self.append_json(&mut out);
         out
     }
@@ -736,15 +760,13 @@ impl Response {
     }
 
     fn write_pieces(&self, pieces: &mut JsonPieces<'_>) {
-        let mut around = Vec::new();
-        self.start_json(&mut around, 0);
-        pieces.raw(&around);
+        // Most have nothing but data, whose text is there already.
+        pieces.reserve(self.data.json_size_hint() + AROUND_DATA);
+        self.start_json(pieces.text(), 0);
         if self.has_data() {
             pieces.value(&self.data);
         }
-        around.clear();
-        self.end_json(&mut around);
-        pieces.raw(&around);
+        self.end_json(pieces.text());
     }
 
     /// About how long the JSON is, without writing it. Never much longer than
@@ -1245,6 +1267,44 @@ mod tests {
             assert_eq!(serde_json::to_string(&read).unwrap(), json);
             assert_eq!(String::from_utf8(response.into_json_text()).unwrap(), json);
         }
+    }
+
+    #[test]
+    fn a_small_response_is_written_at_once() {
+        /// Has each piece for itself.
+        struct Pieces(Vec<String>);
+
+        impl std::io::Write for Pieces {
+            fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
+                self.0.push(String::from_utf8(piece.to_vec()).unwrap());
+                Ok(piece.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let text = |json: &str| Value::from(crate::Rendered::from_json(json).unwrap());
+        let written = |response: &BatchResponse| {
+            let mut out = Pieces(Vec::new());
+            response.write_json(&mut out).unwrap();
+            out.0
+        };
+        let small = || Response::new(text(r#"{"a":1}"#));
+        assert_eq!(written(&small().into()), [r#"{"data":{"a":1}}"#]);
+        let more = small().extension("cost", Value::from(3));
+        let batch = BatchResponse::Batch(vec![small(), more]);
+        assert_eq!(
+            written(&batch),
+            [r#"[{"data":{"a":1}},{"data":{"a":1},"extensions":{"cost":3}}]"#]
+        );
+        // A long text is not copied to be one with what is around it.
+        let long = format!(r#""{}""#, "a".repeat(20_000));
+        assert_eq!(
+            written(&Response::new(text(&long)).into()),
+            [r#"{"data":"#, &*long, "}"]
+        );
     }
 
     #[test]

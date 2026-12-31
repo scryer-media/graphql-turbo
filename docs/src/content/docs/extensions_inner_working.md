@@ -291,3 +291,57 @@ fn subscribe<'s>(
 }
 # }
 ```
+
+## Events for many subscribers
+
+With the feature `shared-subscriptions`, an event of a subscription can be [resolved once for many subscribers](subscription.md#one-event-for-many-subscribers). An extension may do something in its hooks that is for one of them. So a schema shares no events unless each of its extensions says how it takes part, with `ExtensionFactory::event_sharing`:
+
+| `EventSharing` | `subscribe`, `execute`, `limits_used` | `resolve` for a shared event |
+| --- | --- | --- |
+| `Never`, the default | nothing is shared, so all hooks are called for each subscriber | |
+| `WithoutResolve` | for each subscriber, around the shared answer | not called |
+| `ResolveOnce` | for each subscriber, around the shared answer | once for all of them |
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{*, extensions::*};
+use std::sync::Arc;
+
+/// Nobody gets to see an address.
+struct NoAddresses;
+
+impl ExtensionFactory for NoAddresses {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(NoAddressesExtension)
+    }
+
+    // It does the same whoever asks.
+    fn event_sharing(&self) -> EventSharing {
+        EventSharing::ResolveOnce
+    }
+}
+
+struct NoAddressesExtension;
+
+impl Extension for NoAddressesExtension {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            let is_address = info.name == "address";
+            let value = next.run(ctx, info).await?;
+            Ok(if is_address { Some(Value::from("hidden")) } else { value })
+        })
+    }
+}
+```
+
+- **Do not say `ResolveOnce` or `WithoutResolve` if `resolve` decides who sees a field.** The first subscriber would decide for the others, or nobody.
+- With `ResolveOnce`, the `resolve` of a shared event is called on an instance that `create` makes for this event, and on the task that resolves it. Its context has the data of the schema and of the scope, and not that of a request.
+- The data that `execute` passes to `next` does not get to the resolvers of a shared event.
+- A subscriber that resolves an event itself has all hooks called, as without the feature.
+
+`Schema::check_shared_subscription` returns `NotShared::Extension` with the name of the extension that stops the sharing.

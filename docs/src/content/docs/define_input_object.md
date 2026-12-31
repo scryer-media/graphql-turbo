@@ -151,3 +151,36 @@ pub struct Input {
     c: String,
 }
 ```
+
+## The fields as arguments
+
+`#[graphql(flatten)]` on an argument of a resolver makes the fields of an input object arguments of the field, so resolvers can share them:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(InputObject)]
+struct Paging {
+    /// How many there can be
+    #[graphql(default = 10, validator(maximum = 100))]
+    first: i32,
+    after: Option<ID>,
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn users(&self, name: Option<String>, #[graphql(flatten)] page: Paging) -> Vec<String> {
+        // `users(name: String, first: Int! = 10, after: ID): [String!]!`
+        todo!()
+    }
+}
+```
+
+Each argument has the name, description, default, validators, deprecation, visibility and directives of the field in the input object, which is not in the schema itself unless something else uses it. This works for `#[Object]`, `#[ComplexObject]`, `#[Subscription]`, for `batch` and `derived` fields, and for an interface: `arg(name = "page", ty = "Paging", flatten)`, where the name is not in the schema. A guard or a `complexity` can use the object by the name of the parameter: `complexity = "page.first as usize"`.
+
+- With `flatten`, an argument can have `secret`, which is then so for each of the fields, `validator` and `process_with`. All else is said on the fields.
+- If two arguments of a field have the same name, `finish` returns `SchemaError::Duplicate`.
+- A oneof input object cannot be flattened: `finish` returns `SchemaError::FlattenedOneof`. Neither can an argument of a directive or of an entity resolver.
+- A directive on a field of the input object has to be allowed on `ARGUMENT_DEFINITION` too.

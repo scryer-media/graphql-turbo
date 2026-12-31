@@ -29,7 +29,6 @@
 //! ## Documentation
 //!
 //! * [Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/index.md)
-//! * [中文文档](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/zh-cn/index.md)
 //! * [Docs](https://docs.rs/graphql-turbo)
 //! * [GitHub repository](https://github.com/scryer-media/graphql-turbo)
 //! * [Cargo package](https://crates.io/crates/graphql-turbo)
@@ -86,6 +85,7 @@
 //! | **`resolvers`**                | Compile the resolvers, and all else that executes a request. Activated by default. A build without it only [writes the schema to a file](#writing-the-schema-to-a-file).                      |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
 //! | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
+//! | **`shared-subscriptions`**     | Resolve the events of a subscription once for all [subscribers that ask for the same](shared_subscriptions/index.html).                                                                       |
 //! | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |
 //! | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |
 //! | **`time`**                     | The dates, times and durations of the [`time` crate](https://github.com/time-rs/time), version 0.3.                                                                                           |
@@ -369,6 +369,9 @@ pub mod resolver_utils;
 pub mod resolver_utils;
 #[cfg(any(feature = "resolvers", feature = "dataloader"))]
 pub mod runtime;
+#[cfg(feature = "shared-subscriptions")]
+#[cfg_attr(docsrs, doc(cfg(feature = "shared-subscriptions")))]
+pub mod shared_subscriptions;
 pub mod types;
 pub mod validators;
 
@@ -414,7 +417,7 @@ pub use error::MultipartError;
 pub use error::ParseRequestError;
 pub use error::{
     Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult, PathSegment,
-    Result, ResultExt, ServerError, ServerResult,
+    Result, ResultExt, ServerError, ServerResult, StdError,
 };
 pub use error_code::{ErrorCode, LimitKind};
 #[cfg(feature = "resolvers")]
@@ -440,7 +443,7 @@ pub use int_width::IntWidth;
 pub use look_ahead::Lookahead;
 #[doc(no_inline)]
 pub use parser::{Pos, Positioned};
-pub use registry::{CacheControl, SDLExportOptions, SchemaError};
+pub use registry::{CacheControl, FederationVersion, SDLExportOptions, SchemaError};
 #[cfg(feature = "resolvers")]
 pub use request::{BatchRequest, Request};
 #[doc(no_inline)]

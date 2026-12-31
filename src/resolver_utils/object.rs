@@ -44,6 +44,7 @@ pub fn entity_param<T: InputType>(
     name: &str,
     ctx: &Context<'_>,
 ) -> ServerResult<T> {
+    ctx.schema_env.registry.input_guards.learn::<T>();
     let values = ctx.values();
     let value = params.get(name).map_or(Source::Absent, Source::Lent);
     // It counted as part of the argument that has the entity.

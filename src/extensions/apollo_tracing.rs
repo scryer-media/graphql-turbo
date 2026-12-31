@@ -12,8 +12,8 @@ use serde_core::{Serialize, Serializer, ser::SerializeMap};
 use crate::{
     DateTime, Response, ServerResult, Value,
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve,
-        ResolveInfo,
+        BoxFuture, EventSharing, Extension, ExtensionContext, ExtensionFactory, NextExecute,
+        NextResolve, ResolveInfo,
     },
     value,
 };
@@ -77,6 +77,11 @@ impl ExtensionFactory for ApolloTracing {
                 resolves: Default::default(),
             }),
         })
+    }
+
+    /// Each response has the times of its own resolvers.
+    fn event_sharing(&self) -> EventSharing {
+        EventSharing::Never
     }
 }
 

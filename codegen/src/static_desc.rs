@@ -11,7 +11,7 @@ use quote::{ToTokens, quote};
 use syn::{Ident, Type};
 
 use crate::{
-    args::{self, CacheControl},
+    args::{self, CacheControl, Mark},
     code::code,
     entry::{Field, InputObject, InputValue, Object, has_visible},
     item::{Doc, Docs},
@@ -371,6 +371,8 @@ pub fn input_parts(
         tags,
         secret,
         pattern,
+        guard,
+        federation,
     } = this;
     let default_value = match default {
         Some(value) => {
@@ -393,11 +395,19 @@ pub fn input_parts(
         || *inaccessible
         || !tags.is_empty()
         || *secret
-        || pattern.is_some();
+        || pattern.is_some()
+        || guard.is_some()
+        || federation.is_set();
     let extra = if has_extra {
         let dep = deprecation(dep);
         let vis = visible(vis)?;
         let tags = str_slice(tags);
+        // The table is outside of the type.
+        if guard.is_some_and(|guard| mentions_self(&quote!(#guard))) {
+            return None;
+        }
+        let ask = this.ask(crate_name);
+        let ask = ask.map(|ask| code!([ask] ::std::option::Option::Some(#ask)));
         Some(entry(
             quote!(#crate_name::__private::InputValueExtra),
             &[
@@ -407,6 +417,8 @@ pub fn input_parts(
                 ("tags", tags),
                 ("is_secret", quote!(#secret)),
                 ("pattern", opt_str(*pattern)),
+                ("guard", ask.unwrap_or_else(|| opt_ref(None))),
+                ("federation", federation.slice(crate_name)),
             ],
         ))
     } else {
@@ -638,6 +650,9 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         tags,
         override_from,
         requires_scopes,
+        shared,
+        unshared,
+        federation,
     } = field;
     let cc = cache_control(crate_name, cc);
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
@@ -650,7 +665,10 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
         || *inaccessible
         || !tags.is_empty()
         || override_from.is_some()
-        || !requires_scopes.is_empty();
+        || !requires_scopes.is_empty()
+        || *shared
+        || unshared.is_some()
+        || federation.is_set();
     if !has_extra {
         return Some(None);
     }
@@ -662,23 +680,34 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
     let tags = str_slice(tags);
     let override_from = opt_str(*override_from);
     let requires_scopes = str_slice(requires_scopes);
-    Some(Some(entry(
-        quote!(#crate_name::__private::FieldExtra),
-        &[
-            ("deprecation", dep),
-            ("cache_control", cc),
-            ("external", quote!(#external)),
-            ("requires", requires),
-            ("provides", provides),
-            ("visible", vis),
-            ("shareable", quote!(#shareable)),
-            ("inaccessible", quote!(#inaccessible)),
-            ("tags", tags),
-            ("override_from", override_from),
-            ("compute_complexity", opt_str(None)),
-            ("requires_scopes", requires_scopes),
-        ],
-    )))
+    let mut parts = vec![
+        ("deprecation", dep),
+        ("cache_control", cc),
+        ("external", quote!(#external)),
+        ("requires", requires),
+        ("provides", provides),
+        ("visible", vis),
+        ("shareable", quote!(#shareable)),
+        ("inaccessible", quote!(#inaccessible)),
+        ("tags", tags),
+        ("override_from", override_from),
+        ("compute_complexity", opt_str(None)),
+        ("requires_scopes", requires_scopes),
+        ("federation", federation.slice(crate_name)),
+    ];
+    // A library from before these is not asked for them.
+    if *shared {
+        parts.push(("shared", quote!(true)));
+    }
+    if let Some(mark) = unshared {
+        let part = match mark {
+            Mark::Unshared => "unshared",
+            Mark::Guarded => "guarded",
+        };
+        parts.push((part, quote!(true)));
+    }
+    let extra = quote!(#crate_name::__private::FieldExtra);
+    Some(Some(entry(extra, &parts)))
 }
 
 /// A field, or `None` when it cannot be static. `ty` is already rewritten by
@@ -740,6 +769,8 @@ pub fn object_desc(
         subscription,
         tags,
         requires_scopes,
+        complex_unshared,
+        federation,
     } = object;
     let more = complex.is_some()
         || *extends
@@ -751,7 +782,8 @@ pub fn object_desc(
         || *interface_object
         || *subscription
         || !tags.is_empty()
-        || !requires_scopes.is_empty();
+        || !requires_scopes.is_empty()
+        || federation.is_set();
     let cc = cache_control(crate_name, cc);
     if !more && cc.is_none() {
         return Some(Desc::new(
@@ -773,26 +805,36 @@ pub fn object_desc(
     let vis = visible(vis)?;
     let tags = str_slice(tags);
     let requires_scopes = str_slice(requires_scopes);
+    let mut parts = vec![
+        ("complex", complex),
+        ("cache_control", cc),
+        ("extends", quote!(#extends)),
+        ("shareable", quote!(#shareable)),
+        ("not_resolvable", quote!(#not_resolvable)),
+        ("keys", keys),
+        ("visible", vis),
+        ("inaccessible", quote!(#inaccessible)),
+        ("interface_object", quote!(#interface_object)),
+        ("subscription", quote!(#subscription)),
+        ("tags", tags),
+        ("requires_scopes", requires_scopes),
+        ("federation", federation.slice(crate_name)),
+    ];
+    // Only a `ComplexObject` needs this.
+    if let Some(mark) = complex_unshared {
+        let part = match mark {
+            Mark::Unshared => "complex_unshared",
+            Mark::Guarded => "complex_guarded",
+        };
+        parts.push((part, quote!(true)));
+    }
     Some(Desc::new(
         crate_name,
         names,
         description,
         "Object",
         Some(fields),
-        &[
-            ("complex", complex),
-            ("cache_control", cc),
-            ("extends", quote!(#extends)),
-            ("shareable", quote!(#shareable)),
-            ("not_resolvable", quote!(#not_resolvable)),
-            ("keys", keys),
-            ("visible", vis),
-            ("inaccessible", quote!(#inaccessible)),
-            ("interface_object", quote!(#interface_object)),
-            ("subscription", quote!(#subscription)),
-            ("tags", tags),
-            ("requires_scopes", requires_scopes),
-        ],
+        &parts,
     ))
 }
 

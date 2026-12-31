@@ -180,7 +180,7 @@ fn uses(kind: LimitKind, count: usize) -> Request {
         }
         // A list that is read 101 times and is once in the request, whose items are not
         // counted either.
-        LimitKind::InputValues => {
+        LimitKind::InputValues | LimitKind::InputReads => {
             let uses = (0..101).map(|at| format!("a{at:03}: count(numbers: $n) "));
             // The list is one of them.
             let values = (count + ITEMS).div_ceil(100);
@@ -217,6 +217,7 @@ fn limited(kind: LimitKind, limit: usize) -> [AnyExecutor; 2] {
         LimitKind::FieldComparisons => both!(.limit_field_comparisons(limit)),
         LimitKind::ValidationErrors => both!(.limit_validation_errors(limit)),
         LimitKind::InputValues => both!(.limit_input_values(limit)),
+        LimitKind::InputReads => both!(.limit_input_reads(limit)),
         LimitKind::ExecutionErrors => both!(.limit_execution_errors(limit)),
         LimitKind::ResponseBytes => both!(.limit_response_bytes(limit)),
         kind => panic!("a setter for {kind:?} is missing"),
@@ -309,6 +310,8 @@ async fn each_limit_has_a_default() {
             }
             LimitKind::ValidationErrors => (both!(), 100),
             LimitKind::InputValues => (both!(), 250_000),
+            // The resolvers hold all of them at once.
+            LimitKind::InputReads => (both!(.limit_input_values(usize::MAX)), 10_000_000),
             LimitKind::ExecutionErrors => (both!(), 10_000),
             LimitKind::ResponseBytes => (both!(), 64 * 1024 * 1024),
             kind => panic!("the default of {kind:?} is missing"),
@@ -342,6 +345,7 @@ async fn the_larger_of_each_setter_and_its_safe_maximum() {
             LimitKind::FieldComparisons => Some(10_000_000),
             LimitKind::ValidationErrors => Some(100_000),
             LimitKind::InputValues => Some(10_000_000),
+            LimitKind::InputReads => Some(400_000_000),
             LimitKind::ResponseBytes => Some(256 * 1024 * 1024),
             kind => panic!("the safe maximum of {kind:?} is missing"),
         };

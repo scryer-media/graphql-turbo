@@ -204,6 +204,17 @@ fn each_error_has_the_limit_of_its_kind() {
                 ErrorCode::TooManyInputValues,
                 r#"{"code":"TOO_MANY_INPUT_VALUES","limit":0}"#,
             )],
+            LimitKind::InputReads => vec![(
+                errors(
+                    build().limit_input_reads(1),
+                    Request::new("query($n: [Int!]!) { a: sum(numbers: $n) b: sum(numbers: $n) }")
+                        .variables(crate::Variables::from_value(
+                            crate::value!({ "n": (vec![1; 1000]) }),
+                        )),
+                ),
+                ErrorCode::TooManyInputReads,
+                r#"{"code":"TOO_MANY_INPUT_READS","limit":1}"#,
+            )],
             LimitKind::ExecutionErrors => vec![(
                 errors(build().limit_execution_errors(1), "{ a: fails b: fails }"),
                 ErrorCode::TooManyExecutionErrors,
@@ -297,6 +308,7 @@ fn the_default_of_each_limit() {
             LimitKind::FieldComparisons => Some(1_000_000),
             LimitKind::ValidationErrors => Some(100),
             LimitKind::InputValues => Some(250_000),
+            LimitKind::InputReads => Some(10_000_000),
             LimitKind::ExecutionErrors => Some(10_000),
             LimitKind::ResponseBytes => Some(64 * 1024 * 1024),
         };
@@ -320,6 +332,7 @@ fn the_safe_max_of_each_limit() {
             LimitKind::FieldComparisons => Some(10_000_000),
             LimitKind::ValidationErrors => Some(100_000),
             LimitKind::InputValues => Some(10_000_000),
+            LimitKind::InputReads => Some(400_000_000),
             LimitKind::ExecutionErrors => Some(500_000),
             LimitKind::ResponseBytes => Some(256 * 1024 * 1024),
         };
@@ -343,6 +356,7 @@ fn all(number: u32) -> Limits {
         introspection_depth: size,
         execution_errors: size,
         input_values: size,
+        input_reads: size,
         response_bytes: size,
         directives: size,
         nested_directives: size,
@@ -352,6 +366,7 @@ fn all(number: u32) -> Limits {
         looked_at: number,
         walk_least: size,
         walk_per_entry: size,
+        exempt_introspection: false,
         #[cfg(feature = "incremental-delivery")]
         label_bytes: size,
         aliases: Some(size),
@@ -468,4 +483,104 @@ fn how_deep_json_may_be_does_not_depend_on_a_mode() {
     assert!(read(125).is_ok());
     let err = read(126).unwrap_err();
     assert!(err.starts_with("JSON is nested too deep"), "{err}");
+}
+
+/// With the setting, what is below the two fields costs nothing, and all else costs what it
+/// does without.
+#[test]
+fn a_query_cannot_hide_its_costs_behind_introspection() {
+    const TYPES: &str = "__schema { types { fields { type { name } } } }";
+    let costs = |query: &str| {
+        let actual = |builder: SchemaBuilder<_, _, _>| {
+            let errors = errors(builder.exempt_introspection(), query);
+            let (_, actual) = errors[0].1.split_once(r#""actual":"#).unwrap();
+            let digits = actual.split(',').next().unwrap();
+            digits.parse::<usize>().unwrap()
+        };
+        (
+            actual(build().limit_depth(0)),
+            actual(build().limit_complexity(0)),
+        )
+    };
+    for (query, expected) in [
+        (format!("{{ {TYPES} }}"), (1, 1)),
+        (
+            r#"{ __type(name: "Query") { fields { name } } }"#.to_owned(),
+            (1, 1),
+        ),
+        // Each time it is there it costs one.
+        (format!("{{ a: {TYPES} b: {TYPES} }}"), (1, 2)),
+        (format!("{{ ... on Query {{ {TYPES} }} }}"), (1, 1)),
+        (
+            format!("{{ nested {{ nested {{ value }} }} {TYPES} }}"),
+            (3, 4),
+        ),
+        (
+            format!("{{ {TYPES} nested {{ nested {{ value }} }} }}"),
+            (3, 4),
+        ),
+        // The type of the root is that of `nested` as well, and there it counts in full.
+        (format!("{{ nested {{ {TYPES} }} }}"), (6, 6)),
+        // So it does in a fragment, wherever that was met first.
+        (
+            format!("{{ ...F nested {{ ...F }} }} fragment F on Query {{ {TYPES} }}"),
+            (6, 7),
+        ),
+        (
+            format!("{{ nested {{ ...F }} ...F }} fragment F on Query {{ {TYPES} }}"),
+            (6, 7),
+        ),
+    ] {
+        assert_eq!(costs(&query), expected, "{query}");
+    }
+}
+
+/// The setting is for the depth and the complexity alone.
+#[test]
+fn introspection_that_is_exempt_has_the_other_limits() {
+    let types = "{ __schema { types { fields { type { fields { name } } } } } }";
+    for (builder, code) in [
+        (
+            build().limit_introspection_depth(1),
+            ErrorCode::IntrospectionTooDeep,
+        ),
+        (build().limit_selections(5), ErrorCode::TooManySelections),
+        (
+            build().limit_recursive_depth(4),
+            ErrorCode::RecursionLimitExceeded,
+        ),
+        (
+            build().limit_response_bytes(100),
+            ErrorCode::ResponseTooLarge,
+        ),
+    ] {
+        let builder = builder.limit_depth(1).limit_complexity(1);
+        let errors = errors(builder.exempt_introspection(), types);
+        assert_eq!(errors[0].0, Some(code));
+    }
+}
+
+#[cfg(feature = "dynamic-schema")]
+#[test]
+fn a_dynamic_schema_can_exempt_introspection() {
+    use crate::dynamic::{Field, FieldFuture, FieldValue, Object, Schema, TypeRef};
+
+    let answer = |is_exempt: bool| {
+        let value = Field::new("value", TypeRef::named(TypeRef::INT), |_| {
+            FieldFuture::new(async { Ok(Some(FieldValue::value(1))) })
+        });
+        let mut builder = Schema::build("Query", None, None)
+            .register(Object::new("Query").field(value))
+            .limit_depth(2);
+        if is_exempt {
+            builder = builder.exempt_introspection();
+        }
+        let query = "{ __schema { queryType { name } } }";
+        let schema = builder.finish().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(schema.execute(query))
+    };
+    assert_eq!(answer(false).errors[0].code, Some(ErrorCode::QueryTooDeep));
+    let data = crate::value!({ "__schema": { "queryType": { "name": "Query" } } });
+    assert_eq!(answer(true).data, data);
 }

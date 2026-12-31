@@ -6,10 +6,12 @@
 mod container;
 #[cfg(feature = "incremental-delivery")]
 mod deferred;
+mod entities;
 mod r#enum;
 mod field_return;
 mod fields;
 mod input;
+mod input_guards;
 #[cfg(feature = "incremental-delivery")]
 pub(crate) mod later;
 #[allow(unsafe_code)]
@@ -36,9 +38,11 @@ mod value;
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use container::{OBJECT_GUARD, finish};
 pub(crate) use container::{resolve_entity, resolve_event_with_hooks, resolve_output};
+pub(crate) use entities::{Batches, InBatch};
 pub(crate) use r#enum::enum_name_value;
 pub use r#enum::{EnumType, enum_value, parse_enum};
 pub(crate) use fields::{Root, resolve_object};
+pub(crate) use input_guards::{KnownInputs, guard_subscription};
 #[cfg(feature = "incremental-delivery")]
 pub(crate) use later::{InitialCount, count_of, initial_count};
 pub(crate) use layout::{HeldObject, Shown};
@@ -71,6 +75,7 @@ pub(crate) mod macros {
 
     pub use super::{
         container::{ContainerType, ObjectName, ObjectRef, ObjectTable},
+        entities::EntityBatch,
         r#enum::{EnumTable, EnumType, enum_name, enum_ref, enum_value},
         field_return::returns,
         input::{InputFieldValue, input_field, input_object, input_object_value},
@@ -86,7 +91,7 @@ pub(crate) mod macros {
             try_now_2, try_now_3, try_now_4,
         },
         object::{batch_objects, entity_param, has_keys},
-        output::{Call, List, Output, Returned, View, arg_or, now, object, try_now},
+        output::{Call, List, Output, Returned, View, arg_or, flat_arg, now, object, try_now},
         pinned::{later, try_later},
         scalar::{ScalarType, no_json},
         sent::{
@@ -106,6 +111,11 @@ pub(crate) mod macros {
         subscription::{
             NotStarted, Subscribed, SubscriptionTable, subscribe, subscribe_guarded, try_subscribe,
         },
+    };
+
+    #[cfg(feature = "shared-subscriptions")]
+    pub use crate::subscription::{
+        subscribe_guarded_shared, subscribe_shared, try_subscribe_shared,
     };
 
     /// These alone, for the macros to import, with names that a type of the user has not.

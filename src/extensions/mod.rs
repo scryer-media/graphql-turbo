@@ -765,6 +765,42 @@ pub trait Extension: Sync + Send + 'static {
     }
 }
 
+/// What becomes of an extension when an event of a subscription is resolved once for a group of
+/// subscribers, which the feature `shared-subscriptions` does. An extension says it with
+/// [`ExtensionFactory::event_sharing`].
+///
+/// For such an event these run for each subscriber, on its own instance and in its own task,
+/// around the answer that all of the group have: [`Extension::subscribe`],
+/// [`Extension::execute`] and [`Extension::limits_used`]. So does all that comes before the
+/// first event, such as [`Extension::parse_query`]. What a subscriber's extension does to its
+/// response is for this subscriber alone. The data that `execute` passes to the next one is
+/// not there for the resolvers of a shared event.
+///
+/// This leaves [`Extension::resolve`]. An event that a subscriber resolves itself calls it as
+/// always, whatever the extension says here.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum EventSharing {
+    /// A schema with the extension shares no events: each subscriber resolves its own, with
+    /// all hooks. This is for an extension that changes or checks fields by who asks, that
+    /// gives resolvers data in `execute`, or that keeps account of the resolvers of each
+    /// response.
+    #[default]
+    Never,
+    /// Events are shared, and `resolve` is not called for them. This is for an extension that
+    /// does not have that hook, or that can do without it.
+    WithoutResolve,
+    /// Events are shared, and `resolve` is called once for each field of an event, for all of
+    /// the group. This is for an extension whose `resolve` does the same for all subscribers
+    /// with the same query, variables and scope.
+    ///
+    /// It is called on an instance that [`ExtensionFactory::create`] makes for the event, on
+    /// the task that resolves it. No other hook of this instance is called, and its context has
+    /// the data of the schema and what the hub gives the resolvers, but none of a request or a
+    /// session.
+    ResolveOnce,
+}
+
 /// Extension factory
 ///
 /// Used to create an extension instance.
@@ -777,6 +813,42 @@ pub trait ExtensionFactory: Send + Sync + 'static {
     /// without any.
     fn is_enabled(&self) -> bool {
         true
+    }
+
+    /// Whether subscribers can share the events of a subscription in a schema with this
+    /// extension. By default they cannot, as only the extension knows whether it does something
+    /// that is for one of them. The answer has to stay the same.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use graphql_turbo::extensions::*;
+    ///
+    /// /// Counts responses, and has no `resolve`.
+    /// struct Counts;
+    ///
+    /// impl ExtensionFactory for Counts {
+    ///     fn create(&self) -> Arc<dyn Extension> {
+    ///         Arc::new(CountsExtension)
+    ///     }
+    ///
+    ///     fn event_sharing(&self) -> EventSharing {
+    ///         EventSharing::WithoutResolve
+    ///     }
+    /// }
+    ///
+    /// struct CountsExtension;
+    ///
+    /// impl Extension for CountsExtension {}
+    /// ```
+    fn event_sharing(&self) -> EventSharing {
+        EventSharing::Never
+    }
+
+    /// The name of the type of the factory itself, also behind a `dyn ExtensionFactory`.
+    #[doc(hidden)]
+    fn factory_type_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
     }
 }
 
@@ -815,11 +887,32 @@ impl Extensions {
         schema_env: SchemaEnv,
         session_data: SharedData,
     ) -> Self {
+        Self::of(factories, |_| true, schema_env, session_data)
+    }
+
+    /// Those that are told of the fields of an event that is resolved for several subscribers.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn of_group(schema_env: SchemaEnv) -> Self {
+        let env = schema_env.clone();
+        let is_told = |factory: &dyn ExtensionFactory| match factory.event_sharing() {
+            EventSharing::ResolveOnce => true,
+            EventSharing::Never | EventSharing::WithoutResolve => false,
+        };
+        Self::of(&env.extensions, is_told, schema_env, SharedData::default())
+    }
+
+    #[inline]
+    fn of(
+        factories: &[Box<dyn ExtensionFactory>],
+        is_wanted: impl Fn(&dyn ExtensionFactory) -> bool,
+        schema_env: SchemaEnv,
+        session_data: SharedData,
+    ) -> Self {
         let mut present = 0;
         // Most often all of them are there, and the list has the right size at once.
         let mut extensions = Vec::with_capacity(factories.len());
         for (idx, factory) in factories.iter().enumerate() {
-            if factory.is_enabled() {
+            if is_wanted(&**factory) && factory.is_enabled() {
                 present |= 1_u32.checked_shl(idx as u32).unwrap_or(0);
                 extensions.push(factory.create());
             }

@@ -13,9 +13,9 @@ use graphql_turbo_value::Value;
 use crate::dynamic::Types;
 use crate::hash::{HashMap, IndexMap};
 use crate::{
-    ErrorCode, ErrorExtensionValues, InputType, Name, Pos, Positioned, ServerError, ServerResult,
-    Variables,
-    budget::{Steps, Values},
+    ErrorCode, ErrorExtensionValues, InputObjectType, InputType, Name, Pos, Positioned,
+    ServerError, ServerResult, Variables,
+    budget::{Charged, Steps, Values},
     context::Argument,
     model::__DirectiveLocation,
     parser::{
@@ -27,7 +27,7 @@ use crate::{
         with_stack,
     },
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
-    resolver_utils::Supplied,
+    resolver_utils::{Source, Supplied},
     validation::suggestion::Suggestions,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
@@ -378,6 +378,60 @@ impl<'a> VisitorContext<'a> {
             _ => argument.parse(value, default),
         };
         read.map(|(_, value)| value)
+    }
+
+    /// The input object that has the arguments of a field as its fields, but for the `others`,
+    /// which the resolver has itself.
+    #[doc(hidden)]
+    pub fn flat_value<T: InputObjectType>(
+        &self,
+        variable_definitions: &[Positioned<VariableDefinition>],
+        field: &Field,
+        others: &[&str],
+    ) -> ServerResult<T> {
+        let object = self.flat_object(variable_definitions, field, others)?;
+        let mut rules = Argument::default();
+        rules.enter(self.limits.input);
+        // They have counted. There may be values of variables in it, so it is lent.
+        let mut value = Supplied::new(Source::Lent(&object), &self.values, Charged::ELSEWHERE);
+        let read = match value.spend_argument(size_of::<T>()) {
+            None => T::read_value(&mut value),
+            Some(err) => Err(err),
+        };
+        // An error of the complexity is one of the field.
+        read.map_err(|err| *rules.refused(err))
+    }
+
+    fn flat_object(
+        &self,
+        variable_definitions: &[Positioned<VariableDefinition>],
+        field: &Field,
+        others: &[&str],
+    ) -> ServerResult<crate::Value> {
+        let variable = |name: &str, pos| {
+            let value = self.variable(variable_definitions, name, pos)?;
+            value.map(|value| self.values.lend(value, pos)).transpose()
+        };
+        let mut all = IndexMap::default();
+        for (name, value) in &field.arguments {
+            // The first one of a name counts.
+            if others.contains(&name.node.as_str()) || all.contains_key(&name.node) {
+                continue;
+            }
+            let mut value = Argument::default()
+                .find(
+                    Some(value),
+                    None,
+                    &variable,
+                    &self.values,
+                    self.limits.input,
+                )
+                .map_err(|err| *err)?;
+            if let Some(value) = value.take() {
+                all.insert(name.node.clone(), value);
+            }
+        }
+        Ok(crate::Value::Object(all))
     }
 
     /// What the values in the document, and those of its variables, are checked against.

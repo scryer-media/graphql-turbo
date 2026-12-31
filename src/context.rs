@@ -15,6 +15,7 @@ use graphql_turbo_parser::types::ConstDirective;
 use graphql_turbo_value::{Value as InputValue, Variables};
 
 mod data;
+mod flat;
 mod names;
 mod path;
 #[allow(unsafe_code)]
@@ -22,6 +23,7 @@ mod shared;
 
 pub(crate) use data::SharedData;
 pub use data::{Data, DataContext};
+pub(crate) use flat::FlatArguments;
 pub(crate) use names::{find_field, is_same_name, position_of_field};
 pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
@@ -46,7 +48,7 @@ use crate::{
         Directive, Field, FragmentDefinition, FragmentSpread, Selection, SelectionSet,
         TypeCondition,
     },
-    resolver_utils::{Source, Supplied},
+    resolver_utils::{KnownInputs, Source, Supplied},
     response_stream::has_sent,
     schema::{IntrospectionMode, SchemaEnv},
     validation::{Limits, ValidationResult},
@@ -104,8 +106,8 @@ pub(crate) struct QueryEnvInner {
     pub variables: Variables,
     pub prepared: Prepared,
     pub seldom: Option<Box<Seldom>>,
-    /// Most requests set none, and then there is nothing to lock.
-    pub http_headers: OnceLock<Box<Mutex<http::HeaderMap>>>,
+    /// Most requests have neither, and pay only for the place of this.
+    pub(crate) found: OnceLock<Box<Found>>,
     /// What it is held to, which is one of those that the schema has. They are looked at for
     /// each argument and each value, so they are at hand here.
     pub(crate) limits: Arc<Limits>,
@@ -113,6 +115,15 @@ pub(crate) struct QueryEnvInner {
     pub(crate) requested: Requested,
     /// The others that it uses up the limits with.
     pub(crate) peers: Option<Arc<Peers>>,
+}
+
+/// What is found out while a request runs and is for all of it. It is made with the first of
+/// them.
+#[derive(Default)]
+pub(crate) struct Found {
+    /// The headers that the resolvers set.
+    http_headers: Mutex<http::HeaderMap>,
+    known_inputs: KnownInputs,
 }
 
 #[derive(Clone)]
@@ -166,15 +177,16 @@ impl QueryEnvInner {
     /// The headers, also after a panic in [`http::HeaderMap`], which has one about
     /// a name that is none before it changes anything.
     fn headers(&self) -> MutexGuard<'_, http::HeaderMap> {
-        self.http_headers
-            .get_or_init(Default::default)
+        let found = self.found.get_or_init(Default::default);
+        found
+            .http_headers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The headers that the resolvers set, which are the ones of the response.
     pub(crate) fn take_http_headers(&self) -> http::HeaderMap {
-        match self.http_headers.get() {
+        match self.found.get() {
             Some(_) => std::mem::take(&mut *self.headers()),
             None => Default::default(),
         }
@@ -211,6 +223,11 @@ impl Asked for QueryEnv {
 impl QueryEnv {
     pub(crate) fn new(inner: QueryEnvInner) -> QueryEnv {
         QueryEnv(Arc::new(inner), None)
+    }
+
+    /// Which guarded input fields there are in the variables that were looked into.
+    pub(crate) fn known_inputs(&self) -> &KnownInputs {
+        &self.found.get_or_init(Default::default).known_inputs
     }
 
     /// Starts the answer to an event. It is of the same request, but has neither the
@@ -298,8 +315,9 @@ impl QueryEnv {
     /// be as many values. With `FIRST` the resolver holds no others.
     #[inline]
     pub(crate) fn lend<const FIRST: bool>(&self, weight: usize) -> bool {
-        let counters = self.own_counters();
-        counters.add_as_before::<FIRST>(weight) || self.add_values(weight, FIRST)
+        // A longer text counts for all that is read as well.
+        weight == 1 && self.own_counters().add_as_before::<FIRST>(weight)
+            || self.add_values(weight, FIRST)
     }
 
     #[cold]
@@ -411,6 +429,17 @@ impl QueryEnv {
         }
     }
 
+    /// Counts an event that was resolved once for several subscribers, as if this one had done
+    /// it.
+    #[cfg(feature = "shared-subscriptions")]
+    pub(crate) fn finish_shared(&self, counters: &Counters) {
+        self.answer().counters.count_as(counters);
+        let seldom = self.seldom.as_deref();
+        if let Some(used) = seldom.and_then(|seldom| seldom.limits_used.as_ref()) {
+            self.tell_limits_used(used);
+        }
+    }
+
     #[cfg(feature = "incremental-delivery")]
     fn limits_used(&self) -> Option<&LimitsUsed> {
         self.seldom.as_deref()?.limits_used.as_deref()
@@ -454,6 +483,7 @@ impl QueryEnv {
             // Those of a document that is known are not counted for a batch.
             items: used.items.map(|own| own.max(items)),
             input_values: used.input_values.max(values.used()),
+            input_reads: values.read(),
             execution_errors: meter.counters.errors() as usize,
             response_bytes: meter.counters.bytes(),
         });
@@ -627,7 +657,7 @@ impl<'a, T> ContextBase<'a, T> {
     /// ```
     pub fn http_header_contains(&self, key: impl http::header::AsHeaderName) -> bool {
         let env = &self.query_env;
-        env.http_headers.get().is_some() && env.headers().contains_key(key)
+        env.found.get().is_some() && env.headers().contains_key(key)
     }
 
     /// Sets a HTTP header to response.
@@ -755,6 +785,27 @@ impl<'a, T> ContextBase<'a, T> {
         self.query_env.values(self.limits())
     }
 
+    /// The value of one of the `arguments` for one who keeps it, and its position in
+    /// `argument`. That is `pos` if it is left out.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn lend_argument(
+        &self,
+        (arguments, pos): (&'a Arguments, Pos),
+        name: &str,
+        argument: &mut Argument,
+    ) -> Result<(Source<'a>, Charged), Box<ServerError>> {
+        let mut arguments = arguments.iter();
+        let Some((_, value)) = arguments.find(|(it, _)| is_same_name(it.node.as_str(), name))
+        else {
+            argument.pos = pos;
+            return Ok((Source::Absent, Charged::ELSEWHERE));
+        };
+        argument.pos = value.pos;
+        let env = Some(self.query_env);
+        self.query_env
+            .supply_input_value(self.limits(), &value.node, value.pos, env)
+    }
+
     pub(crate) fn resolve_input_value(
         &self,
         value: &Positioned<InputValue>,
@@ -783,7 +834,7 @@ impl<'a, T> ContextBase<'a, T> {
     }
 }
 
-type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
+pub(crate) type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
 
 /// What is known of an argument while its value is parsed. The value itself is
 /// passed by itself: generated code asks for arguments of a lot of types, and has
@@ -976,11 +1027,17 @@ impl QueryEnv {
     fn is_given(&self, arguments: &Arguments, name: &str) -> bool {
         let mut arguments = arguments.iter();
         match arguments.find(|(it, _)| is_same_name(it.node.as_str(), name)) {
-            Some((_, value)) => match &value.node {
-                InputValue::Variable(name) => self.value_of(name).is_some(),
-                _ => true,
-            },
+            Some((_, value)) => self.has_value(&value.node),
             None => false,
+        }
+    }
+
+    /// Whether it is no variable that is left out.
+    #[inline]
+    fn has_value(&self, value: &InputValue) -> bool {
+        match value {
+            InputValue::Variable(name) => self.value_of(name).is_some(),
+            _ => true,
         }
     }
 
@@ -1020,7 +1077,9 @@ impl QueryEnv {
             Some(batch) => batch.value_meter(counters),
             None => ValueMeter::new(counters, requested),
         };
-        meter.values(limits.input_values, &self.variables)
+        meter
+            .values(limits.input_values, &self.variables)
+            .reading(limits.input_reads)
     }
 
     fn resolve_input_value(
@@ -1215,25 +1274,6 @@ fn resolve_input_object(
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
-    /// The value of an argument for one who keeps it, and its position in `argument`.
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn lend_argument(
-        &self,
-        name: &str,
-        argument: &mut Argument,
-    ) -> Result<(Source<'a>, Charged), Box<ServerError>> {
-        let mut arguments = self.item.node.arguments.iter();
-        let Some((_, value)) = arguments.find(|(it, _)| is_same_name(it.node.as_str(), name))
-        else {
-            argument.pos = self.item.pos;
-            return Ok((Source::Absent, Charged::ELSEWHERE));
-        };
-        argument.pos = value.pos;
-        let env = Some(self.query_env);
-        self.query_env
-            .supply_input_value(self.limits(), &value.node, value.pos, env)
-    }
-
     /// The `values` are those of [`Self::values`].
     pub(crate) fn argument<'v>(
         &'v self,
@@ -1259,6 +1299,11 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let arguments = &self.item.node.arguments;
         self.query_env
             .argument_into(arguments, name, argument, into)
+    }
+
+    /// The arguments, for one that has them as the fields of an input object.
+    pub(crate) fn flat_arguments(&self) -> FlatArguments<'_> {
+        FlatArguments::new(self.query_env, &self.item.node.arguments)
     }
 
     /// What is wrong with the value of an argument.

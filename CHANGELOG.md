@@ -5,6 +5,243 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0]
+
+Four things can ask an application on 2.0.0 for a change. If you relied on the guard of one
+`#[graphql(flatten)]` field to cover the flattened fields after it, put that guard on those
+too, as they are answered without it now: see [Execution](#execution). The names of the new
+federation attributes, such as `cost`, are compile errors where they would do nothing and
+2.0.0 ignored them: see [Federation directives](#federation-directives). A request whose
+resolvers read more than 10,000,000 input values in all has errors for the fields beyond
+that, unless the schema raises `limit_input_reads`: see [Limits](#limits). And a program that
+reads errors with the types of this library finds `UNAUTHENTICATED` and `FORBIDDEN` in the
+`code` of an error, and not in its extensions: see [Macros and tests](#macros-and-tests).
+
+### Fixed
+
+#### Federation
+
+- The `@key` of an entity has the fields of an input object in a list, and of one that may be
+  `null`: `key: Vec<Key>` and `key: Option<Key>` write `@key(fields: "key { a b }")`, where it
+  was `@key(fields: "key")`, which composition refuses.
+- The SDL for federation has no description before `extend type` and `extend interface`. The
+  grammar of GraphQL has none there, so a parser refused the text. The description of a type
+  with `extends` is still in introspection and in the SDL without `federation`.
+
+#### Execution
+
+- A field that comes from an object with `#[graphql(flatten)]` asks only the guard of the
+  resolver that returns this object, and calls only this resolver. With several of them in
+  one `#[Object]`, `#[ComplexObject]` or `SimpleObject`, those before it were asked and
+  called as well, so a guard that refuses, or an error of a resolver, ended the request for
+  a field that it is not for. **Such a field is answered now.** If you relied on the guard
+  of one flattened object for the fields of the ones after it, give each of them that guard,
+  or give it to the type with `#[Object(guard = "...")]` or `#[ComplexObject(guard = "...")]`.
+  The guard of the object that has the field is asked as before, and so is that of the type.
+- A resolver of a dynamic schema that reports an error with `ctx.add_error` and returns
+  `null` for a field that may not be `null` has one error in the response, its own. The
+  library added `internal: non-null types require a return value` for the same place. It
+  still does if the resolver reported nothing, or an error without the path of the field.
+
+### Added
+
+#### GraphQL specification
+
+- A selection set may be empty, as the September 2026 edition of the specification has it.
+  `{ human {} }` resolves the object, and the answer is `{"human":{}}`; so do lists,
+  interfaces and unions, and `{}` may be what an operation or a fragment has. It was a syntax
+  error. A field of a scalar or an enum must still have no selection set, so `name {}` is an
+  error, and a field of an object must still have one. A subscription without a root field is
+  the error `Subscription "A" must select one root field.`
+- `SelectionSet::is_given` and `SelectionSet::empty` of `graphql-turbo-parser` tell `{}` from
+  the selection set that a field does not have, and make one. Both have no `items`. With the
+  feature `serde` a document with `{}` is written as one with `{ ... {} }`, which means the
+  same to a version that does not know it, and is read again as `{}`.
+- The documentation refers to the September 2026 edition of the specification throughout.
+
+#### Requests over HTTP and WebSockets
+
+- `RequestOptions::partial_success_status(true)` answers with status `294` where a response
+  that is `application/graphql-response+json` has both `data` and `errors`, as the September
+  2026 edition of GraphQL over HTTP recommends. Without it, and as `application/json`, the
+  status is 200 as before.
+- `RequestOptions::persisted_query_status(true)` answers with status 422 for
+  `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED`, which have 200 without it.
+- `RequestOptions::allow_head(true)` takes a request with the method `HEAD` as one with `GET`:
+  the same status and headers, and no body. It is refused with 405 without it. The refusal of
+  another method, `ParseRequestError::UnsupportedMethodBesidesHead`, then has
+  `Allow: GET, HEAD, POST`.
+- `http::WebSocketHandle` ends WebSocket connections, for a token that expires or a user who
+  logs out. Put one into the data that `on_connection_init` returns, or into that of the HTTP
+  request. `close_after` sets the time that the connection has left, again if needed, and
+  `close` ends it at once. Its operations end then, and it is closed with the code 4403.
+- `GraphiQLSource::assets_url` has the page of GraphiQL load its scripts, styles and workers from
+  another server than `https://esm.sh`, and `GraphiQLSource::nonce` sets the nonce that a
+  `Content-Security-Policy` asks for. The page is the same as before without them.
+- `Response::write_json` and `BatchResponse::write_json` make room for a short response once, in
+  memory that the thread keeps for the next one.
+
+#### Limits
+
+- `SchemaBuilder::exempt_introspection`, also of dynamic schemas, lets introspection queries past
+  `limit_depth` and `limit_complexity`: what is selected below `__schema` and `__type` at the
+  root counts for neither. **This weakens these two limits**, for a schema whose limits are lower
+  than the depth of 15 and the complexity of 220 that the query of GraphiQL has. All other fields
+  count in full, and `limit_introspection_depth`, `limit_selections` and `limit_response_bytes`
+  hold for introspection as before. Without it nothing changes.
+- `SchemaBuilder::limit_input_reads`, also of dynamic schemas, is how many input values the
+  resolvers of a request, or of a batch, may read in all. `limit_input_values` has only those
+  that they hold at once, so a short query could have a list of a variable read again for each
+  of a lot of fields or objects. **The default is 10,000,000**, 40 times that of
+  `limit_input_values`, and what the request brings itself comes on top. A field beyond it has
+  an error with the new code `TOO_MANY_INPUT_READS`. **2.0.0 answered such a request**, for
+  example one whose 100 aliases take the same list of 260,000 items, or a field that takes
+  1,000 ids and is resolved for more than about 10,000 objects. If your clients need that,
+  raise the limit. An argument that is a single value does not count, unless it is a text of
+  64 bytes or more. With `LimitMode::SafeMax` it is 400,000,000, or what you set if that is
+  more. It is the new `LimitKind::InputReads`, and `INPUT_READS` in the report of the limits.
+
+#### Federation directives
+
+- `authenticated` and `policy = "a b"` for `@authenticated` and `@policy`, in the places that
+  `requires_scopes` has: an object, an interface, an enum, a scalar and a field.
+- `override_label` beside `override_from`, for `@override(from:, label:)`.
+- `cost = 5` for `@cost`, on an object, an enum, a scalar, a field, an argument and a field of
+  an input object. `list_size(..)` for `@listSize` on a field, with `assumed_size`,
+  `slicing_arguments("first", "last")`, `sized_fields("edges")` and
+  `require_one_slicing_argument`.
+- `cache_tag = "product-{$key.id}"` for `@cacheTag`, on an object and a field. There can be
+  several.
+- `context = "user"` for `@context`, on an object, an interface and a union, and
+  `from_context = "$user { id }"` for `@fromContext` on an argument.
+- `MergedObject` has those of an object, and a `NewType` with a name those of a scalar. Both
+  have `requires_scopes` too, which they did not have. The arguments of a field of an
+  interface have `cost` and `from_context`. One on something that is not in the schema
+  itself, such as a flattened field, is a compile error.
+- **These names are refused where 2.0.0 ignored them**, as it did with any name there:
+  `authenticated`, `policy`, `override_label`, `cost`, `list_size`, `cache_tag`, `context` and
+  `from_context` on a member of a `MergedObject` or a `MergedSubscription`, on a variant of an
+  `Interface`, on the type in a variant of an `Interface`, a `Union` or a `OneofObject`, and
+  on the field in a `NewType`. They never did anything there, so remove them. Only `cost`
+  stays possible on a variant of an `Interface`, which can be a `OneofObject` too.
+- The builders of a dynamic schema have setters with the same names, and
+  `dynamic::ListSize` for `list_size`.
+- The SDL for federation links the first version that has all directives that the schema
+  uses, and imports these. It is 2.5, and the same text as before, for a schema that uses
+  none of the new ones. `SDLExportOptions::federation_version` asks for a higher one, with
+  the new enum `FederationVersion`.
+- A schema that has a directive of its own named as one of these is as it was. One that uses
+  the attribute of that name too gets `SchemaError::Duplicate` from `finish`.
+- `#[graphql(entity, batch)]`: one call of an entity resolver for all representations of a
+  request that it can take. Each argument is a `Vec` of keys, and it returns a `Vec` with a
+  value for each. An entity that is not found, or that has an error, is `null` on its own.
+  Guards are asked once for the call. That of the resolver or its type is for all entities of
+  the call, and that of an input field for those whose representations give the field.
+
+#### Subscriptions and dynamic schemas
+
+- `subscription_events_at_once` of both schema builders: up to so many events of a
+  subscription are resolved at the same time, and their responses are sent in the order of
+  the stream. The default is 1, as it was. It can be 256 at most, and for more, or for 0,
+  `finish` returns the new `SchemaError::EventsAtOnce`. The idea is that of upstream pull
+  request 1833.
+- `executable_directive` of the builder of a dynamic schema: a directive that operations can
+  use, with a `DirectiveDefinition` that is made while the program runs and a function that
+  makes the `CustomDirective` from its arguments. It is checked, listed in introspection and
+  the SDL, and run around the resolvers as one of `#[Directive]` is. A definition without the
+  location `FIELD` is refused with the new `SchemaError::NotOnFields`. This is upstream issue
+  1740.
+- The feature `shared-subscriptions`, off by default: an event of a subscription is resolved
+  and written to JSON once for all subscribers that ask for the same. An application sends the
+  events to a `SharedEvents`, or to a key of a `SharedTopics`, and a subscription field with
+  `#[graphql(shared)]` returns the `SharedStream` of it. Subscribers share an answer if they
+  sent the same text, operation name and variables, and have the same scope, a value that the
+  field gives to `subscribe_scoped`. **All of them see what is shared**, so share only what is
+  the same for all who may ask for it within a scope. `#[graphql(shared = false)]` on an object
+  or a field of one says that it is not, and then each subscriber resolves the event itself. So
+  it does for a field with a guard, one that takes an input with a guard, or one with a custom
+  directive, and for all fields of a schema with an extension that does not say how it takes
+  part. The resolvers of each event of the field have the scope and what
+  `SharedOptions::data` makes as data. Those of a shared event have no data of a request or a
+  connection, so a resolver that reads such data needs `shared = false`. A hub takes a spawner
+  and a timer, as a `DataLoader` does. A shared event is resolved on a task of its own. If a
+  resolver panics there, each subscriber gets an error for that event, and the next one. The
+  number of events that are kept, the bytes of their answers, and the number of groups and of
+  topics are bounded, and `Lag` says what becomes of a subscriber that is too far behind. If the
+  answers are too long together, the group with the most lets go of its oldest one, and a slow
+  subscriber has that event resolved once more. `max_bytes` is for one topic and `max_total_bytes`
+  for a hub, where the topic or subscriber with the most loses its oldest answer. A client can be in
+  a 32nd of the topics, or in 16 if that is more, and in an eighth of the groups of a topic.
+  `SharedStream::for_client` says which client a subscription counts for, as a hub knows only
+  WebSocket connections by itself. `send` returns `Sent`, which says how many subscribers an event
+  is for, or `NotSent` with the event. `close` ends the streams of a hub, which a hub in a schema
+  needs, and `SharedTopics::close_topic` those of one key. `stats` returns how many topics, groups
+  and subscribers there are, and how many of these share nothing.
+  `Schema::check_shared_subscription` is for tests, and tells why a query is not shared. The new
+  error codes are `TOO_MANY_SUBSCRIPTION_TOPICS`, `SUBSCRIPTION_LAGGED`, `SHARED_EVENT_FAILED` and
+  `SUBSCRIPTION_CLOSED`.
+- Options of `SharedOptions` for events of which only the newest ones matter, all off by
+  default. `delivery` takes a `Delivery`: with `Latest` only the newest event waits for a slow
+  subscriber, and with `latest_by_key` the newest of each key. `min_interval` sends at most one
+  event in a time, or one for each key. `replay` gives a new subscriber the newest events first.
+  `distinct` does not send a subscriber the same answer again. With `report_skipped`, the
+  `extensions` of an answer have `skippedEvents`, which says how many events the client was not
+  sent, and why. `stats` counts these too. With `distinct` or `report_skipped`, a field
+  without `#[graphql(shared)]` that returns a stream of the hub has an error with the new code
+  `SUBSCRIPTION_NOT_SHARED`.
+- `runtime::Timer` has a method `now`, for the clock that the timer waits with. It is that of the
+  system unless an implementation has its own, and `TokioTimer` has that of Tokio, which a test
+  can pause. The interval of a hub is by this clock.
+- `SubscriptionField::shared` and `Field::not_shared` of a dynamic schema, for the same.
+- `ExtensionFactory::event_sharing` returns an `EventSharing`: whether subscribers can share
+  events in a schema with this extension, and if so, whether its `resolve` is called once for
+  a shared event or not at all. The default is `Never`. `Analyzer`, `LimitReport`, `Logger`,
+  `Tracing` and `OpenTelemetry` let events be shared, and `ApolloTracing` does not.
+
+#### Macros and tests
+
+- `ErrorCode::Unauthenticated` and `ErrorCode::Forbidden`, sent as `UNAUTHENTICATED` and
+  `FORBIDDEN`, for a guard or a resolver that does not know who the client is, or knows and
+  refuses it. The names are those of Apollo Server. They change no HTTP status, and an
+  application that sets one of these strings as the `code` in the extensions sends the same
+  JSON as before. **A program that reads a `Response` or a `ServerError` from JSON** has them
+  where every other code of the library is, in `code` and not in the extensions:
+  - before: `err.extensions().get("code") == Some(&Value::from("FORBIDDEN"))`
+  - after: `err.code == Some(ErrorCode::Forbidden)`
+
+  `err.sent_code() == Some("FORBIDDEN")` is true with both versions.
+- `Error::into_std()` makes an `Error` a `StdError`, which implements `std::error::Error`, for
+  `Box<dyn std::error::Error + Send + Sync>` and crates that take any such error. It keeps the
+  code, the extensions and the source, and `?` makes it the same `Error` again.
+  `Error::from_std()` makes an `Error` of a standard error, whose source is then that of the
+  `StdError` too. For an error that came from `?`, `StdError::with_source_as` says of which
+  type the source is.
+- `#[graphql(input_name_suffix = "Input")]` names an input object by its name as an output and a
+  suffix, where `input_name` gives the whole name: for `InputObject` and `OneofObject`, also
+  with `SimpleObject`, `Union` or `Interface` on the same type, and in a `concrete`. On a
+  generic type it is for every `concrete` that says nothing else. Both at once are a compile
+  error.
+- `#[graphql(flatten)]` on an argument of a resolver makes the fields of its input object
+  arguments of the field, each with its own name, default, validators, description,
+  deprecation, visibility and directives: for `#[Object]`, `#[ComplexObject]`,
+  `#[Subscription]`, `batch` and `derived` fields, and in `arg(..)` of an `Interface`. A
+  guard and a `complexity` can use the object. Two arguments of one name are
+  `SchemaError::Duplicate`, and a oneof input object is the new `SchemaError::FlattenedOneof`.
+- `Schema::with_context` and `dynamic::Schema::with_context` call a function with the
+  `Context` of the first field of a request, for unit tests of a resolver, a guard, a loader
+  or a helper that takes one. `with_context_at` does so for a field inside others.
+- `#[graphql(guard = "...")]` on a field of an `InputObject` or a variant of a `OneofObject`,
+  and `dynamic::InputValue::guard`. It is asked if a request gives that field, at any depth
+  and through a variable, before the resolver that takes the argument runs. If it refuses,
+  that is the error of the field, as with the guard of a field. What is left out or has its
+  default asks nothing. A struct with `SimpleObject` and `InputObject` has the guard on both
+  sides. On an argument of a field of a dynamic interface it is
+  `SchemaError::GuardOnInterface`, as the guard is that of the object that is there.
+
+### Removed
+
+- The Chinese translation of the book. The book is in English.
+
 ## [2.0.1]
 
 ### Fixed

@@ -10,7 +10,9 @@ use crate::{
     args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
-    entry::{About, Field, FieldCode, InputMap, InputValue, calls, text_list, yes},
+    entry::{
+        About, Field, FieldCode, InputMap, InputValue, calls, register_flat_args, text_list, yes,
+    },
     output_type::OutputType,
     static_desc,
     utils::{
@@ -107,7 +109,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         .into());
     }
 
-    for InterfaceField {
+    for field @ InterfaceField {
         name,
         method,
         desc,
@@ -124,6 +126,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         override_from,
         directives,
         requires_scopes,
+        ..
     } in &interface_args.fields
     {
         let (name, method_name) = if let Some(method) = method {
@@ -151,6 +154,11 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             decl_params.push(quote! { #ident: #ty });
             use_params.push(quote! { #ident });
 
+            arg.check_flatten(interface)?;
+            if arg.flatten {
+                schema_args.push(register_flat_args(&schema_type(ty), arg.secret));
+                continue;
+            }
             let name = interface_args
                 .rename_args
                 .rename(&arg.name, RenameTarget::Argument);
@@ -166,10 +174,15 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                 tags: &arg.tags,
                 secret: arg.secret,
                 pattern: None,
+                guard: None,
+                federation: arg.federation(),
             };
             schema_args.push(value.register(
                 &crate_name,
-                InputMap::Field,
+                match args.iter().any(|arg| arg.flatten) {
+                    true => InputMap::FlatField,
+                    false => InputMap::Field,
+                },
                 &schema_type(ty),
                 arg.desc.as_ref().map(|desc| desc as &dyn ToTokens),
                 &gen_directive_calls(
@@ -227,6 +240,10 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             tags,
             override_from: override_from.as_deref(),
             requires_scopes,
+            shared: false,
+            // The registry takes it from the objects.
+            unshared: None,
+            federation: field.federation(),
         };
         schema_fields.push(entry.register(
             &crate_name,
@@ -258,6 +275,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             "requires_scopes",
             text_list(&interface_args.requires_scopes),
         ),
+        ("federation", interface_args.federation().value(&crate_name)),
     ]));
     let field_count = schema_fields.len();
     // Without resolvers no value is made or looked at.

@@ -647,3 +647,260 @@ fn the_type_of_a_variant_can_come_from_a_macro() {
         );
     }
 }
+
+/// What is not the same for all subscribers is a value in the table of its type, and nothing
+/// else. Without the feature nothing is written for it.
+#[test]
+fn a_field_that_is_not_shared_has_a_mark() {
+    let has = cfg!(feature = "shared-subscriptions");
+    let marks = |kind, mode, item: &str| {
+        let text = text_in(mode, kind, item);
+        let marks = ["unshared : true", "guarded : true"].map(|mark| text.matches(mark).count());
+        assert!(!text.contains(": false"), "{text}");
+        marks.iter().sum::<usize>()
+    };
+    let object = |attributes: &str| {
+        format!(
+            "impl Thing {{ {attributes} async fn a(&self) -> i32 {{ 1 }} \
+             async fn b(&self) -> i32 {{ 1 }} }}"
+        )
+    };
+    let plain = object("");
+    for kind in [MacroKind::Object, MacroKind::ComplexObject] {
+        assert_eq!(marks(kind, Mode::Full, &plain), 0);
+        for attributes in ["#[graphql(shared = false)]", "#[graphql(guard = no)]"] {
+            let item = object(attributes);
+            let expected = usize::from(has);
+            assert_eq!(marks(kind, Mode::Full, &item), expected, "{attributes}");
+            assert_eq!(marks(kind, Mode::SchemaOnly, &item), 0, "{attributes}");
+        }
+        let marked = text(kind, &object("#[graphql(shared = false)]"));
+        let gained = marked.len() - text(kind, &plain).len();
+        println!("{kind:?}, `shared = false`: {gained} bytes");
+        assert!(gained < 350, "{kind:?}: {gained}");
+    }
+    for (item, expected) in [
+        ("struct Thing { a: i32, b: i32 }", 0),
+        (
+            "struct Thing { #[graphql(shared = false)] a: i32, b: i32 }",
+            1,
+        ),
+        (
+            "#[graphql(shared = false)] struct Thing { a: i32, b: i32 }",
+            2,
+        ),
+        ("#[graphql(guard = no)] struct Thing { a: i32, b: i32 }", 2),
+    ] {
+        let found = marks(MacroKind::SimpleObject, Mode::Full, item);
+        assert_eq!(found, expected * usize::from(has), "{item}");
+    }
+}
+
+/// A field with `shared` names another function, and has the mark.
+#[test]
+fn a_shared_subscription_takes_another_constructor() {
+    let item = |arguments: &str, returned: &str| {
+        format!("impl Thing {{ #[graphql({arguments})] async fn a(&self) -> {returned} {{ b }} }}")
+    };
+    let expand = |item: &str| {
+        expand(
+            MacroKind::Subscription,
+            Mode::Full,
+            Default::default(),
+            item.parse().unwrap(),
+            || parse_quote!(::graphql_turbo),
+        )
+        .map(|tokens| tokens.to_string())
+    };
+    for (arguments, returned, constructor) in [
+        ("shared", "SharedStream<i32>", "subscribe_shared"),
+        (
+            "shared",
+            "Result<SharedStream<i32>>",
+            "try_subscribe_shared",
+        ),
+        (
+            "shared, guard = no",
+            "SharedStream<i32>",
+            "subscribe_guarded_shared",
+        ),
+    ] {
+        let shared = expand(&item(arguments, returned));
+        if !cfg!(feature = "shared-subscriptions") {
+            let errors = shared.unwrap_err().to_string();
+            assert!(errors.contains("`shared-subscriptions`"), "{errors}");
+            continue;
+        }
+        let shared = shared.unwrap();
+        assert!(shared.contains(&format!(":: {constructor} (")), "{shared}");
+        assert!(shared.contains("shared : true"), "{shared}");
+        let own = arguments.replace("shared", "visible = false");
+        let own = expand(&item(&own, returned)).unwrap();
+        assert!(!own.contains("shared"), "{own}");
+        let guard = arguments
+            .trim_start_matches("shared")
+            .trim_start_matches(", ");
+        let plain = expand(&item(guard, returned)).unwrap();
+        let gained = shared.len() - plain.len();
+        println!("{arguments}, {returned}: {gained} bytes");
+        assert!(gained < 400, "{arguments}: {gained}");
+    }
+    for (kind, item) in [
+        (
+            MacroKind::Object,
+            "impl Thing { #[graphql(shared)] async fn a(&self) -> i32 { 1 } }",
+        ),
+        (
+            MacroKind::SimpleObject,
+            "struct Thing { #[graphql(shared = true)] a: i32 }",
+        ),
+    ] {
+        let expanded = graphql_turbo_codegen::expand(
+            kind,
+            Mode::Full,
+            Default::default(),
+            item.parse().unwrap(),
+            || parse_quote!(::graphql_turbo),
+        );
+        let errors = expanded.unwrap_err().to_string();
+        assert!(errors.contains("only have `shared = false`"), "{errors}");
+    }
+}
+
+/// A suffix is part of a name in the expansion, and nothing more.
+#[test]
+fn a_suffix_makes_no_code() {
+    let of =
+        |kind, attribute: &str, item: &str| text(kind, &format!("#[graphql({attribute})] {item}"));
+    for (kind, item) in [
+        (MacroKind::InputObject, "struct A { a: i32 }"),
+        (MacroKind::OneofObject, "enum A { B(i32) }"),
+    ] {
+        assert_eq!(
+            of(kind, "input_name_suffix = \"In\"", item),
+            of(kind, "input_name = \"AIn\"", item),
+            "{kind:?}"
+        );
+    }
+}
+
+/// What the arguments are is read from the description of the type, so the resolver has a
+/// call and an entry in its table for all of them.
+#[test]
+fn a_flattened_argument_is_one_call() {
+    for kind in [
+        MacroKind::Object,
+        MacroKind::ComplexObject,
+        MacroKind::Subscription,
+    ] {
+        let of = |mark: &str| {
+            let item =
+                format!("impl A {{ async fn a(&self, {mark} b: B, c: i32) -> i32 {{ 0 }} }}");
+            text(kind, &item)
+        };
+        // This one is read alone too.
+        let (alone, flat) = (of("#[graphql(secret)]"), of("#[graphql(flatten)]"));
+        assert_eq!(flat.matches("flat_arg").count(), 1, "{kind:?}: {flat}");
+        assert!(!alone.contains("flat_arg"), "{kind:?}: {alone}");
+        assert!(!flat.contains("flatten_args"), "{kind:?}: {flat}");
+        assert_eq!(
+            flat.matches("async").count(),
+            alone.matches("async").count(),
+            "{kind:?}"
+        );
+        assert!(
+            flat.len() <= alone.len(),
+            "{kind:?}: {} {}",
+            flat.len(),
+            alone.len()
+        );
+    }
+}
+
+#[test]
+fn a_guard_of_an_input_field_is_one_function() {
+    for (kind, of) in [
+        (MacroKind::InputObject, "struct A { [mark] b: i32, c: i32 }"),
+        (MacroKind::OneofObject, "enum A { [mark] B(i32), C(i32) }"),
+    ] {
+        let of = |mark: &str| text(kind, &of.replace("[mark]", mark));
+        let (plain, guarded) = (of(""), of("#[graphql(guard = \"D\")]"));
+        assert!(
+            !plain.contains("guard") && !plain.contains("Guard"),
+            "{kind:?}: {plain}"
+        );
+        assert_eq!(
+            guarded.matches("Call :: guard").count(),
+            1,
+            "{kind:?}: {guarded}"
+        );
+        assert_eq!(
+            guarded.matches("async").count(),
+            plain.matches("async").count(),
+            "{kind:?}"
+        );
+    }
+    // Nothing asks it in a build that has no resolvers.
+    let item = "struct A { #[graphql(guard = \"D\")] b: i32 }";
+    let text = text_in(Mode::SchemaOnly, MacroKind::InputObject, item);
+    assert!(!text.contains("guard"), "{text}");
+}
+
+/// What has none of the newer directives of federation has nothing of them: neither a part
+/// of a table nor a call.
+#[test]
+fn only_what_has_a_federation_directive_mentions_them() {
+    let object = "struct A { a: i32, #[graphql(shareable)] b: i32 }";
+    let one = "struct A { a: i32, #[graphql(cost = 1)] b: i32 }";
+    let generic = "struct A<T: OutputType> { a: T, #[graphql(shareable)] b: i32 }";
+    for item in [object, generic, &simple_object()] {
+        let expansion = text(MacroKind::SimpleObject, item);
+        assert!(!expansion.contains("ederation"), "{expansion}");
+    }
+    let methods = text(MacroKind::Object, OBJECT);
+    assert!(!methods.contains("ederation"), "{methods}");
+    let input = text(MacroKind::InputObject, &input_object());
+    assert!(!input.contains("ederation"), "{input}");
+    let scalar = "impl ScalarType for A {}";
+    assert!(!text(MacroKind::Scalar, scalar).contains("ederation"));
+    for (kind, item) in [
+        (
+            MacroKind::MergedObject,
+            "#[graphql(tag = \"a\")] struct A(B, C);",
+        ),
+        (
+            MacroKind::NewType,
+            "#[graphql(name, tag = \"a\")] struct A(i32);",
+        ),
+        (
+            MacroKind::Interface,
+            "#[graphql(field(name = \"a\", ty = \"i32\", arg(name = \"b\", ty = \"i32\")))] enum A { B(B) }",
+        ),
+    ] {
+        let expansion = text(kind, item);
+        assert!(!expansion.contains("ederation"), "{expansion}");
+    }
+    // The one field that has it.
+    let expansion = text(MacroKind::SimpleObject, one);
+    assert_eq!(expansion.matches("FederationDirective").count(), 1);
+}
+
+/// What takes many representations at once is there only if a resolver does.
+#[test]
+fn only_a_batch_entity_resolver_takes_many() {
+    let one = "impl Query {
+        #[graphql(entity)]
+        async fn find(&self, id: ID) -> Item { Item }
+    }";
+    let many = "impl Query {
+        #[graphql(entity, batch)]
+        async fn find(&self, id: Vec<ID>) -> Vec<Item> { Vec::new() }
+    }";
+    let expansion = text(MacroKind::Object, one);
+    assert!(expansion.contains("fn find_entity"));
+    assert!(!expansion.contains("batch"), "{expansion}");
+    let expansion = text(MacroKind::Object, many);
+    assert!(expansion.contains("fn entity_batch"));
+    assert!(expansion.contains("fn batch_entities"));
+    assert!(!expansion.contains("fn find_entity"), "{expansion}");
+}

@@ -22,11 +22,6 @@ export default defineConfig({
     starlight({
       title: 'graphql-turbo',
       customCss: ['./src/figures.css'],
-      defaultLocale: 'root',
-      locales: {
-        root: { label: 'English', lang: 'en' },
-        'zh-cn': { label: '简体中文', lang: 'zh-CN' },
-      },
       social: [
         {
           icon: 'github',

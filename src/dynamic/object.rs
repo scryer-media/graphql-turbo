@@ -14,7 +14,7 @@ use crate::{
     CacheControl,
     dynamic::{Field, SchemaError},
     registry::Text,
-    registry::{ObjectBuilder, Registry},
+    registry::{FederationDirective, ObjectBuilder, Registry},
 };
 use std::mem::take;
 
@@ -71,6 +71,7 @@ pub struct Object {
     pub(crate) directives: Vec<Directive>,
     cache_control: CacheControl,
     requires_scopes: Vec<Text>,
+    federation: Vec<FederationDirective>,
     /// Those that are for each of the fields, and for the resolver of the entities.
     pub(super) guards: Guards,
 }
@@ -98,6 +99,7 @@ impl Object {
             directives: Vec::new(),
             cache_control: CacheControl::default(),
             requires_scopes: Vec::new(),
+            federation: Vec::new(),
             guards: Guards::default(),
         }
     }
@@ -111,6 +113,10 @@ impl Object {
     impl_set_tags!();
     impl_directive!();
     impl_set_requires_scopes!();
+    impl_set_authenticated_and_policy!();
+    impl_set_cost!();
+    impl_set_cache_tag!();
+    impl_set_context!();
     impl_set_cache_control!();
     impl_guard_of_fields!();
 
@@ -194,10 +200,14 @@ impl Object {
                 interface: interface.to_string(),
             });
         }
+        #[cfg(feature = "shared-subscriptions")]
+        let is_guarded = !self.guards.is_empty();
         let fields = self.fields.values_mut().map(|field| Registered {
-            parts: &mut field.parts,
+            #[cfg(feature = "shared-subscriptions")]
+            guarded: !field.guards.is_empty() || (is_guarded && !field.skip_object_guard),
             complexity: field.complexity.as_ref(),
             cache_control: field.cache_control,
+            ..Registered::from(&mut field.parts)
         });
         let fields = register_fields(&self.name, self.duplicate.as_ref(), fields)?;
 
@@ -216,6 +226,7 @@ impl Object {
                 .tags(take(&mut self.tags))
                 .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
                 .requires_scopes(take(&mut self.requires_scopes))
+                .federation(take(&mut self.federation).into())
                 .build(),
         );
 

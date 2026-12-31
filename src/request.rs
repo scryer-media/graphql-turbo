@@ -22,7 +22,7 @@ use crate::{
     Data, ErrorCode, Extensions, ParseRequestError, ServerError, ServerResult, UploadValue, Value,
     Variables,
     budget::{Batch, Peers},
-    http::{Condition, ResponseFormat},
+    http::{Condition, ResponseFormat, Statuses},
     members::read_members,
     parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
     persisted_queries::{Received, Sent},
@@ -97,6 +97,9 @@ pub struct Request {
     /// [`Response`](crate::Response) takes over.
     /// [`response_format`](crate::http::response_format) tells it.
     pub response_format: ResponseFormat,
+
+    /// What the options of the server say of the status of the response.
+    pub(crate) statuses: Statuses,
 
     /// What decides whether the client has the response already.
     pub(crate) condition: Condition,
@@ -185,6 +188,7 @@ impl Request {
             #[cfg(feature = "incremental-delivery")]
             accept_parts: false,
             response_format: ResponseFormat::default(),
+            statuses: Statuses::default(),
             condition: Condition::default(),
             peers: None,
             #[cfg(feature = "incremental-delivery")]

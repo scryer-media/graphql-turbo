@@ -3,7 +3,10 @@
 
 //! Runtime abstraction traits
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[cfg(feature = "tokio")]
 mod tokio {
@@ -68,6 +71,11 @@ mod tokio {
         fn delay(&self, duration: Duration) -> BoxFuture<'static, ()> {
             tokio::time::sleep(duration).boxed()
         }
+
+        /// That of Tokio, which a test can pause.
+        fn now(&self) -> std::time::Instant {
+            tokio::time::Instant::now().into_std()
+        }
     }
 }
 use futures_util::future::BoxFuture;
@@ -85,6 +93,18 @@ pub use self::tokio::{TokioSpawner, TokioTimer};
 pub trait Timer: Send + Sync + 'static {
     /// Returns a future that resolves after the specified duration
     fn delay(&self, duration: Duration) -> BoxFuture<'static, ()>;
+
+    /// The time by the clock that this waits with. By default it is that of the system. If a
+    /// test has a clock of its own, this has to be the same one.
+    ///
+    /// The [interval](crate::SharedOptions::min_interval) of a hub is by this clock, so an event
+    /// that is held does not go out because a delay was over too early. **A timer with a clock of
+    /// its own that does not have this method** is asked for another delay each time that one is
+    /// over, until the interval has passed by the clock of the system. The event goes out only
+    /// then, whatever the other clock says.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 /// What the tasks and the times of a web server run on: a [`Spawn`] and a [`Timer`]. An

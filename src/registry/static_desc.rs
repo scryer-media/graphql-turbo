@@ -19,7 +19,7 @@
 //! type's reference. Every other type keeps a function pointer to its own
 //! `create_type_info`.
 
-use std::{any::TypeId, fmt::Display, marker::PhantomData};
+use std::{any::TypeId, borrow::Cow, fmt::Display, marker::PhantomData};
 
 use crate::{
     InputType, OutputType,
@@ -30,12 +30,14 @@ use crate::{
 };
 
 use super::{
-    CacheControl, ComputeComplexityFn, Deprecation, EnumBuilder, EnumValueDef, Identity,
-    InputObjectBuilder, MetaEnumValue, MetaField, MetaInputValue, MetaType, MetaTypeId,
-    MetaVisibleFn, ObjectBuilder, Registry, SchemaError, Text, UnionBuilder, add_field,
-    add_input_value, enum_value, enum_values, list_name,
+    CacheControl, ComputeComplexityFn, Deprecation, EnumBuilder, EnumValueDef, FederationDirective,
+    Identity, InputObjectBuilder, MetaEnumValue, MetaField, MetaInputValue, MetaType, MetaTypeId,
+    MetaTypeName, MetaVisibleFn, ObjectBuilder, Registry, SchemaError, Text, UnionBuilder,
+    add_field, add_input_value, enum_value, enum_values, list_name,
 };
 
+#[cfg(feature = "resolvers")]
+use super::InputGuardFn;
 use crate::hash::{IndexMap, IndexSet};
 
 /// A reference to a type's description, as found in a table.
@@ -372,6 +374,11 @@ pub struct ObjectDesc {
     pub subscription: bool,
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
+    /// Whether the fields in `complex` are not the same for all who may ask for them.
+    pub complex_unshared: bool,
+    /// The same for a guard that is asked before them.
+    pub complex_guarded: bool,
+    pub federation: &'static [FederationDirective],
 }
 
 impl ObjectDesc {
@@ -389,6 +396,9 @@ impl ObjectDesc {
         subscription: false,
         tags: &[],
         requires_scopes: &[],
+        complex_unshared: false,
+        complex_guarded: false,
+        federation: &[],
     };
 }
 
@@ -445,6 +455,7 @@ pub struct EnumDesc {
     pub inaccessible: bool,
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
+    pub federation: &'static [FederationDirective],
 }
 
 impl EnumDesc {
@@ -454,6 +465,7 @@ impl EnumDesc {
         inaccessible: false,
         tags: &[],
         requires_scopes: &[],
+        federation: &[],
     };
 }
 
@@ -464,6 +476,7 @@ pub struct UnionDesc {
     pub visible: Option<MetaVisibleFn>,
     pub inaccessible: bool,
     pub tags: &'static [&'static str],
+    pub federation: &'static [FederationDirective],
 }
 
 impl UnionDesc {
@@ -473,6 +486,7 @@ impl UnionDesc {
         visible: None,
         inaccessible: false,
         tags: &[],
+        federation: &[],
     };
 }
 
@@ -704,6 +718,15 @@ pub struct FieldExtra {
     pub override_from: Option<&'static str>,
     pub compute_complexity: Option<ComputeComplexityFn>,
     pub requires_scopes: &'static [&'static str],
+    /// The answers of a subscription may be for several subscribers. This and the next two are
+    /// here without the feature too, as the macros may have it when the library of a build
+    /// script has not.
+    pub shared: bool,
+    /// It is not the same for all who may ask for it.
+    pub unshared: bool,
+    /// The same for a guard that is asked before it.
+    pub guarded: bool,
+    pub federation: &'static [FederationDirective],
 }
 
 impl FieldExtra {
@@ -724,6 +747,10 @@ impl FieldExtra {
         override_from: None,
         compute_complexity: None,
         requires_scopes: &[],
+        shared: false,
+        unshared: false,
+        guarded: false,
+        federation: &[],
     };
 }
 
@@ -773,6 +800,9 @@ pub struct InputValueExtra {
     pub tags: &'static [&'static str],
     pub is_secret: bool,
     pub pattern: Option<&'static str>,
+    #[cfg(feature = "resolvers")]
+    pub guard: Option<InputGuardFn>,
+    pub federation: &'static [FederationDirective],
 }
 
 impl InputValueExtra {
@@ -784,6 +814,9 @@ impl InputValueExtra {
         tags: &[],
         is_secret: false,
         pattern: None,
+        #[cfg(feature = "resolvers")]
+        guard: None,
+        federation: &[],
     };
 }
 
@@ -1215,6 +1248,11 @@ impl Registry {
                 };
                 if let Some(complex) = object.complex {
                     let more = complex.build(self);
+                    let more = match (object.complex_unshared, object.complex_guarded) {
+                        (true, _) => super::unshared_fields(more),
+                        (false, true) => super::guarded_fields(more),
+                        (false, false) => more,
+                    };
                     self.join_fields(&mut fields, more);
                 }
                 ObjectBuilder::new(name, fields)
@@ -1231,6 +1269,7 @@ impl Registry {
                     .is_subscription(object.subscription)
                     .rust_typename(rust_typename)
                     .requires_scopes(strings(object.requires_scopes))
+                    .federation(Cow::Borrowed(object.federation))
                     .build()
             }
             TypeKind::InputObject(_, input) | TypeKind::InputObjectOf(_, input) => {
@@ -1260,6 +1299,7 @@ impl Registry {
                     .tags(strings(e.tags))
                     .rust_typename(rust_typename)
                     .requires_scopes(strings(e.requires_scopes))
+                    .federation(Cow::Borrowed(e.federation))
                     .build()
             }
             TypeKind::Union(union) => {
@@ -1269,6 +1309,7 @@ impl Registry {
                     .inaccessible(union.inaccessible)
                     .tags(strings(union.tags))
                     .rust_typename(rust_typename)
+                    .federation(Cow::Borrowed(union.federation))
                     .build()
             }
         }
@@ -1288,7 +1329,7 @@ impl Registry {
         field.sure = ty.is_sure();
         if !args.1.is_empty() {
             field.args_mut().reserve_exact(args.1.len());
-            self.add_desc_inputs(field.args_mut(), args);
+            self.add_desc_args(field, args);
         }
         field.set_description(text(description).map(Text::Borrowed));
         if let Some(extra) = extra {
@@ -1304,19 +1345,53 @@ impl Registry {
             field.set_override_from(extra.override_from.map(Text::Borrowed));
             field.set_compute_complexity(extra.compute_complexity);
             field.set_requires_scopes(strings(extra.requires_scopes));
+            field.set_shared(extra.shared);
+            field.set_unshared(extra.unshared);
+            field.set_guarded(extra.guarded);
+            field.set_federation(Cow::Borrowed(extra.federation));
+        }
+    }
+
+    /// The arguments of a field. One without a name has the type of an input object whose
+    /// fields are arguments instead of it.
+    fn add_desc_args(&mut self, field: &mut MetaField, args: Inputs) {
+        let mut are_flat = false;
+        for input in args.entries() {
+            let [name, ..] = input.texts;
+            if name.is_empty() {
+                are_flat = true;
+                let type_name = self.create_type_by_ref(input.ty);
+                let type_name = MetaTypeName::concrete_typename(&type_name);
+                let ty = self.types.get(type_name).cloned();
+                let extra = input.more.and_then(|more| more.extra);
+                self.flatten_into_args(ty, field, extra.is_some_and(|extra| extra.is_secret));
+                continue;
+            }
+            if are_flat && field.args().contains_key(name) {
+                self.argument_clash(field.name(), name);
+            }
+            self.add_desc_input(field.args_mut(), input);
         }
     }
 
     fn add_desc_inputs(&mut self, values: &mut IndexMap<Text, MetaInputValue>, inputs: Inputs) {
         for input in inputs.entries() {
-            let ty = AnyType::Ref(input.ty);
-            let mut more = *input.more.unwrap_or(&InputMore::DEFAULT);
-            let [name, description, default] = input.texts;
-            if let Some(default) = text(default) {
-                more.default_value = Some(DefaultValue::Text(default));
-            }
-            self.add_desc_input_value(values, [name, description], ty, more);
+            self.add_desc_input(values, input);
         }
+    }
+
+    fn add_desc_input(
+        &mut self,
+        values: &mut IndexMap<Text, MetaInputValue>,
+        input: Entry<{ Inputs::TEXTS }, InputMore>,
+    ) {
+        let ty = AnyType::Ref(input.ty);
+        let mut more = *input.more.unwrap_or(&InputMore::DEFAULT);
+        let [name, description, default] = input.texts;
+        if let Some(default) = text(default) {
+            more.default_value = Some(DefaultValue::Text(default));
+        }
+        self.add_desc_input_value(values, [name, description], ty, more);
     }
 
     fn add_desc_input_value(
@@ -1342,6 +1417,11 @@ impl Registry {
             value.set_tags(strings(extra.tags));
             value.set_is_secret(value.is_secret() || extra.is_secret);
             value.set_pattern(extra.pattern.map(Text::Borrowed));
+            #[cfg(feature = "resolvers")]
+            if let Some(guard) = extra.guard {
+                value.set_guard(guard);
+            }
+            value.set_federation(Cow::Borrowed(extra.federation));
         }
     }
 }

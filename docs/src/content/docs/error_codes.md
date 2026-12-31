@@ -74,12 +74,27 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | `TOO_MANY_COMPLEXITY_CALCULATIONS` | 422 | `limit_field_comparisons`, for the objects that calculate the complexity of fields on interfaces |
 | `TOO_MANY_FRAGMENT_VISITS` | 422 | None. The operations of a document go through the fragments that they share too often. What is allowed grows with the document. |
 | `TOO_MANY_INPUT_VALUES` | 422 | `limit_input_values` |
+| `TOO_MANY_INPUT_READS` | 422 | `limit_input_reads` |
 | `TOO_MANY_EXECUTION_ERRORS` | 422 | `limit_execution_errors` |
 | `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
 | `TOO_MANY_LOOKAHEAD_SELECTIONS` | 422 | `limit_response_bytes`, for the selections that resolvers look at |
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
 | `TOO_MANY_OPERATIONS` | — | `max_operations` of the `WebSocketOptions` |
 | `OPERATIONS_TOO_LARGE` | — | `max_operations_size` of the `WebSocketOptions` |
+| `TOO_MANY_SUBSCRIPTION_TOPICS` | — | `max_topics` of the `SharedOptions` |
+| `SUBSCRIPTION_LAGGED` | — | The capacity in the `SharedOptions`, with `Lag::End` |
+| `SUBSCRIPTION_CLOSED` | — | None. The application closed the hub of a [shared subscription](subscription.md#one-event-for-many-subscribers). |
+
+## Guards
+
+The library never returns these by itself. A [guard](field_guard.md) or a resolver of yours does, and clients of Apollo Server know the names.
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `UNAUTHENTICATED` | 400 | The server does not know who the client is. |
+| `FORBIDDEN` | 400 | The server knows who the client is, and it may not have what it asks for. |
+
+The error of a guard is that of a field, so the response has status 200 for it. The 400 is for an extension that refuses the whole request, as it is for an error without a code.
 
 ## HTTP
 
@@ -115,8 +130,8 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 
 | Code | Status | Cause |
 | --- | --- | --- |
-| `PERSISTED_QUERY_NOT_FOUND` | 200 | The hash is unknown. The client sends the text with it. |
-| `PERSISTED_QUERY_NOT_SUPPORTED` | 200 | The server has no persisted queries, and there is no text. |
+| `PERSISTED_QUERY_NOT_FOUND` | 200 | The hash is unknown. The client sends the text with it. The status is 422 with `RequestOptions::persisted_query_status(true)`. |
+| `PERSISTED_QUERY_NOT_SUPPORTED` | 200 | The server has no persisted queries, and there is no text. The same option makes it 422. |
 | `PERSISTED_QUERY_HASH_MISMATCH` | 400 | The hash is not the one of the text. |
 | `PERSISTED_QUERY_INVALID` | 400 | What the request says about its persisted query is malformed. |
 | `PERSISTED_QUERY_NOT_IN_LIST` | 422 | The query is not in the list of the server. |
@@ -127,4 +142,6 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | --- | --- | --- |
 | `INTERNAL_SERVER_ERROR` | 500 | The server is at fault, not the request. |
 | `DATA_NOT_LOADED` | 500 | A `DataLoader` ended without a result. |
+| `SHARED_EVENT_FAILED` | — | A resolver panicked for an event of a [shared subscription](subscription.md#one-event-for-many-subscribers), or its task was dropped. The subscription goes on. |
+| `SUBSCRIPTION_NOT_SHARED` | — | A field without `#[graphql(shared)]` returned a stream of a hub with the options [`distinct` or `report_skipped`](subscription.md#only-the-newest-events), which are only for shared fields. The subscription ends. |
 | `SCHEMA_ONLY` | 501 | The program was built [without the resolvers](sdl_export.md#a-build-without-the-resolvers). |

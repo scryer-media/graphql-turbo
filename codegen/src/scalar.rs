@@ -78,6 +78,7 @@ pub fn generate(
     let inaccessible = scalar_args.inaccessible;
     let tags = texts(&scalar_args.tags);
     let requires_scopes = texts(&scalar_args.requires_scopes);
+    let federation = scalar_args.federation().call(&crate_name);
     let specified_by_url = match &scalar_args.specified_by_url {
         Some(specified_by_url) => {
             code! {[specified_by_url] ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#specified_by_url)) }
@@ -93,7 +94,7 @@ pub fn generate(
     // Those of the library write the default values that are in the schema.
     if mode == Mode::SchemaOnly && !scalar_args.internal {
         return Ok(
-            code! {[generic, crate_name, self_ty, where_clause, gql_typename, desc, visible, inaccessible, specified_by_url, registered; tags, directives, requires_scopes]
+            code! {[generic, crate_name, self_ty, where_clause, gql_typename, desc, visible, inaccessible, specified_by_url, registered, federation; tags, directives, requires_scopes]
                 impl #generic #crate_name::InputType for #self_ty #where_clause {
                     type RawValueType = Self;
 
@@ -114,7 +115,7 @@ pub fn generate(
                                 directive_invocations: ::std::vec![ #(#directives),* ],
                                 requires_scopes: ::std::vec![ #(#requires_scopes),* ],
                                 rust_typename: ::std::any::type_name::<#registered>(),
-                            }.build()
+                            }.build() #federation
                         })
                     }
 
@@ -146,7 +147,7 @@ pub fn generate(
         }
     });
 
-    let expanded = code! {[generic, crate_name, self_ty, where_clause, reads, gql_typename, qualified, held, registered, desc, visible, inaccessible, specified_by_url; tags, directives, requires_scopes]
+    let expanded = code! {[generic, crate_name, self_ty, where_clause, reads, gql_typename, qualified, held, registered, desc, visible, inaccessible, specified_by_url, federation; tags, directives, requires_scopes]
         impl #generic #crate_name::InputType for #self_ty #where_clause {
             type RawValueType = Self;
 
@@ -170,7 +171,7 @@ pub fn generate(
                     directive_invocations: ::std::vec![ #(#directives),* ],
                     requires_scopes: ::std::vec![ #(#requires_scopes),* ],
                     rust_typename: ::std::any::type_name::<#registered>(),
-                }.build())
+                }.build() #federation)
             }
 
             fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
@@ -209,7 +210,7 @@ pub fn generate(
                     directive_invocations: ::std::vec![ #(#directives),* ],
                     requires_scopes: ::std::vec![ #(#requires_scopes),* ],
                     rust_typename: ::std::any::type_name::<#registered>(),
-                }.build())
+                }.build() #federation)
             }
 
         }

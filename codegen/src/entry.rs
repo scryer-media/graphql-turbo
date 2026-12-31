@@ -11,9 +11,10 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
 
 use crate::{
-    args::{CacheControl, Deprecation, Visible},
+    args::{CacheControl, Deprecation, Mark, Visible},
     code::code,
-    static_desc,
+    federation::Federation,
+    static_desc, table,
     utils::{gen_deprecation, some_text, texts, visible_fn},
 };
 
@@ -80,6 +81,8 @@ fn add_with(
 pub enum InputMap {
     /// The arguments of the field in `field`.
     Field,
+    /// The same, where others are the fields of an input object, so one may be there twice.
+    FlatField,
     /// The arguments of a directive, in `args`.
     Directive,
     /// The fields of an input object, in `fields`.
@@ -101,6 +104,17 @@ pub struct InputValue<'a> {
     pub secret: bool,
     /// That of its `regex` validator.
     pub pattern: Option<&'a str>,
+    /// What is asked if a request gives the field of an input object.
+    pub guard: Option<&'a syn::Expr>,
+    pub federation: Federation<'a>,
+}
+
+impl InputValue<'_> {
+    /// The function that asks the guard: this is all the code there is for one.
+    pub fn ask(&self, crate_name: &syn::Path) -> Option<TokenStream> {
+        let ask = table::ask(crate_name, self.guard?);
+        Some(code!([ask] |__ctx| #ask))
+    }
 }
 
 impl InputValue<'_> {
@@ -132,15 +146,16 @@ impl InputValue<'_> {
         let default = self
             .computed_text(crate_name, &ty)
             .map(|text| code!([text] ::std::option::Option::Some(#text)));
-        let map = match map {
-            InputMap::Field => quote!(field.args_mut()),
-            InputMap::Directive => quote!(&mut args),
-            InputMap::Object => quote!(&mut fields),
+        let (add, map) = match map {
+            InputMap::Field => (quote!(add_input), quote!(field.args_mut())),
+            InputMap::FlatField => (quote!(add_arg), quote!(field)),
+            InputMap::Directive => (quote!(add_input), quote!(&mut args)),
+            InputMap::Object => (quote!(add_input), quote!(&mut fields)),
         };
         add_with(
             "arg",
-            code! {[crate_name, ty, map, name]
-                #crate_name::__private::add_input::<#ty>(#map, registry, #name)
+            code! {[crate_name, add, ty, map, name]
+                #crate_name::__private::#add::<#ty>(#map, registry, #name)
             },
             &[],
             vec![
@@ -153,9 +168,16 @@ impl InputValue<'_> {
                 ("is_secret", yes(self.secret)),
                 ("pattern", text_option(self.pattern)),
                 ("directive_invocations", list(directives)),
+                ("guard", self.ask(crate_name)),
+                ("federation", self.federation.value(crate_name)),
             ],
         )
     }
+}
+
+/// The statement that makes the fields of an input object arguments of the field in `field`.
+pub fn register_flat_args(ty: &dyn ToTokens, secret: bool) -> TokenStream {
+    code!([ty, secret] registry.flatten_args::<#ty>(field, #secret);)
 }
 
 fn deprecated(crate_name: &syn::Path, deprecation: &Deprecation) -> Option<TokenStream> {
@@ -182,6 +204,11 @@ pub struct Field<'a> {
     pub tags: &'a [String],
     pub override_from: Option<&'a str>,
     pub requires_scopes: &'a [String],
+    /// A subscription whose subscribers may have their answers together.
+    pub shared: bool,
+    /// See [`Unshared::marks`](crate::args::Unshared::marks).
+    pub unshared: Option<Mark>,
+    pub federation: Federation<'a>,
 }
 
 /// What only the code that puts a field in the registry can have.
@@ -241,6 +268,10 @@ impl Field<'_> {
                 ("compute_complexity", code.complexity),
                 ("directive_invocations", list(code.directives)),
                 ("requires_scopes", text_list(self.requires_scopes)),
+                ("shared", yes(self.shared)),
+                ("unshared", yes(self.unshared == Some(Mark::Unshared))),
+                ("guarded", yes(self.unshared == Some(Mark::Guarded))),
+                ("federation", self.federation.value(crate_name)),
             ],
         )
     }
@@ -259,6 +290,10 @@ pub struct Object<'a> {
     pub subscription: bool,
     pub tags: &'a [String],
     pub requires_scopes: &'a [String],
+    /// Whether the fields of its `ComplexObject` are marked, see
+    /// [`Unshared::marks`](crate::args::Unshared::marks).
+    pub complex_unshared: Option<Mark>,
+    pub federation: Federation<'a>,
 }
 
 impl<'a> Object<'a> {
@@ -282,6 +317,8 @@ impl<'a> Object<'a> {
             subscription: true,
             tags: &[],
             requires_scopes: &[],
+            complex_unshared: None,
+            federation: Federation::default(),
         }
     }
 
@@ -317,6 +354,7 @@ impl<'a> Object<'a> {
             ("tags", text_list(self.tags)),
             ("directive_invocations", list(directives)),
             ("requires_scopes", text_list(self.requires_scopes)),
+            ("federation", self.federation.value(crate_name)),
         ])
     }
 }

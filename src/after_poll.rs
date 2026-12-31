@@ -78,6 +78,18 @@ thread_local! {
 }
 
 impl Request {
+    /// One that is polled now, or before anything waits in it.
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            polls: AtomicU16::new(1),
+            state: Mutex::new(RequestState {
+                waker: None,
+                is_polled: true,
+                ended: Vec::new(),
+            }),
+        })
+    }
+
     fn lock(&self) -> MutexGuard<'_, RequestState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -162,14 +174,7 @@ pub(crate) fn with_request<T>(run: impl FnOnce(Option<&Arc<Request>>) -> T) -> T
         return run(None);
     }
     if REQUEST.with_borrow(Option::is_none) {
-        REQUEST.set(Some(Arc::new(Request {
-            polls: AtomicU16::new(1),
-            state: Mutex::new(RequestState {
-                waker: None,
-                is_polled: true,
-                ended: Vec::new(),
-            }),
-        })));
+        REQUEST.set(Some(Request::new()));
     }
     REQUEST.with_borrow(|request| run(request.as_ref()))
 }

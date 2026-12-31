@@ -537,6 +537,30 @@ async fn what_a_fragment_skips_is_up_to_each_request() {
     }
 }
 
+#[tokio::test]
+async fn an_empty_selection_set_in_a_remembered_document() {
+    let schema = Schema::build(Tree, EmptyMutation, EmptySubscription)
+        .document_cache(DocumentCacheOptions::default())
+        .finish()
+        .unwrap();
+    let query = "query($on: Boolean!) { me {} other: me { me {} a @include(if: $on) ...F } } \
+                 fragment F on Tree { last: me @skip(if: $on) {} }";
+    for _ in 0..2 {
+        for (on, other) in [
+            (true, value!({ "me": {}, "a": 1 })),
+            (false, value!({ "me": {}, "last": {} })),
+        ] {
+            let request =
+                Request::new(query).variables(Variables::from_value(value!({ "on": on })));
+            let data = schema.execute(request).await.into_result().unwrap().data;
+            assert_eq!(data, value!({ "me": {}, "other": (other) }), "{on}");
+        }
+        let errors = schema.execute("{ me { a {} } }").await.errors;
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("must not have a selection"));
+    }
+}
+
 /// Each name is looked up. With a search for each, this took minutes.
 #[tokio::test]
 async fn many_variables() {

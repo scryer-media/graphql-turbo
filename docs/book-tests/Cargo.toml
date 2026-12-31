@@ -22,6 +22,7 @@ graphql-turbo = { path = "../..", features = [
     "raw_value",
     "regex",
     "secrecy",
+    "shared-subscriptions",
     "string_number",
     "tempfile",
     "time",

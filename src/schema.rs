@@ -35,6 +35,8 @@ mod facade;
 #[cfg(feature = "resolvers")]
 mod run;
 mod settings;
+#[cfg(feature = "resolvers")]
+mod with_context;
 
 #[cfg(feature = "resolvers")]
 pub(crate) use facade::executor_methods;
@@ -215,6 +217,11 @@ pub struct SchemaEnvInner {
     /// Those that were made at run time.
     #[cfg(feature = "dynamic-schema")]
     pub(crate) types: Types,
+    /// How many events of a subscription are resolved at the same time.
+    #[cfg(feature = "resolvers")]
+    pub(crate) events_at_once: usize,
+    #[cfg(feature = "resolvers")]
+    pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
     /// Only to be had for a mode, so that nothing goes by those of another request.
     limits: PerMode<Arc<Limits>>,
 }
@@ -261,8 +268,6 @@ pub(crate) struct SchemaInner {
     kind: Kind,
     pub(crate) checks: Checks,
     error_mapper: Option<ErrorMapper>,
-    #[cfg(feature = "resolvers")]
-    pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
     pub(crate) env: SchemaEnv,
 }
 
@@ -272,8 +277,6 @@ impl SchemaInner {
             kind,
             checks: finished.checks,
             error_mapper: finished.error_mapper,
-            #[cfg(feature = "resolvers")]
-            extensions: finished.extensions,
             env: SchemaEnv(Arc::new(finished.env)),
         })
     }

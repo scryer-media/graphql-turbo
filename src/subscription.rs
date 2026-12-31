@@ -8,7 +8,11 @@ use crate::resolver_utils::Subscribed;
 use crate::{Context, registry, registry::Registry, resolver_utils::Call};
 
 #[cfg(feature = "resolvers")]
+mod ahead;
+#[cfg(feature = "resolvers")]
 mod run;
+#[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+mod shared;
 #[cfg(feature = "resolvers")]
 mod start;
 mod table;
@@ -16,13 +20,21 @@ mod table;
 pub use table::SubscriptionTable;
 
 #[cfg(feature = "resolvers")]
+pub(crate) use ahead::MOST_AT_ONCE;
+#[cfg(feature = "resolvers")]
 pub(crate) use run::run_subscription;
+#[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+pub(crate) use shared::{Payload, check_shared};
+#[cfg(all(feature = "dynamic-schema", feature = "shared-subscriptions"))]
+pub(crate) use start::shared;
 #[cfg(feature = "resolvers")]
 pub(crate) use start::{Begun, Responses, RootSubscription, Typed};
 #[cfg(feature = "dynamic-schema")]
-pub(crate) use start::{EventKind, Message, Messages, Start};
+pub(crate) use start::{EventKind, Message, Start, Started};
 #[cfg(feature = "resolvers")]
 pub use start::{NotStarted, Subscribed, subscribe, subscribe_guarded, try_subscribe};
+#[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
+pub use start::{subscribe_guarded_shared, subscribe_shared, try_subscribe_shared};
 
 /// A GraphQL subscription object
 pub trait SubscriptionType: Send + Sync {

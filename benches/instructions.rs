@@ -1433,6 +1433,8 @@ fn main() {
     wide();
     long();
     pages(&row);
+    #[cfg(feature = "shared-subscriptions")]
+    shared(&row);
     #[cfg(feature = "tracing")]
     traced();
     #[cfg(feature = "dataloader")]
@@ -1572,6 +1574,386 @@ fn pages(row: &Held) {
         let events = schema.execute_stream("subscription { held { a b c } }");
         let events = events.filter(|event| ready(event.is_ok())).count();
         assert_eq!(events.now_or_never(), Some(100));
+    });
+}
+
+/// Writes a response as the transports do, over the one before.
+#[cfg(feature = "shared-subscriptions")]
+fn write_to(out: &mut Vec<u8>, response: &Response) {
+    assert!(response.is_ok());
+    out.clear();
+    response.write_json(out).unwrap();
+    black_box(out);
+}
+
+/// What one event costs for many subscribers that ask for the same, one of whose resolvers waits:
+/// resolved once for all of them, and once for each. Each subscriber is polled as a task is,
+/// which is when it was woken, and its answer is written.
+#[cfg(feature = "shared-subscriptions")]
+fn shared(row: &Held) {
+    use std::sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    };
+
+    use futures_channel::mpsc;
+    use graphql_turbo::{
+        runtime::{FutureObj, Spawn, SpawnError, Timer},
+        shared_subscriptions::{Delivery, Lag, SharedEvents, SharedOptions, SharedStream},
+    };
+
+    /// How often the resolver waits.
+    const WAITS: usize = 4;
+
+    /// With its key.
+    #[derive(Clone)]
+    struct Waiting(Held, usize);
+
+    #[Object]
+    impl Waiting {
+        async fn a(&self) -> i32 {
+            for _ in 0..WAITS {
+                let mut is_woken = false;
+                std::future::poll_fn(|cx| {
+                    if std::mem::replace(&mut is_woken, true) {
+                        return Poll::Ready(());
+                    }
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                })
+                .await;
+            }
+            self.0.a
+        }
+
+        async fn b(&self) -> &str {
+            &self.0.b
+        }
+
+        async fn c(&self) -> bool {
+            self.0.c
+        }
+    }
+
+    type Senders = Arc<Mutex<Vec<mpsc::UnboundedSender<Waiting>>>>;
+
+    struct Hub(SharedEvents<Waiting>, Senders);
+
+    #[Subscription]
+    impl Hub {
+        #[graphql(shared)]
+        async fn shared(&self) -> SharedStream<Waiting> {
+            self.0.subscribe()
+        }
+
+        async fn apart(&self) -> mpsc::UnboundedReceiver<Waiting> {
+            let (sender, receiver) = mpsc::unbounded();
+            self.1.lock().unwrap().push(sender);
+            receiver
+        }
+    }
+
+    /// Those that were woken and not polled since.
+    type Queue = Arc<Mutex<Vec<usize>>>;
+
+    struct Task {
+        at: usize,
+        is_queued: AtomicBool,
+        queue: Queue,
+    }
+
+    impl std::task::Wake for Task {
+        fn wake(self: Arc<Self>) {
+            if !self.is_queued.swap(true, Ordering::Relaxed) {
+                self.queue.lock().unwrap().push(self.at);
+            }
+        }
+    }
+
+    /// The tasks of the hub, each polled until it is done: what its resolvers wait for wakes
+    /// them at once.
+    #[derive(Clone, Default)]
+    struct Tasks(Arc<Mutex<Vec<FutureObj<'static, ()>>>>);
+
+    impl Spawn for Tasks {
+        fn spawn_obj(&self, future: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+            self.0.lock().unwrap().push(future);
+            Ok(())
+        }
+    }
+
+    /// The hours that went by.
+    static TIME: AtomicU64 = AtomicU64::new(0);
+
+    const HOUR: std::time::Duration = std::time::Duration::from_secs(3_600);
+
+    /// A delay is never over, so what is held goes out with the next event.
+    struct NoTimer;
+
+    impl Timer for NoTimer {
+        fn delay(
+            &self,
+            _duration: std::time::Duration,
+        ) -> futures_util::future::BoxFuture<'static, ()> {
+            Box::pin(std::future::pending())
+        }
+
+        fn now(&self) -> std::time::Instant {
+            static STARTED: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+            *STARTED + HOUR * TIME.load(Ordering::Relaxed) as u32
+        }
+    }
+
+    impl Tasks {
+        fn run(&self) {
+            let tasks = std::mem::take(&mut *self.0.lock().unwrap());
+            for mut task in tasks {
+                let mut cx = TaskContext::from_waker(Waker::noop());
+                let mut polls = 0;
+                while std::pin::Pin::new(&mut task).poll(&mut cx).is_pending() {
+                    polls += 1;
+                    // It is the one that waits for the interval.
+                    if polls > WAITS {
+                        self.0.lock().unwrap().push(task);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let new = |options| {
+        let tasks = Tasks::default();
+        let hub = SharedEvents::new(tasks.clone(), NoTimer, options);
+        let senders = Senders::default();
+        let root = Hub(hub.clone(), senders.clone());
+        let schema = Schema::build(Pages(row.clone()), EmptyMutation, root)
+            .document_cache(cache())
+            .finish()
+            .unwrap();
+        (tasks, hub, senders, schema)
+    };
+    let start = |schema: &Schema<Pages, EmptyMutation, Hub>, query, subscribers| {
+        let queue = Queue::default();
+        let all: Vec<_> = (0..subscribers)
+            .map(|at| {
+                let task = Arc::new(Task {
+                    at,
+                    is_queued: AtomicBool::new(false),
+                    queue: queue.clone(),
+                });
+                let waker = Waker::from(task.clone());
+                (schema.execute_stream(query).boxed(), task, waker)
+            })
+            .collect();
+        (queue, all)
+    };
+
+    for (name, query, subscribers, times) in [
+        (
+            "shared-1000",
+            "subscription { shared { a b c } }",
+            1_000,
+            100,
+        ),
+        ("apart-1000", "subscription { apart { a b c } }", 1_000, 100),
+        (
+            "shared-10000",
+            "subscription { shared { a b c } }",
+            10_000,
+            12,
+        ),
+        (
+            "apart-10000",
+            "subscription { apart { a b c } }",
+            10_000,
+            12,
+        ),
+    ] {
+        let (tasks, hub, senders, schema) = new(SharedOptions::new(1, Lag::Skip));
+        let (queue, mut all) = start(&schema, query, subscribers);
+        let mut out = Vec::new();
+        let mut run = |at: usize| {
+            let (responses, task, waker) = &mut all[at];
+            task.is_queued.store(false, Ordering::Relaxed);
+            let mut answers = 0;
+            while let Poll::Ready(response) = responses
+                .as_mut()
+                .poll_next(&mut TaskContext::from_waker(waker))
+            {
+                write_to(&mut out, &response.unwrap());
+                answers += 1;
+            }
+            answers
+        };
+        assert_eq!((0..subscribers).map(&mut run).sum::<usize>(), 0);
+        measure(name, times, || {
+            hub.send(Waiting(row.clone(), 0)).unwrap();
+            for sender in &*senders.lock().unwrap() {
+                sender.unbounded_send(Waiting(row.clone(), 0)).unwrap();
+            }
+            let mut answers = 0;
+            loop {
+                let woken = std::mem::take(&mut *queue.lock().unwrap());
+                if woken.is_empty() {
+                    break;
+                }
+                answers += woken.into_iter().map(&mut run).sum::<usize>();
+                tasks.run();
+            }
+            assert_eq!(answers, subscribers);
+        });
+    }
+
+    // Four events with two keys. A tenth of the subscribers look only after the last one.
+    let options = || SharedOptions::new(8, Lag::Skip);
+    let by_key = Delivery::latest_by_key(8, |event: &Waiting| event.1);
+    for (name, options, of_slow) in [
+        ("every-10000", options(), 4),
+        ("latest-10000", options().delivery(Delivery::Latest), 1),
+        ("by-key-10000", options().delivery(by_key), 2),
+    ] {
+        let subscribers = 10_000;
+        let (tasks, hub, _senders, schema) = new(options);
+        let query = "subscription { shared { a b c } }";
+        let (queue, mut all) = start(&schema, query, subscribers);
+        let mut out = Vec::new();
+        let mut run = |at: usize| {
+            let (responses, task, waker) = &mut all[at];
+            task.is_queued.store(false, Ordering::Relaxed);
+            let mut answers = 0;
+            while let Poll::Ready(response) = responses
+                .as_mut()
+                .poll_next(&mut TaskContext::from_waker(waker))
+            {
+                write_to(&mut out, &response.unwrap());
+                answers += 1;
+            }
+            answers
+        };
+        assert_eq!((0..subscribers).map(&mut run).sum::<usize>(), 0);
+        measure(name, 3, || {
+            let mut answers = 0;
+            let mut slow = Vec::new();
+            for event in 0..4 {
+                hub.send(Waiting(row.clone(), event % 2)).unwrap();
+                loop {
+                    let mut woken = std::mem::take(&mut *queue.lock().unwrap());
+                    if event < 3 {
+                        slow.extend(woken.extract_if(.., |at| *at % 10 == 0));
+                    } else {
+                        woken.append(&mut slow);
+                    }
+                    if woken.is_empty() {
+                        break;
+                    }
+                    answers += woken.into_iter().map(&mut run).sum::<usize>();
+                    tasks.run();
+                }
+            }
+            assert_eq!(answers, subscribers / 10 * (9 * 4 + of_slow));
+        });
+    }
+
+    type Subscriber = (BoxStream<'static, Response>, Arc<Task>, Waker);
+
+    /// Until nobody is woken any more. Says how many answers there were.
+    fn settle(
+        all: &mut [Subscriber],
+        queue: &Queue,
+        tasks: &Tasks,
+        out: &mut Vec<u8>,
+        is_there: fn(usize) -> bool,
+    ) -> usize {
+        let mut answers = 0;
+        let mut later = Vec::new();
+        loop {
+            let mut woken = std::mem::take(&mut *queue.lock().unwrap());
+            later.extend(woken.extract_if(.., |at| !is_there(*at)));
+            if woken.is_empty() {
+                queue.lock().unwrap().append(&mut later);
+                return answers;
+            }
+            for at in woken {
+                let (responses, task, waker) = &mut all[at];
+                task.is_queued.store(false, Ordering::Relaxed);
+                let mut cx = TaskContext::from_waker(waker);
+                while let Poll::Ready(response) = responses.as_mut().poll_next(&mut cx) {
+                    write_to(out, &response.unwrap());
+                    answers += 1;
+                }
+            }
+            tasks.run();
+        }
+    }
+
+    const QUERY: &str = "subscription { shared { a b c } }";
+    const EVERYONE: fn(usize) -> bool = |_| true;
+    let mut out = Vec::new();
+    let subscribe = |schema: &Schema<Pages, EmptyMutation, Hub>, tasks: &Tasks, subscribers| {
+        let (queue, mut all) = start(schema, QUERY, subscribers);
+        queue.lock().unwrap().extend(0..subscribers);
+        assert_eq!(
+            settle(&mut all, &queue, tasks, &mut Vec::new(), EVERYONE),
+            0
+        );
+        (queue, all)
+    };
+    let by_key = || {
+        let key = |event: &Waiting| event.1;
+        SharedOptions::new(8, Lag::Skip).delivery(Delivery::latest_by_key(1_000, key))
+    };
+
+    // An event for each of a thousand keys. A tenth of the subscribers look only after the last
+    // one.
+    let (tasks, hub, _senders, schema) = new(by_key());
+    let (queue, mut all) = subscribe(&schema, &tasks, 100);
+    measure("keys-1000", 1, || {
+        let mut answers = 0;
+        for key in 0..1_000 {
+            hub.send(Waiting(row.clone(), key)).unwrap();
+            answers += settle(&mut all, &queue, &tasks, &mut out, |at| at % 10 != 0);
+        }
+        answers += settle(&mut all, &queue, &tasks, &mut out, EVERYONE);
+        assert_eq!(answers, 100 * 1_000);
+    });
+
+    // Four events for each of a hundred keys within an interval, of which one goes out.
+    let (tasks, hub, _senders, schema) = new(by_key().min_interval(HOUR));
+    let (queue, mut all) = subscribe(&schema, &tasks, 100);
+    measure("paced-100", 3, || {
+        TIME.fetch_add(1, Ordering::Relaxed);
+        for event in 0..400 {
+            hub.send(Waiting(row.clone(), event % 100)).unwrap();
+        }
+        let answers = settle(&mut all, &queue, &tasks, &mut out, EVERYONE);
+        assert_eq!(answers, 100 * 100);
+    });
+
+    // Four events, of which every other one has the same answer as the one before.
+    let (tasks, hub, _senders, schema) = new(SharedOptions::new(8, Lag::Skip).distinct());
+    let (queue, mut all) = subscribe(&schema, &tasks, 1_000);
+    measure("distinct-1000", 10, || {
+        let mut answers = 0;
+        for event in 0..4 {
+            let mut row = row.clone();
+            row.a = event / 2;
+            hub.send(Waiting(row, 0)).unwrap();
+            answers += settle(&mut all, &queue, &tasks, &mut out, EVERYONE);
+        }
+        assert_eq!(answers, 1_000 * 2);
+    });
+
+    // Ten subscribers come, get the newest event of each of a thousand keys, and leave.
+    let (tasks, hub, _senders, schema) = new(by_key().replay());
+    for key in 0..1_000 {
+        hub.send(Waiting(row.clone(), key)).unwrap();
+    }
+    measure("replay-10", 3, || {
+        let (queue, mut all) = start(&schema, QUERY, 10);
+        queue.lock().unwrap().extend(0..10);
+        let answers = settle(&mut all, &queue, &tasks, &mut out, EVERYONE);
+        assert_eq!(answers, 10 * 1_000);
     });
 }
 
