@@ -8,6 +8,8 @@ use crate::resolver_utils::Subscribed;
 use crate::{Context, registry, registry::Registry, resolver_utils::Call};
 
 #[cfg(feature = "resolvers")]
+mod ahead;
+#[cfg(feature = "resolvers")]
 mod run;
 #[cfg(feature = "resolvers")]
 mod start;
@@ -15,6 +17,8 @@ mod table;
 
 pub use table::SubscriptionTable;
 
+#[cfg(feature = "resolvers")]
+pub(crate) use ahead::MOST_AT_ONCE;
 #[cfg(feature = "resolvers")]
 pub(crate) use run::run_subscription;
 #[cfg(feature = "resolvers")]

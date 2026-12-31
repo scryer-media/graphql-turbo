@@ -38,6 +38,12 @@ Nothing in this version asks an application on 2.0.0 for a change.
 
 #### Subscriptions and dynamic schemas
 
+- `subscription_events_at_once` of both schema builders: up to so many events of a
+  subscription are resolved at the same time, and their responses are sent in the order of
+  the stream. The default is 1, as it was. It can be 256 at most, and for more, or for 0,
+  `finish` returns the new `SchemaError::EventsAtOnce`. The idea is that of upstream pull
+  request 1833.
+
 #### Macros and tests
 
 ## [2.0.0]

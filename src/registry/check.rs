@@ -310,6 +310,13 @@ pub enum SchemaError {
         /// The most that it can be given.
         most: usize,
     },
+    /// The builder says that no event of a subscription is resolved at a time, or too many.
+    EventsAtOnce {
+        /// What `subscription_events_at_once` was given.
+        value: usize,
+        /// The most that it can be given.
+        most: usize,
+    },
 }
 
 // As the text says, since `unwrap` shows this. A derived one is `#[inline]`, so
@@ -499,6 +506,10 @@ impl Display for SchemaError {
                 f,
                 "The limit {} is {value}, and can be {most} at most",
                 limit.as_str()
+            ),
+            Self::EventsAtOnce { value, most } => write!(
+                f,
+                "The number of events of a subscription at once is {value}, and can be 1 to {most}"
             ),
         }
     }

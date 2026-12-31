@@ -6,8 +6,6 @@
 
 use std::sync::Arc;
 
-#[cfg(feature = "resolvers")]
-use crate::extensions::ExtensionFactory;
 use crate::{
     CustomDirectiveFactory,
     context::Data,
@@ -15,6 +13,8 @@ use crate::{
     schema::{Checks, ErrorMapper, IntrospectionMode, SchemaEnvInner},
     validation::Limits,
 };
+#[cfg(feature = "resolvers")]
+use crate::{extensions::ExtensionFactory, subscription::MOST_AT_ONCE};
 
 /// What both builders hold.
 pub(crate) struct Settings {
@@ -33,6 +33,8 @@ pub(crate) struct Settings {
     pub(crate) error_mapper: Option<ErrorMapper>,
     #[cfg(feature = "resolvers")]
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
+    #[cfg(feature = "resolvers")]
+    pub(crate) events_at_once: usize,
     /// Those for queries, in the order in which they were given.
     pub(crate) custom_directives: Vec<Box<dyn CustomDirectiveFactory>>,
 }
@@ -54,6 +56,8 @@ impl Default for Settings {
             error_mapper: None,
             #[cfg(feature = "resolvers")]
             extensions: Vec::new(),
+            #[cfg(feature = "resolvers")]
+            events_at_once: 1,
             custom_directives: Vec::new(),
         }
     }
@@ -73,6 +77,13 @@ impl Settings {
     /// Returns the first rule that the schema breaks.
     pub(crate) fn finish(self, mut registry: Registry) -> Result<Finished, SchemaError> {
         self.limits.check_nesting()?;
+        #[cfg(feature = "resolvers")]
+        if !(1..=MOST_AT_ONCE).contains(&self.events_at_once) {
+            return Err(SchemaError::EventsAtOnce {
+                value: self.events_at_once,
+                most: MOST_AT_ONCE,
+            });
+        }
         // Types that are registered late are there whether something uses them or not.
         registry.take_all_back();
         registry.description = self.description;
@@ -110,6 +121,8 @@ impl Settings {
                 limits: self.limits.by_mode().map(Arc::new),
                 #[cfg(feature = "dynamic-schema")]
                 types: Default::default(),
+                #[cfg(feature = "resolvers")]
+                events_at_once: self.events_at_once,
             },
             checks: self.checks,
             error_mapper: self.error_mapper,
@@ -384,6 +397,33 @@ macro_rules! shared_setters {
         /// Sort the values of all enums by their names, in introspection and the SDL.
         pub fn with_sorted_enums(mut self) -> Self {
             self.$($settings).+.sorted_enums = true;
+            self
+        }
+
+        /// Resolve up to so many events of a subscription at the same time. The default is 1:
+        /// an event is resolved, and its response is sent, before the next one is taken from
+        /// the stream.
+        ///
+        /// It is for events that wait for something, such as a database, and come faster than
+        /// one after the other can be resolved. The responses still come in the order of the
+        /// stream, so one that takes long holds back those after it. If the stream gives an
+        /// error, that is the last response, after those of the events before it.
+        ///
+        /// It is for each subscription. No more events than these are taken before the client
+        /// has the first of their responses, and the server may hold as many responses, each
+        /// with its own errors and within the limits for one event. If the subscription ends,
+        /// the resolvers of all of them are dropped.
+        ///
+        /// Hooks of an [`Extension`](crate::extensions::Extension) run for each event as
+        /// before, but those of several events may run at the same time. One that keeps
+        /// something from one hook to the next, as `ApolloTracing` does, mixes them up.
+        ///
+        /// It can be 256 at most. With more, or with 0, [`finish`](Self::finish) returns
+        /// [`SchemaError::EventsAtOnce`](crate::SchemaError::EventsAtOnce).
+        #[cfg(feature = "resolvers")]
+        #[must_use]
+        pub fn subscription_events_at_once(mut self, count: usize) -> Self {
+            self.$($settings).+.events_at_once = count;
             self
         }
 
