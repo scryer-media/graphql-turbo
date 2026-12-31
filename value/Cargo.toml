@@ -52,3 +52,6 @@ hash-siphash = []
 raw_value = ["serde_json", "serde_json/raw_value"]
 # Not for use on its own: what needs either of the two libraries.
 json = []
+# Not for use on its own: JSON text that several values have together, for the shared
+# subscriptions of graphql-turbo.
+shared-text = []

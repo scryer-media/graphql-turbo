@@ -4,6 +4,8 @@
 //! JSON text as a value, so a resolver can write its answer straight to the
 //! bytes that are sent instead of building a tree of values first.
 
+#[cfg(feature = "shared-text")]
+use std::sync::Arc;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -51,6 +53,10 @@ struct Parts {
     beside: isize,
     /// How much of all this was noted already, see [`JsonWriter::uncharged`].
     charged: usize,
+    /// The text of all copies of this value, see [`ConstValue::share`]. Then there is
+    /// nothing else in here but how long it is, as that is all `beside`.
+    #[cfg(feature = "shared-text")]
+    shared: Option<Arc<Vec<u8>>>,
 }
 
 #[derive(Clone)]
@@ -66,6 +72,15 @@ const _: () = assert!(size_of::<Option<ConstValue>>() == size_of::<ConstValue>()
 const _: () = assert!(size_of::<Hole>() <= size_of::<ConstValue>() + align_of::<ConstValue>());
 
 impl Parts {
+    /// The text that it has together with others.
+    #[inline]
+    fn shared(&self) -> Option<&[u8]> {
+        #[cfg(feature = "shared-text")]
+        return self.shared.as_ref().map(|text| text.as_slice());
+        #[cfg(not(feature = "shared-text"))]
+        None
+    }
+
     /// How much memory there is for text and holes.
     fn memory(&self) -> usize {
         self.text.capacity() + self.holes.capacity() * size_of::<Hole>()
@@ -146,7 +161,10 @@ impl Rendered {
     /// Whether this is the JSON of `other`. It is read only if it begins as that would, so
     /// a long list or object is not read to be compared with a scalar.
     pub(crate) fn stands_for(&self, other: &ConstValue) -> bool {
-        let Parts { text, holes, .. } = &*self.0;
+        let (text, holes) = match self.0.shared() {
+            Some(text) => (text, &[][..]),
+            None => (&*self.0.text, &*self.0.holes),
+        };
         let is_space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
         let start = text.iter().position(|byte| !is_space(byte));
         let first = holes.first();
@@ -173,7 +191,9 @@ impl Rendered {
 
     /// The text, copied only if there are values beside it.
     fn text(&self) -> Cow<'_, [u8]> {
-        if self.0.holes.is_empty() {
+        if let Some(text) = self.0.shared() {
+            Cow::Borrowed(text)
+        } else if self.0.holes.is_empty() {
             Cow::Borrowed(&self.0.text)
         } else {
             Cow::Owned(self.to_text())
@@ -228,6 +248,13 @@ impl Rendered {
             return out;
         }
         let mut rendered = self;
+        if let Some(text) = rendered.0.shared() {
+            let mut out = before.into_owned();
+            out.reserve_exact(len + after.len());
+            out.extend_from_slice(text);
+            out.extend_from_slice(after);
+            return out;
+        }
         if rendered.0.holes.is_empty() {
             let mut out = join(before, rendered.take_text(), after.len());
             out.extend_from_slice(after);
@@ -248,7 +275,7 @@ impl Rendered {
             }
         }
         let after_len: usize = afters.iter().map(Vec::len).sum();
-        let mut out = if !rendered.0.holes.is_empty() {
+        let mut out = if !rendered.0.holes.is_empty() || rendered.0.shared().is_some() {
             before.reserve_exact(rendered.len() + after_len);
             rendered.write_to(&mut before);
             keep_spare(rendered.0);
@@ -292,6 +319,9 @@ impl Rendered {
     }
 
     pub(crate) fn write_to(&self, out: &mut impl Output) {
+        if let Some(text) = self.0.shared() {
+            return out.long(text);
+        }
         self.write_range(0..self.0.holes.len(), 0..self.0.text.len(), out);
     }
 }
@@ -973,7 +1003,9 @@ impl JsonWriter {
     #[doc(hidden)]
     pub fn put(&mut self, value: ConstValue) {
         match value {
-            ConstValue::Rendered(rendered) if rendered.0.text.len() <= COPY_MAX => {
+            ConstValue::Rendered(rendered)
+                if rendered.0.text.len() <= COPY_MAX && rendered.0.shared().is_none() =>
+            {
                 self.append(rendered);
             }
             ConstValue::Rendered(_) | ConstValue::List(_) | ConstValue::Object(_) => {
@@ -987,6 +1019,12 @@ impl JsonWriter {
     /// Writes text that may be needed again.
     #[doc(hidden)]
     pub fn copy_text(&mut self, Rendered(parts): &mut Rendered) {
+        if let Some(text) = parts.shared() {
+            self.0.0.text.extend_from_slice(text);
+            let len = text.len();
+            self.0.0.charged += parts.take_charged(len);
+            return;
+        }
         let end = Mark::end(parts);
         self.copy_parts(parts, Mark::default(), end);
     }
@@ -1094,6 +1132,10 @@ fn keep_spare(mut parts: Box<Parts>) {
     parts.text.clear();
     parts.beside = 0;
     parts.charged = 0;
+    #[cfg(feature = "shared-text")]
+    {
+        parts.shared = None;
+    }
     SPARE.with(|spare| {
         let mut spare = spare.borrow_mut();
         if spare.parts.len() < SPARE_MAX && spare.bytes + memory <= SPARE_ALL {
@@ -1219,6 +1261,31 @@ impl ConstValue {
             ConstValue::List(items) => items.iter().map(Self::charged).sum(),
             ConstValue::Object(fields) => fields.values().map(Self::charged).sum(),
             _ => 0,
+        }
+    }
+
+    /// Lets all copies of a value have its text together, so that to copy it takes no more
+    /// for a long one. The text is put together here if there are values beside it. A value
+    /// that is no text stays as it is.
+    #[cfg(feature = "shared-text")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn share(self) -> Self {
+        match self {
+            Self::Rendered(rendered) if rendered.0.shared.is_none() => {
+                let mut text = match rendered.0.holes.is_empty() {
+                    true => rendered.take_text(),
+                    false => rendered.into_text(Cow::Borrowed(&[]), &[]),
+                };
+                // It is there for as long as the slowest of those that have it.
+                text.shrink_to_fit();
+                Self::Rendered(Rendered(Box::new(Parts {
+                    beside: text.len().cast_signed(),
+                    shared: Some(Arc::new(text)),
+                    ..Parts::default()
+                })))
+            }
+            value => value,
         }
     }
 
@@ -1880,5 +1947,96 @@ mod tests {
             assert_eq!(value.take_uncharged(), json.len() - known);
             assert_eq!(value.take_uncharged(), json.len());
         }
+    }
+
+    #[cfg(feature = "shared-text")]
+    #[test]
+    fn copies_have_their_text_together() {
+        let long = "b".repeat(2 * COPY_MAX);
+        let inside = || {
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            out.string(&long);
+            out.raw("]");
+            out.finish()
+        };
+        for (value, text) in [
+            (written_value("{\"a\":1}"), "{\"a\":1}".to_owned()),
+            (inside(), format!("[\"{long}\"]")),
+            (
+                {
+                    let mut out = JsonWriter::default();
+                    out.raw("{\"a\":");
+                    out.put(inside());
+                    out.raw("}");
+                    out.finish()
+                },
+                format!("{{\"a\":[\"{long}\"]}}"),
+            ),
+        ] {
+            let shared = value.clone().share();
+            let copy = shared.clone();
+            let address = |value: &ConstValue| match value {
+                ConstValue::Rendered(rendered) => rendered.0.shared().unwrap().as_ptr(),
+                _ => unreachable!(),
+            };
+            assert_eq!(address(&shared), address(&copy));
+            assert_eq!(address(&shared), address(&copy.clone().share()));
+
+            assert_eq!(json(&shared), text);
+            assert_eq!(shared.json_len(), text.len());
+            assert_eq!(shared, value);
+            assert_eq!(
+                shared.clone().into_tree().unwrap(),
+                value.clone().into_tree().unwrap()
+            );
+            assert_eq!(serde_json::to_string(&shared).unwrap(), text);
+            assert_eq!(
+                json(&crate::to_value(vec![shared.clone()]).unwrap()),
+                format!("[{text}]")
+            );
+
+            // Each copy is noted by whoever has it.
+            for mut copy in [shared.clone(), copy] {
+                assert_eq!(copy.take_uncharged(), text.len());
+            }
+            let ConstValue::Rendered(rendered) = &shared else {
+                unreachable!()
+            };
+            let mut noted = rendered.clone();
+            assert_eq!(noted.charge(), text.len());
+            assert_eq!(noted.charge(), 0);
+
+            // Alone, inside other text, and copied from there.
+            let whole = rendered.clone().into_text(Cow::Borrowed(b"<"), b">");
+            assert_eq!(whole, format!("<{text}>").into_bytes());
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            out.put(shared.clone());
+            out.raw(",");
+            out.copy_text(&mut rendered.clone());
+            out.raw("]");
+            let list = out.finish();
+            assert_eq!(list.json_len(), 2 * text.len() + 3);
+            assert_eq!(json(&list), format!("[{text},{text}]"));
+            let mut out = JsonWriter::default();
+            out.raw(" ");
+            out.put(shared.clone());
+            let ConstValue::Rendered(outer) = out.finish() else {
+                unreachable!()
+            };
+            let whole = outer.into_text(Cow::Borrowed(b"<"), b">");
+            assert_eq!(whole, format!("< {text}>").into_bytes());
+            // The first is still as it was.
+            assert_eq!(json(&shared), text);
+        }
+        assert_eq!(ConstValue::from(1).share(), ConstValue::from(1));
+    }
+
+    #[cfg(feature = "shared-text")]
+    fn written_value(text: &str) -> ConstValue {
+        let mut out = JsonWriter::default();
+        out.raw(text);
+        out.finish()
     }
 }
