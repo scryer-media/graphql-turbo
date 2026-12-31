@@ -44,6 +44,9 @@ Nothing in this version asks an application on 2.0.0 for a change.
   logs out. Put one into the data that `on_connection_init` returns, or into that of the HTTP
   request. `close_after` sets the time that the connection has left, again if needed, and
   `close` ends it at once. Its operations end then, and it is closed with the code 4403.
+- `GraphiQLSource::assets_url` has the page of GraphiQL load its scripts, styles and workers from
+  another server than `https://esm.sh`, and `GraphiQLSource::nonce` sets the nonce that a
+  `Content-Security-Policy` asks for. The page is the same as before without them.
 
 #### Federation directives
 

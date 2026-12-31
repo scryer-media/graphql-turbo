@@ -42,4 +42,27 @@ let app: Router = Router::new()
 | `title` | The title of the page. |
 | `version` | The version of GraphiQL. |
 
-The page loads its scripts from `esm.sh`, so the browser needs access to that, and a `Content-Security-Policy` of your server has to allow it. GraphiQL shows the documentation of a schema with [introspection](visibility.md), so it needs a server that has not turned it off.
+The page loads its scripts from `esm.sh`, so the browser needs access to that, and a `Content-Security-Policy` of your server has to allow it. `assets_url` names another server that answers the same paths, such as `/graphiql@5.2.2/dist/style.css`: a mirror of `esm.sh`, or your own. It can be a path of the same server, such as `/assets`.
+
+`nonce` sets the nonce of the scripts and styles of the page. Make a new random one for each response, and name it in the policy of that response:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::http::GraphiQLSource;
+
+# let nonce = "r4nd0m";
+let page = GraphiQLSource::build()
+    .endpoint("/graphql")
+    .assets_url("https://assets.example")
+    .nonce(nonce)
+    .finish();
+let policy = format!(
+    "script-src 'nonce-{nonce}' https://assets.example; \
+     style-src 'unsafe-inline' https://assets.example; \
+     worker-src blob: https://assets.example"
+);
+```
+
+The editor adds styles and workers of its own, which have no nonce. A browser ignores `'unsafe-inline'` in a `style-src` that has a nonce as well, so that one has none here.
+
+GraphiQL shows the documentation of a schema with [introspection](visibility.md), so it needs a server that has not turned it off.

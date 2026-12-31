@@ -42,4 +42,27 @@ let app: Router = Router::new()
 | `title` | 页面的标题。 |
 | `version` | GraphiQL 的版本。 |
 
-页面从 `esm.sh` 加载脚本，因此浏览器必须能够访问它，服务端的 `Content-Security-Policy` 也必须允许它。GraphiQL 通过[内省](visibility.md)显示模式的文档，因此服务端不能关闭内省。
+页面从 `esm.sh` 加载脚本，因此浏览器必须能够访问它，服务端的 `Content-Security-Policy` 也必须允许它。`assets_url` 指定另一个响应相同路径（例如 `/graphiql@5.2.2/dist/style.css`）的服务器：`esm.sh` 的镜像，或者您自己的服务器。它也可以是同一服务器上的路径，例如 `/assets`。
+
+`nonce` 设置页面的脚本和样式的 nonce。请为每个响应生成新的随机值，并写入该响应的策略：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::http::GraphiQLSource;
+
+# let nonce = "r4nd0m";
+let page = GraphiQLSource::build()
+    .endpoint("/graphql")
+    .assets_url("https://assets.example")
+    .nonce(nonce)
+    .finish();
+let policy = format!(
+    "script-src 'nonce-{nonce}' https://assets.example; \
+     style-src 'unsafe-inline' https://assets.example; \
+     worker-src blob: https://assets.example"
+);
+```
+
+编辑器会自行添加样式和 worker，它们没有 nonce。如果 `style-src` 中有 nonce，浏览器就会忽略 `'unsafe-inline'`，因此这里的 `style-src` 没有 nonce。
+
+GraphiQL 通过[内省](visibility.md)显示模式的文档，因此服务端不能关闭内省。

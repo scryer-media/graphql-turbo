@@ -38,6 +38,9 @@ impl Default for GraphiQLVersion<'_> {
     }
 }
 
+/// Where the page has its scripts and styles from.
+const ASSETS: &str = "https://esm.sh";
+
 /// The page. A name in double braces stands for a value.
 const PAGE: &str = include_str!("graphiql.html");
 
@@ -100,6 +103,8 @@ pub struct GraphiQLSource<'a> {
     ws_connection_params: Option<HashMap<&'a str, &'a str>>,
     title: Option<&'a str>,
     credentials: Credentials,
+    assets_url: Option<&'a str>,
+    nonce: Option<&'a str>,
 }
 
 impl<'a> GraphiQLSource<'a> {
@@ -166,6 +171,32 @@ impl<'a> GraphiQLSource<'a> {
         }
     }
 
+    /// Sets where the page has its scripts, styles and workers from, in place of
+    /// `https://esm.sh`: a server that answers the same paths, such as
+    /// `/graphiql@5.2.2/dist/style.css`. It is a whole URL, or a path that begins with `/`.
+    #[must_use]
+    pub fn assets_url(self, url: &'a str) -> GraphiQLSource<'a> {
+        GraphiQLSource {
+            assets_url: Some(url),
+            ..self
+        }
+    }
+
+    /// Sets the nonce of the scripts and styles of the page, for a `Content-Security-Policy`
+    /// that has `'nonce-…'` with the same value. Make a new one that nobody can guess for each
+    /// response, so do not keep the page then.
+    #[must_use]
+    pub fn nonce(self, nonce: &'a str) -> GraphiQLSource<'a> {
+        GraphiQLSource {
+            nonce: Some(nonce),
+            ..self
+        }
+    }
+
+    fn assets(&self) -> &'a str {
+        self.assets_url.unwrap_or(ASSETS).trim_end_matches('/')
+    }
+
     /// Returns a GraphiQL (v2) HTML page.
     pub fn finish(self) -> String {
         let mut page = String::with_capacity(PAGE.len() + 512);
@@ -186,6 +217,12 @@ impl<'a> GraphiQLSource<'a> {
             "title" => write!(page, "{}", Html(self.title.unwrap_or("GraphiQL"))),
             "html_version" => write!(page, "{}", Html(self.version.0)),
             "version" => write!(page, "{}", Script(self.version.0)),
+            "html_assets" => write!(page, "{}", Html(self.assets())),
+            "assets" => write!(page, "{}", Script(self.assets())),
+            "nonce" => match self.nonce {
+                Some(nonce) => write!(page, " nonce=\"{}\"", Html(nonce)),
+                None => Ok(()),
+            },
             "credentials" => write!(page, "{}", self.credentials),
             "endpoint" => write!(page, "{}", Script(self.endpoint)),
             "options" => self.write_options(page),
@@ -605,19 +642,62 @@ mod tests {
     }
 
     #[test]
+    fn the_page_can_have_its_assets_from_elsewhere() {
+        for (url, base) in [
+            ("https://assets.example/esm/", "https://assets.example/esm"),
+            ("/assets", "/assets"),
+        ] {
+            let page = GraphiQLSource::build().assets_url(url).finish();
+            assert!(!page.contains("https://esm.sh"), "{page}");
+            // Two styles, nine entries of the import map and three workers.
+            for (start, count) in [("href=\"", 2), (": \"", 9), ("from '", 3)] {
+                let found = page.matches(&format!("{start}{base}/")).count();
+                assert_eq!(found, count, "{start}{base}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_script_and_style_has_the_nonce() {
+        let page = GraphiQLSource::build().nonce("r4nd0m").finish();
+        for expected in [
+            r#"<style nonce="r4nd0m">"#,
+            r#"<link rel="stylesheet" href="https://esm.sh/graphiql@5.2.2/dist/style.css" nonce="r4nd0m" />"#,
+            r#"plugin-explorer@5.1.3/dist/style.css" nonce="r4nd0m""#,
+            r#"<script type="importmap" nonce="r4nd0m">"#,
+            r#"<script type="module" nonce="r4nd0m">"#,
+        ] {
+            assert_eq!(page.matches(expected).count(), 1, "{expected}");
+        }
+        let count = |text: &str| page.matches(text).count();
+        assert_eq!(count("<script") + count("<style") + count("<link"), 5);
+        assert!(!GraphiQLSource::build().finish().contains("nonce"));
+    }
+
+    #[test]
     fn test_values_stay_values() {
         let page = GraphiQLSource::build()
             .endpoint("/graphql?a=1&b='</script>\\\n")
             .title("<b>&\"{{endpoint}}")
             .version("1\"</script>")
             .header("it's", "{{title}}\u{2028}")
+            .assets_url("https://a.example/'\"</script>")
+            .nonce("a\"><script>")
             .finish();
         for expected in [
             "<title>&#60;b&#62;&#38;&#34;{{endpoint}}</title>",
             r"url: createUrl('/graphql?a=1\u0026b=\u0027\u003c/script\u003e\u005c\u000a'),",
             r"'it\u0027s': '{{title}}\u2028',",
-            r#""graphiql": "https://esm.sh/graphiql@1\u0022\u003c/script\u003e?standalone"#,
-            r#"href="https://esm.sh/graphiql@1&#34;&#60;/script&#62;/dist/style.css""#,
+            concat!(
+                r#""graphiql": "https://a.example/\u0027\u0022\u003c/script\u003e"#,
+                r"/graphiql@1\u0022\u003c/script\u003e?standalone",
+            ),
+            concat!(
+                r#"href="https://a.example/&#39;&#34;&#60;/script&#62;"#,
+                r#"/graphiql@1&#34;&#60;/script&#62;/dist/style.css""#,
+            ),
+            r"import JsonWorker from 'https://a.example/\u0027\u0022\u003c/script\u003e/monaco",
+            r#"<script type="module" nonce="a&#34;&#62;&#60;script&#62;">"#,
         ] {
             assert!(page.contains(expected), "{expected} is not in {page}");
         }
