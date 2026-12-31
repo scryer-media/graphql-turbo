@@ -717,7 +717,7 @@ extend schema @link(
 
 路由器至少要是表中的版本，组合超图所用的版本也是如此。
 
-模式可以有与其中某个指令同名的[自定义指令](custom_directive.md#type-system-directives)，例如 `@cost`。如果同时使用了同名的属性，就会有两个这样的指令，`finish` 会返回 `SchemaError::Duplicate`。
+模式可以有与其中某个指令同名的[自定义指令](custom_directive.md#类型系统指令)，例如 `@cost`。如果同时使用了同名的属性，就会有两个这样的指令，`finish` 会返回 `SchemaError::Duplicate`。
 
 更高的版本可能带来自己的规则。从 2.9 开始，组合会拒绝接口、接口的字段以及接口对象上的 `@authenticated`、`@requiresScopes` 和 `@policy`。因此，在接口上使用 `requires_scopes` 的模式，要先把它移到对象类型上，才能使用 `cost`、`list_size` 或 `cache_tag`。
 
