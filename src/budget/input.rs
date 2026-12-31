@@ -218,9 +218,7 @@ impl Values<'_> {
     #[inline]
     pub(crate) fn add(&self, count: usize) -> Option<Charged> {
         // To read a single one is no more than its field does anyway.
-        if count > 1 && !self.may_read(count) {
-            return None;
-        }
+        let may_read = count <= 1 || self.may_read(count);
         let Some((counters, requested)) = self.counts else {
             return Some(Charged(()));
         };
@@ -231,7 +229,8 @@ impl Values<'_> {
             .saturating_add(count);
         counters.values.store(values, Ordering::Relaxed);
         let sure = counters.sure_values.load(Ordering::Relaxed);
-        (values <= sure || self.may_have(counters, requested, values, count)).then_some(Charged(()))
+        let may_have = values <= sure || self.may_have(counters, requested, values, count);
+        (may_read && may_have).then_some(Charged(()))
     }
 
     /// Counts some for the time that it takes to read them. What a resolver gives back is
@@ -311,11 +310,16 @@ impl Values<'_> {
     #[inline]
     pub(crate) fn is_used_up(&self) -> bool {
         self.counts.is_some_and(|(counters, requested)| {
-            let values = counters.values.load(Ordering::Relaxed);
-            self.has_read_too_many(counters, requested)
-                || values > counters.sure_values.load(Ordering::Relaxed)
-                    && self.is_beyond(requested, self.in_all(counters, values))
+            self.has_read_too_many(counters, requested) || self.has_too_many(counters, requested)
         })
+    }
+
+    /// Whether there are more at once than there may be, with the last that were refused.
+    #[inline]
+    fn has_too_many(&self, counters: &Counters, requested: &Requested) -> bool {
+        let values = counters.values.load(Ordering::Relaxed);
+        values > counters.sure_values.load(Ordering::Relaxed)
+            && self.is_beyond(requested, self.in_all(counters, values))
     }
 
     fn is_beyond(&self, requested: &Requested, values: usize) -> bool {
@@ -402,10 +406,13 @@ impl Values<'_> {
         self.add(literal_weight_of_items(value))
     }
 
-    /// The code, the message and the limit for what was refused last.
+    /// The code, the message and the limit for what was refused last. If both limits refuse it,
+    /// it is about what there may be at once: more reads would not help.
     fn refusal(&self) -> (ErrorCode, &'static str, usize) {
-        let has_read_too_many = |(counters, requested)| self.has_read_too_many(counters, requested);
-        if self.counts.is_some_and(has_read_too_many) {
+        let is_about_reads = |(counters, requested)| {
+            self.has_read_too_many(counters, requested) && !self.has_too_many(counters, requested)
+        };
+        if self.counts.is_some_and(is_about_reads) {
             (ErrorCode::TooManyInputReads, TOO_MANY_READ, self.most_read)
         } else {
             (ErrorCode::TooManyInputValues, TOO_MANY, self.limit)

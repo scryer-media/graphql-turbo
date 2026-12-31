@@ -304,7 +304,7 @@ fn the_default_of_each_limit() {
     }
     assert_eq!(Limits::default().waiting, 2_048);
     // It has no kind, and is off with the largest safe limits: it is for time.
-    assert_eq!(Limits::default().input_reads, 100_000_000);
+    assert_eq!(Limits::default().input_reads, 10_000_000);
     assert_eq!(Limits::SAFE_MAX.input_reads, usize::MAX);
 }
 
