@@ -91,6 +91,7 @@ use std::marker::PhantomData;
 
 #[cfg(feature = "resolvers")]
 mod hub;
+mod pace;
 #[cfg(feature = "resolvers")]
 mod topic;
 
