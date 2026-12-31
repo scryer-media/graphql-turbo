@@ -451,6 +451,26 @@ async fn a_variable_that_is_used_often() {
     assert_eq!(log.take(), strings(&["ask type", "ask secret", "ask many"]));
 }
 
+/// What is in a variable is asked in the order that it would have in the query itself, also
+/// for a second field that gives it.
+#[tokio::test]
+async fn the_order_is_that_without_a_variable() {
+    let inside = "{ all: IT, inner: { inner: { most: 1 } } }";
+    let literal = inside.replace("IT", "[[{ secret: true }]]");
+    let variable = inside.replace("IT", "$it");
+    let once = ["ask type", "ask many", "ask secret", "ask field", "resolve"];
+    asks(format!("{{ find(filter: {literal}) }}"), &once).await;
+    let find = format!("find(filter: {variable})");
+    let query = format!("query($it: [[Filter!]!]) {{ {find} again: {find} }}");
+    let variables = value!({ "it": [[{ "secret": true }]] });
+    let request = Request::new(query).variables(Variables::from_value(variables));
+    // Both wait at the same time.
+    let (mut log, response) = run(request, "").await;
+    assert_eq!(response.errors, []);
+    log.retain(|it| ["ask many", "ask secret"].contains(&it.as_str()));
+    assert_eq!(log, ["ask many", "ask many", "ask secret", "ask secret"]);
+}
+
 #[tokio::test]
 async fn a_variant_of_a_oneof_object() {
     asks(r#"{ by(by: { name: "a" }) }"#, &["ask type", "resolve"]).await;

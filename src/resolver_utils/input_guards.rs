@@ -5,7 +5,11 @@
 //! guards of the input fields that the request gives are found, without waiting, and then
 //! they are asked in one future.
 
-use std::{collections::VecDeque, pin::Pin};
+use std::{
+    collections::VecDeque,
+    pin::Pin,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+};
 
 use graphql_turbo_value::Value as Literal;
 
@@ -19,20 +23,112 @@ use crate::{
 
 type Asks<'a> = Pin<Box<dyn Future<Output = ServerResult<()>> + Send + 'a>>;
 
+/// The numbers of the guards for what a value has. There is a list for the value itself, one
+/// for what is right inside it, and so on, and the last one is not empty.
+type Levels = Vec<Vec<usize>>;
+
+/// What was found in the variables of a request, each looked into as a type. They stay where
+/// they are for as long as the request, and so do the fields of the type, so that the places
+/// of both tell which these are. There is nothing for a request without a guarded input.
+#[derive(Default)]
+pub(crate) struct KnownInputs(OnceLock<Box<Mutex<FoundInputs>>>);
+
+type FoundInputs = HashMap<(usize, usize), Arc<Levels>>;
+
+impl KnownInputs {
+    /// Looks into the value of a variable, unless that was done.
+    fn of_variable(
+        &self,
+        value: &Value,
+        fields: &GuardedInputs,
+        guards: &InputGuards,
+    ) -> Arc<Levels> {
+        let known = self.0.get_or_init(Default::default).lock();
+        // The next one is found first and added then, so a panic leaves nothing by halves.
+        let mut known = known.unwrap_or_else(PoisonError::into_inner);
+        let key = (place_of(value), place_of(fields));
+        if let Some(levels) = known.get(&key) {
+            return levels.clone();
+        }
+        let levels = Arc::new(look_into(value, fields, guards));
+        known.insert(key, levels.clone());
+        levels
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many lists and objects were looked into.
+    static LOOKED_INTO: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Finds the guards for what a value of a type with these fields has, each once. What is not
+/// of its type has nothing in it: reading it is an error.
+fn look_into(value: &Value, fields: &GuardedInputs, guards: &InputGuards) -> Levels {
+    let mut levels = Levels::new();
+    let mut known = HashSet::default();
+    let mut left = vec![(value, fields)];
+    while !left.is_empty() {
+        let mut found = Vec::new();
+        let mut inside = Vec::new();
+        for (value, fields) in left {
+            #[cfg(test)]
+            LOOKED_INTO.with(|looked| looked.set(looked.get() + 1));
+            match value {
+                Value::List(items) => {
+                    let items = items.iter().filter(|item| has_something_in_it(item));
+                    inside.extend(items.map(|item| (item, fields)));
+                }
+                Value::Object(object) => {
+                    for (name, value) in object {
+                        let Some(field) = fields.get(name.as_str()) else {
+                            continue;
+                        };
+                        if let Some(guard) = field.guard
+                            && known.insert(guard)
+                        {
+                            found.push(guard);
+                        }
+                        let fields = field.ty.as_deref().and_then(|ty| guards.of_type(ty));
+                        if let Some(fields) = fields
+                            && has_something_in_it(value)
+                        {
+                            inside.push((value, fields));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        levels.push(found);
+        left = inside;
+    }
+    let last = levels.iter().rposition(|level| !level.is_empty());
+    levels.truncate(last.map_or(0, |last| last + 1));
+    levels
+}
+
+fn has_something_in_it(value: &Value) -> bool {
+    matches!(value, Value::List(_) | Value::Object(_))
+}
+
 /// What the request has for an argument or an input field.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Given<'a> {
-    Literal(&'a Literal),
-    /// It is in a variable, or in the representation of an entity.
-    Value(&'a Value),
+    Literal(&'a Literal, &'a GuardedInputs),
+    /// It is in a variable, or in the representation of an entity. The levels before this one
+    /// were gone through.
+    Found(Arc<Levels>, usize),
 }
 
 fn place_of<T>(of: &T) -> usize {
     std::ptr::from_ref(of).addr()
 }
 
-/// Goes through the values that a request gives, and to each variable once for a type. So
-/// this takes as long as the request is, however often one of its variables is written.
+/// Goes through the values that a field gives, and to each variable once for a type. What is
+/// in a variable was found by the first field that gives it, see [`KnownInputs`]. So all
+/// fields together take as long as the request is, and each that gives a variable a few steps
+/// for the guards that it has, however long the lists in it are.
 struct Finder<'a> {
     env: &'a QueryEnv,
     guards: &'a InputGuards,
@@ -40,9 +136,9 @@ struct Finder<'a> {
     found: Vec<&'a InputGuard>,
     /// Where each of these is, as one is asked once however many objects have its field.
     known: HashSet<usize>,
-    /// The variables that were looked into, each as a type.
+    /// The variables that were noted, each as a type.
     variables: HashSet<(&'a str, usize)>,
-    left: VecDeque<(Given<'a>, &'a GuardedInputs)>,
+    left: VecDeque<Given<'a>>,
 }
 
 impl<'a> Finder<'a> {
@@ -61,67 +157,74 @@ impl<'a> Finder<'a> {
     /// that the request leaves out is no value.
     fn add(
         &mut self,
-        given: Given<'a>,
+        given: &'a Literal,
         guard: Option<&'a InputGuard>,
         fields: Option<&'a GuardedInputs>,
     ) {
         let given = match given {
-            Given::Literal(Literal::Variable(name)) => {
+            Literal::Variable(name) => {
                 let Some(value) = self.env.value_of(name) else {
                     return;
                 };
-                let is_new = |fields| self.variables.insert((name.as_str(), place_of(fields)));
-                match fields.is_none_or(is_new) {
-                    true => Some(Given::Value(value)),
-                    false => None,
-                }
+                let is_new =
+                    |fields: &&_| self.variables.insert((name.as_str(), place_of(*fields)));
+                let fields = fields.filter(is_new);
+                fields.map(|fields| {
+                    let known = self.env.known_inputs();
+                    Given::Found(known.of_variable(value, fields, self.guards), 0)
+                })
             }
-            given => Some(given),
+            given => fields.map(|fields| Given::Literal(given, fields)),
         };
-        if let Some(guard) = guard
-            && self.known.insert(place_of(guard))
-        {
-            self.found.push(guard);
+        if let Some(guard) = guard {
+            self.add_guard(guard);
         }
-        if let (Some(given), Some(fields)) = (given, fields) {
-            self.left.push_back((given, fields));
-        }
+        self.left.extend(given);
     }
 
-    fn add_field(&mut self, name: &Name, given: Given<'a>, fields: &'a GuardedInputs) {
-        if let Some(field) = fields.get(name.as_str()) {
-            let ty = field.ty.as_deref();
-            let fields = ty.and_then(|ty| self.guards.of_type(ty));
-            self.add(given, field.guard.as_ref(), fields);
+    /// Notes a value that is in no variable.
+    fn add_value(&mut self, value: &Value, fields: &GuardedInputs) {
+        let levels = look_into(value, fields, self.guards);
+        self.left.push_back(Given::Found(Arc::new(levels), 0));
+    }
+
+    fn add_guard(&mut self, guard: &'a InputGuard) {
+        if self.known.insert(place_of(guard)) {
+            self.found.push(guard);
         }
     }
 
     /// Looks into all of them. What is not of its type has nothing in it: reading it is an
     /// error.
     fn finish(mut self) -> Vec<&'a InputGuard> {
-        while let Some((given, fields)) = self.left.pop_front() {
+        let guards = self.guards;
+        while let Some(given) = self.left.pop_front() {
             match given {
-                Given::Literal(Literal::List(items)) => {
+                Given::Literal(Literal::List(items), fields) => {
                     for item in items {
-                        self.add(Given::Literal(item), None, Some(fields));
+                        self.add(item, None, Some(fields));
                     }
                 }
-                Given::Literal(Literal::Object(object)) => {
+                Given::Literal(Literal::Object(object), fields) => {
                     for (name, value) in object {
-                        self.add_field(name, Given::Literal(value), fields);
+                        if let Some(field) = fields.get(name.as_str()) {
+                            let guard = field.guard.and_then(|number| guards.guard(number));
+                            let ty = field.ty.as_deref();
+                            self.add(value, guard, ty.and_then(|ty| guards.of_type(ty)));
+                        }
                     }
                 }
-                Given::Value(Value::List(items)) => {
-                    for item in items {
-                        self.add(Given::Value(item), None, Some(fields));
+                Given::Literal(..) => {}
+                Given::Found(levels, level) => {
+                    let found = levels.get(level).into_iter().flatten();
+                    for guard in found.filter_map(|number| guards.guard(*number)) {
+                        self.add_guard(guard);
+                    }
+                    // What is inside is after all that is noted by now, as if it was literal.
+                    if level + 1 < levels.len() {
+                        self.left.push_back(Given::Found(levels, level + 1));
                     }
                 }
-                Given::Value(Value::Object(object)) => {
-                    for (name, value) in object {
-                        self.add_field(name, Given::Value(value), fields);
-                    }
-                }
-                Given::Literal(_) | Given::Value(_) => {}
             }
         }
         self.found
@@ -137,7 +240,7 @@ impl<'a> Finder<'a> {
             if let Some(arg) = args.get(name.as_str()) {
                 let ty = MetaTypeName::concrete_typename(arg.ty());
                 let fields = self.guards.of_type(ty);
-                self.add(Given::Literal(value), arg.guard(), fields);
+                self.add(value, arg.guard(), fields);
             }
         }
     }
@@ -252,7 +355,7 @@ fn entity_guards(
             continue;
         };
         if let Some(fields) = guards.of_type(ty) {
-            finder.add(Given::Value(value), None, Some(fields));
+            finder.add_value(value, fields);
         } else if let Some(guards) = guards.of_unlisted(ty) {
             unlisted.push((ty, guards, value));
         }
@@ -262,7 +365,9 @@ fn entity_guards(
     let mut found: Vec<_> = finder.finish().into_iter().map(keep).collect();
     for (ty, guards, value) in unlisted {
         let mut finder = Finder::new(ctx.query_env, &guards);
-        finder.add(Given::Value(value), None, guards.of_type(ty));
+        if let Some(fields) = guards.of_type(ty) {
+            finder.add_value(value, fields);
+        }
         for (place, guard) in finder.finish().into_iter().map(keep) {
             if !found.iter().any(|(other, _)| *other == place) {
                 found.push((place, guard));
@@ -328,4 +433,96 @@ pub(super) fn guard_each_entity<'a>(
         }
         refused
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::LOOKED_INTO;
+    use crate::{
+        Context, EmptyMutation, EmptySubscription, InputObject, Object, Request, Result, Schema,
+        Variables, value,
+    };
+
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+
+    fn counts(_: &Context<'_>) -> Result<()> {
+        ASKED.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal)]
+    struct Filter {
+        #[graphql(guard = "counts")]
+        secret: Option<bool>,
+        inner: Option<Box<Filter>>,
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal)]
+    struct Open {
+        name: Option<bool>,
+    }
+
+    struct Row;
+
+    #[Object(internal)]
+    impl Row {
+        async fn find(&self, filter: Vec<Filter>) -> usize {
+            filter.iter().filter(|it| it.secret.is_some()).count()
+        }
+    }
+
+    struct Query;
+
+    #[Object(internal)]
+    impl Query {
+        async fn find(&self, filter: Vec<Filter>) -> usize {
+            filter.iter().filter(|it| it.inner.is_some()).count()
+        }
+
+        async fn open(&self, open: Vec<Open>) -> usize {
+            open.iter().filter(|it| it.name.is_some()).count()
+        }
+
+        async fn rows(&self) -> Vec<Row> {
+            (0..30).map(|_| Row).collect()
+        }
+    }
+
+    /// The guards are asked for each field, but the values are looked into once.
+    #[tokio::test]
+    async fn a_variable_is_looked_into_once_for_a_request() {
+        let schema = Schema::build(Query, EmptyMutation, EmptySubscription);
+        let schema = schema.limit_input_values(10_000_000).finish().unwrap();
+        let run = async |query: String, item| {
+            let items = vec![item; 100];
+            let variables = Variables::from_value(value!({ "it": items }));
+            let before = (LOOKED_INTO.get(), ASKED.load(Ordering::Relaxed));
+            let response = schema
+                .execute(Request::new(query).variables(variables))
+                .await;
+            assert_eq!(response.errors, []);
+            (
+                LOOKED_INTO.get() - before.0,
+                ASKED.load(Ordering::Relaxed) - before.1,
+            )
+        };
+        let aliases =
+            |field: &str| -> String { (0..20).map(|at| format!("a{at}: {field} ")).collect() };
+        let item = value!({ "secret": true, "inner": { "secret": false } });
+        // The list, its items and what is in each of these.
+        let once = 1 + 100 + 100;
+        let of = "find(filter: $it)";
+        let query = format!("query($it: [Filter!]!) {{ {} }}", aliases(of));
+        assert_eq!(run(query, item.clone()).await, (once, 20));
+        let query = format!("query($it: [Filter!]!) {{ rows {{ {} }} }}", aliases(of));
+        assert_eq!(run(query, item).await, (once, 20 * 30));
+
+        // Nothing in this type has a guard.
+        let query = format!("query($it: [Open!]!) {{ {} }}", aliases("open(open: $it)"));
+        assert_eq!(run(query, value!({ "name": true })).await, (0, 0));
+    }
 }
