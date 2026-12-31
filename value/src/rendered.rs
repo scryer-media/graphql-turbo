@@ -625,6 +625,21 @@ impl<'a> JsonPieces<'a> {
         }
     }
 
+    /// Makes room for about this much JSON, unless it is so long that it goes where it is
+    /// written to in pieces.
+    #[doc(hidden)]
+    pub fn reserve(&mut self, bytes: usize) {
+        if bytes <= GATHER / 2 && self.gathered.len() + bytes <= GATHER {
+            self.gathered.reserve(bytes);
+        }
+    }
+
+    /// Where to write a little JSON.
+    #[doc(hidden)]
+    pub fn text(&mut self) -> &mut Vec<u8> {
+        self.short()
+    }
+
     /// Writes a value.
     pub fn value(&mut self, value: &ConstValue) {
         value.write_json_to(self);
