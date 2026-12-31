@@ -418,6 +418,128 @@ async fn code_can_be_read_back() {
     assert_eq!(read.to_json(), response.to_json());
 }
 
+/// An application that wrote these two by itself, before the library had them, sends the
+/// same bytes. What it wrote is sent, also if the error has another code.
+#[test]
+fn the_codes_of_a_guard_are_sent_as_an_application_writes_them() {
+    use ErrorCode::{Forbidden, Unauthenticated};
+
+    let by_hand = |code: Option<ErrorCode>, wire: &str| {
+        let mut err = Error::new("no").extend_with(|_, e| {
+            e.set("actual", 1);
+            e.set("code", wire);
+            e.set("limit", 2);
+        });
+        err.code = code;
+        err
+    };
+    let typed = |code| {
+        Error::coded(code, "no")
+            .with_extension("actual", 1)
+            .with_extension("limit", 2)
+    };
+    for (err, code, sent, expected) in [
+        (
+            by_hand(None, "FORBIDDEN"),
+            None,
+            "FORBIDDEN",
+            r#"{"message":"no","extensions":{"actual":1,"code":"FORBIDDEN","limit":2}}"#,
+        ),
+        (
+            by_hand(None, "UNAUTHENTICATED"),
+            None,
+            "UNAUTHENTICATED",
+            r#"{"message":"no","extensions":{"actual":1,"code":"UNAUTHENTICATED","limit":2}}"#,
+        ),
+        (
+            typed(Forbidden),
+            Some(Forbidden),
+            "FORBIDDEN",
+            r#"{"message":"no","extensions":{"code":"FORBIDDEN","actual":1,"limit":2}}"#,
+        ),
+        (
+            typed(Unauthenticated),
+            Some(Unauthenticated),
+            "UNAUTHENTICATED",
+            r#"{"message":"no","extensions":{"code":"UNAUTHENTICATED","actual":1,"limit":2}}"#,
+        ),
+        (
+            by_hand(Some(Forbidden), "FORBIDDEN"),
+            Some(Forbidden),
+            "FORBIDDEN",
+            r#"{"message":"no","extensions":{"actual":1,"code":"FORBIDDEN","limit":2}}"#,
+        ),
+        (
+            by_hand(Some(Unauthenticated), "FORBIDDEN"),
+            Some(Unauthenticated),
+            "FORBIDDEN",
+            r#"{"message":"no","extensions":{"actual":1,"code":"FORBIDDEN","limit":2}}"#,
+        ),
+        (
+            by_hand(Some(Forbidden), "MINE"),
+            Some(Forbidden),
+            "MINE",
+            r#"{"message":"no","extensions":{"actual":1,"code":"MINE","limit":2}}"#,
+        ),
+    ] {
+        assert_eq!(err.code, code);
+        assert_eq!(err.sent_code(), Some(sent));
+        assert_eq!(err.sent_extensions().get("code"), Some(&Value::from(sent)));
+        assert_eq!(serde_json::to_string(&err).unwrap(), expected);
+        let err = err.into_server_error_without_position();
+        assert_eq!(err.code, code);
+        assert_eq!(err.sent_code(), Some(sent));
+        assert_eq!(serde_json::to_string(&err).unwrap(), expected);
+        let response = Response::from_errors(vec![err]);
+        assert_eq!(
+            String::from_utf8(response.to_json()).unwrap(),
+            format!(r#"{{"errors":[{expected}],"data":null}}"#)
+        );
+    }
+}
+
+/// A program that passes on what it read, or looks for the code in the extensions, finds
+/// it where it was, and has the typed one as well.
+#[test]
+fn the_codes_of_a_guard_stay_where_they_are_read() {
+    for (wire, code) in [
+        ("UNAUTHENTICATED", ErrorCode::Unauthenticated),
+        ("FORBIDDEN", ErrorCode::Forbidden),
+    ] {
+        let text =
+            format!(r#"{{"message":"no","extensions":{{"actual":1,"code":"{wire}","limit":2}}}}"#);
+        let err: ServerError = serde_json::from_str(&text).unwrap();
+        assert_eq!(err.code, Some(code));
+        assert_eq!(err.sent_code(), Some(wire));
+        assert_eq!(err.extensions().get("code"), Some(&Value::from(wire)));
+        assert_eq!(serde_json::to_string(&err).unwrap(), text);
+    }
+}
+
+/// An extension that refuses a request with one of these has the status and the headers of
+/// one that refuses it without a code.
+#[test]
+fn the_codes_of_a_guard_do_not_change_the_status_of_a_refusal() {
+    for err in [
+        ServerError::new("no", None),
+        ServerError::coded(ErrorCode::Unauthenticated, "no", None),
+        ServerError::coded(ErrorCode::Forbidden, "no", None),
+    ] {
+        for (format, status) in [
+            (ResponseFormat::GraphqlResponse, 400),
+            (ResponseFormat::Json, 400),
+            (ResponseFormat::JsonOnly, 400),
+            (ResponseFormat::LegacyJson, 200),
+        ] {
+            let response = Response::from_request_errors(vec![err.clone()]).format(format);
+            assert_eq!(response.http_status(), status, "{err:?}");
+            let batch = BatchResponse::from(response);
+            assert_eq!(batch.http_status(), status, "{err:?}");
+            assert_eq!(batch.cache_control_header().unwrap(), "no-store");
+        }
+    }
+}
+
 #[tokio::test]
 async fn status_and_type_come_from_the_format() {
     let schema = build().finish().unwrap();

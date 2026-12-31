@@ -30,11 +30,13 @@ impl Guard for RoleGuard {
         if ctx.data_opt::<Role>() == Some(&self.role) {
             Ok(())
         } else {
-            Err("Forbidden".into())
+            Err(Error::coded(ErrorCode::Forbidden, "Forbidden"))
         }
     }
 }
 ```
+
+Return `ErrorCode::Unauthenticated` if the server does not know who the client is, and `ErrorCode::Forbidden` if it knows and the client may not. The client reads this as the [code](error_codes.md#guards) of the error.
 
 `guard` takes an expression that makes the guard. `and` and `or` combine two of them; if both sides of an `or` refuse, the error is that of the second:
 
@@ -69,14 +71,14 @@ A field of a type with a guard asks the guard of the type first and then its own
 fn signed_in(ctx: &Context<'_>) -> Result<()> {
     match ctx.data_opt::<User>() {
         Some(_) => Ok(()),
-        None => Err("Sign in first.".into()),
+        None => Err(Error::coded(ErrorCode::Unauthenticated, "Sign in first.")),
     }
 }
 
 fn owner(ctx: &Context<'_>) -> Result<()> {
     match ctx.data_opt::<Owner>() {
         Some(_) => Ok(()),
-        None => Err("Owners only.".into()),
+        None => Err(Error::coded(ErrorCode::Forbidden, "Owners only.")),
     }
 }
 
@@ -107,9 +109,11 @@ impl Account {
 let schema = Schema::new(Account, EmptyMutation, EmptySubscription).unwrap();
 let response = schema.execute(Request::new("{ balance }").data(Owner)).await;
 assert_eq!(response.errors[0].message, "Sign in first.");
+assert_eq!(response.errors[0].code, Some(ErrorCode::Unauthenticated));
 
 let response = schema.execute(Request::new("{ balance }").data(User)).await;
 assert_eq!(response.errors[0].message, "Owners only.");
+assert_eq!(response.errors[0].code, Some(ErrorCode::Forbidden));
 
 let response = schema.execute("{ name }").await;
 assert_eq!(response.data, value!({ "name": "Ada" }));
@@ -145,7 +149,7 @@ impl EqGuard {
 impl Guard for EqGuard {
     async fn check(&self, _ctx: &Context<'_>) -> Result<()> {
         if self.expect != self.actual {
-            Err("Forbidden".into())
+            Err(Error::coded(ErrorCode::Forbidden, "Forbidden"))
         } else {
             Ok(())
         }
@@ -175,7 +179,7 @@ struct Admin;
 fn admin(ctx: &Context<'_>) -> Result<()> {
     match ctx.data_opt::<Admin>() {
         Some(_) => Ok(()),
-        None => Err("Admins only.".into()),
+        None => Err(Error::coded(ErrorCode::Forbidden, "Admins only.")),
     }
 }
 
@@ -230,7 +234,7 @@ struct User;
 fn signed_in(ctx: &Context<'_>) -> Result<()> {
     match ctx.data_opt::<User>() {
         Some(_) => Ok(()),
-        None => Err("Sign in first.".into()),
+        None => Err(Error::coded(ErrorCode::Unauthenticated, "Sign in first.")),
     }
 }
 

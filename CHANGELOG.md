@@ -178,6 +178,12 @@ that, unless the schema raises `limit_input_reads`: see [Limits](#limits).
 
 #### Macros and tests
 
+- `ErrorCode::Unauthenticated` and `ErrorCode::Forbidden`, sent as `UNAUTHENTICATED` and
+  `FORBIDDEN`, for a guard or a resolver that does not know who the client is, or knows and
+  refuses it. The names are those of Apollo Server. They change no HTTP status. An application
+  that sets one of these strings as the `code` in the extensions sends the same JSON as before.
+  An error that is read from JSON with one of them has it in `ServerError::code` too, and still
+  in its extensions.
 - `Error::into_std()` makes an `Error` a `StdError`, which implements `std::error::Error`, for
   `Box<dyn std::error::Error + Send + Sync>` and crates that take any such error. It keeps the
   code, the extensions and the source, and `?` makes it the same `Error` again.

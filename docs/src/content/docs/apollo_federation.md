@@ -548,7 +548,7 @@ type Account @authenticated {
 }
 ```
 
-They are for an object, an interface, an enum, a scalar and a field. The subgraph itself does not check them: a request that does not come from the router is not refused. Use a [guard](field_guard.md) for that.
+They are for an object, an interface, an enum, a scalar and a field. The library writes them to the SDL, and the router enforces them. The subgraph itself does not check them: a request that does not come from the router is not refused. Use a [guard](field_guard.md) for that.
 
 ## `@cost` and `@listSize`
 
