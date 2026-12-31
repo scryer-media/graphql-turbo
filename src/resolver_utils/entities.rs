@@ -405,6 +405,7 @@ mod tests {
     fn drops(root: ObjectRef<'_>, ctx: &Context<'_>) {
         let item = |id: i32| Any(value!({ "__typename": "Item", "id": id }));
         let representations = [item(1), item(2), item(3)];
+        #[allow(clippy::needless_late_init)] // It is dropped after the batches, which borrow it.
         let contexts;
         let batches = Batches::find(root, ctx, &representations);
         contexts = batches.contexts(ctx);

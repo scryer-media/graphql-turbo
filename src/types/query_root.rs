@@ -177,7 +177,10 @@ pub(crate) async fn resolve_query_field<'a>(
                 Ok(call) => return finish(call.wait(ctx).await?, ctx, told).await,
                 Err(representations) => representations,
             };
-            // The calls of the batches borrow it.
+            #[expect(
+                clippy::needless_late_init,
+                reason = "the calls of the batches borrow it, so it is dropped after them"
+            )]
             let contexts;
             let batches = Batches::find(root, ctx, &representations);
             contexts = batches.contexts(ctx);
