@@ -16,6 +16,9 @@ Nothing in this version asks an application on 2.0.0 for a change.
 - The `@key` of an entity has the fields of an input object in a list, and of one that may be
   `null`: `key: Vec<Key>` and `key: Option<Key>` write `@key(fields: "key { a b }")`, where it
   was `@key(fields: "key")`, which composition refuses.
+- The SDL for federation has no description before `extend type` and `extend interface`. The
+  grammar of GraphQL has none there, so a parser refused the text. The description of a type
+  with `extends` is still in introspection and in the SDL without `federation`.
 
 #### Execution
 

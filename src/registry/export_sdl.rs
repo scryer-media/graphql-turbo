@@ -441,10 +441,11 @@ impl Registry {
                     return;
                 }
 
-                write_description(sdl, options, 0, ty.description());
-
+                // An extension has no description: `ObjectTypeExtension`.
                 if options.federation && ty.extends() {
-                    write!(sdl, "extend ").ok();
+                    sdl.push_str("extend ");
+                } else {
+                    write_description(sdl, options, 0, ty.description());
                 }
 
                 write!(sdl, "type {}", name).ok();
@@ -480,10 +481,11 @@ impl Registry {
                 sdl.push_str("}\n\n");
             }
             MetaType::Interface { fields, .. } => {
-                write_description(sdl, options, 0, ty.description());
-
+                // An extension has no description: `InterfaceTypeExtension`.
                 if options.federation && ty.extends() {
-                    write!(sdl, "extend ").ok();
+                    sdl.push_str("extend ");
+                } else {
+                    write_description(sdl, options, 0, ty.description());
                 }
                 write!(sdl, "interface {}", name).ok();
                 self.write_implements(sdl, name);
