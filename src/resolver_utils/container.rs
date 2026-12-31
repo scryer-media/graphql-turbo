@@ -1232,15 +1232,14 @@ async fn call_field<'a>(
         let inputs = way.guarded_inputs(planned);
         return run_named(object, inputs, ctx, told).await.map(Called::Done);
     };
-    let (mut guards, takes) = (planned.guards, planned.takes);
-    if guards.inputs() {
-        // Few fields have these, so all of them are asked here, and the others have no room
-        // for the name of the type.
+    let (guards, takes) = (planned.guards, planned.takes);
+    let returned = if guards.inputs() {
+        // Few fields have these, and the others have no room for them.
         let inputs = way.guarded_inputs(planned);
-        ask_guards(part, slot, guards, takes, inputs, ctx).await?;
-        guards = Guards::NONE;
-    }
-    let returned = call_slot(part, found, slot, guards, takes, ctx).await?;
+        call_guarded(part, found, slot, guards, takes, inputs, ctx).await?
+    } else {
+        call_slot(part, found, slot, guards, takes, ctx).await?
+    };
     Ok(Called::Returned(returned, matches!(found, Found::Batch)))
 }
 
@@ -1304,6 +1303,24 @@ pub(super) async fn ask_guards<'a>(
             .await?;
     }
     Ok(())
+}
+
+/// [`call_slot`] for a field that has guards on its input fields. All of its guards are asked
+/// here.
+#[inline(never)]
+fn call_guarded<'a>(
+    object: ObjectRef<'a>,
+    found: Found,
+    slot: u16,
+    guards: Guards,
+    takes: bool,
+    inputs: Option<&'a str>,
+    ctx: &'a Context<'a>,
+) -> Pin<Box<dyn Future<Output = ServerResult<Returned<'a>>> + Send + 'a>> {
+    Box::pin(async move {
+        ask_guards(object, slot, guards, takes, inputs, ctx).await?;
+        call_slot(object, found, slot, Guards::NONE, takes, ctx).await
+    })
 }
 
 /// Calls the first of these guards of a field, which are not none, and leaves the others:
@@ -1545,10 +1562,7 @@ async fn resolve_field_with_hooks(
     let resolve_fut: ResolveFut<'_> = if field.node.directives.is_empty() {
         resolve_fut
     } else {
-        if let Some(asks) = guard_directives(ctx_field) {
-            asks.await?;
-        }
-        inside = in_directives(ctx_field, resolve_fut)?;
+        inside = in_guarded_directives(ctx_field, resolve_fut)?;
         &mut inside
     };
     through_extensions(
@@ -1607,6 +1621,21 @@ pub(crate) async fn resolve_event_with_hooks(
         }
     };
     result.map_err(|err| ctx_field.complete_error_path(err))
+}
+
+/// [`in_directives`], once the guards of what these are given have agreed. That waits in the
+/// box here: a field without directives has no room for it.
+fn in_guarded_directives<'a>(
+    ctx_field: &'a Context<'a>,
+    resolve_fut: ResolveFut<'a>,
+) -> ServerResult<BoxFieldResult<'a>> {
+    let Some(asks) = guard_directives(ctx_field) else {
+        return in_directives(ctx_field, resolve_fut);
+    };
+    Ok(Box::pin(async move {
+        asks.await?;
+        in_directives(ctx_field, resolve_fut)?.await
+    }))
 }
 
 /// Puts the custom directives of a field around its future. This is apart so that
