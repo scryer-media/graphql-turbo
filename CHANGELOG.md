@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1]
+
+### Changed
+
+- `sonic-rs` is a default feature of `graphql-turbo`, `graphql-turbo-axum`,
+  `graphql-turbo-actix-web` and `graphql-turbo-extras`, beside `serde_json`. With the default
+  features, JSON is read and written with sonic-rs. Responses are the same with both. The
+  build has sonic-rs and what it depends on. To keep `serde_json` as the one that reads and
+  writes, set `default-features = false` and name `resolvers` and `serde_json`.
+- On a target with 32 bits, `serde_json` reads and writes JSON when both features are on.
+  It was sonic-rs there too. With `sonic-rs` alone it is still sonic-rs.
+
+### Fixed
+
+- The feature `sonic-rs` beside `serde_json` compiles for x86 with 32 bits, where sonic-rs
+  has no code: `serde_json` reads and writes JSON there. `sonic-rs` alone is refused there
+  with a message that says so.
+
 ## [2.1.0]
 
 Four things can ask an application on 2.0.0 for a change. If you relied on the guard of one

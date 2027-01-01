@@ -43,8 +43,8 @@ cargo xtask ci parts
   targets checks that the core crates and the integrations compile for Android,
           for iOS, and for Linux on x86 and ARM with 32 bits, with their default
           features and with all of them, for which the targets have to be
-          installed. sonic-rs is left out on x86 with 32 bits, where it does not
-          compile. With 32 bits it also builds a crate that uses every macro
+          installed. sonic-rs is left out on x86 with 32 bits, where it has no
+          code and serde_json reads and writes JSON. With 32 bits it also builds a crate that uses every macro
   miri    runs the tests of the unsafe code in Miri, for which the toolchain
           nightly-2026-12-28 has to be installed with miri and rust-src
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
@@ -277,8 +277,8 @@ const TESTED: &[&str] = &[
 /// both JSON libraries enabled, and again with only one.
 const JSON_CRATES: &[&str] = &["-p", "graphql-turbo", "-p", "graphql-turbo-value"];
 
-/// The features that need `sonic-rs`.
-const SONIC_FEATURES: &[&str] = &["sonic-rs"];
+/// The features that need `sonic-rs`. A build without them has `--no-default-features`.
+const SONIC_FEATURES: &[&str] = &["default", "sonic-rs"];
 
 /// The features that need `serde_json`.
 const SERDE_JSON_FEATURES: &[&str] = &["default", "serde_json", "raw_value"];
@@ -474,7 +474,12 @@ fn test(chosen: &Chosen) -> bool {
         passed &= cargo(&[
             &["nextest", "run", "--locked"],
             JSON_CRATES,
-            &["--features", &serde_json, "--no-fail-fast"],
+            &[
+                "--no-default-features",
+                "--features",
+                &serde_json,
+                "--no-fail-fast",
+            ],
         ]);
     }
     if chosen.has("sonic") {
@@ -575,7 +580,12 @@ fn few_features() -> bool {
         & cargo(&[
             &["nextest", "run"],
             ROOT,
-            &["--features", &at_once, "--no-fail-fast"],
+            &[
+                "--no-default-features",
+                "--features",
+                &at_once,
+                "--no-fail-fast",
+            ],
         ])
 }
 

@@ -151,7 +151,11 @@ pub fn check_len(len: usize) -> Result<()> {
 }
 
 /// The JSON library: `sonic-rs`.
-#[cfg(feature = "sonic-rs")]
+#[cfg(all(
+    feature = "sonic-rs",
+    not(target_arch = "x86"),
+    any(target_pointer_width = "64", not(feature = "serde_json"))
+))]
 mod engine {
     pub use sonic_rs::{Error, from_str, to_string, to_vec, to_writer};
 
@@ -166,7 +170,11 @@ mod engine {
 }
 
 /// The JSON library: `serde_json`.
-#[cfg(not(feature = "sonic-rs"))]
+#[cfg(not(all(
+    feature = "sonic-rs",
+    not(target_arch = "x86"),
+    any(target_pointer_width = "64", not(feature = "serde_json"))
+)))]
 mod engine {
     pub use serde_json::{Error, from_str, to_string, to_vec, to_writer};
 

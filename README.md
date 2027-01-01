@@ -22,11 +22,11 @@ It is a hard fork of [async-graphql](https://github.com/async-graphql/async-grap
 - **Ultra fast codegen and compile times.** The macros generate little code, so a crate that defines a schema builds quickly, also on a small CI machine.
 - **Fast at run time, with minimal memory overhead.** A request is answered with as little work and as little memory as it needs.
 
-The fork also takes in fixes that are waiting to be merged into async-graphql, and it can read and write JSON with [sonic-rs](https://github.com/cloudwego/sonic-rs) in place of `serde_json`.
+The fork also takes in fixes that are waiting to be merged into async-graphql, and it reads and writes JSON with [sonic-rs](https://github.com/cloudwego/sonic-rs) by default, and with `serde_json` on targets with 32 bits or when you choose it.
 
 ## Compile time
 
-The time to build a crate that defines a schema, after the library itself is built, and the most memory that rustc holds while it does. The same schema is built with both libraries, each with its default features, in the `dev` profile:
+The time to build a crate that defines a schema, after the library itself is built, and the most memory that rustc holds while it does. The same schema is built with both libraries, graphql-turbo with `resolvers` and `serde_json`, async-graphql with its default features, in the `dev` profile:
 
 | Types in the schema | graphql-turbo | async-graphql 8.0.0-rc.5 | Times as long | Memory, graphql-turbo | Memory, async-graphql |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -69,8 +69,8 @@ graphql-turbo needs Rust 1.97.0 or later. The two examples below use these depen
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.1.0", features = ["graphiql"] }
-graphql-turbo-axum = "2.1.0"
+graphql-turbo = { version = "2.1.1", features = ["graphiql"] }
+graphql-turbo-axum = "2.1.1"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
@@ -217,9 +217,9 @@ With actix-web, a server that sends multipart responses should set `HttpServer::
 
 ## Crate features
 
-Only `resolvers` and `serde_json` are on by default. The integration crates have the features `serde_json` and `sonic-rs`, which turn on the features of the same names in this crate, and `ws`. They have `incremental-delivery` too, which does the same.
+Only `resolvers`, `serde_json` and `sonic-rs` are on by default. The integration crates have the features `serde_json` and `sonic-rs`, which turn on the features of the same names in this crate, and `ws`. They have `incremental-delivery` too, which does the same.
 
-The **adds** column is what a feature costs to build. It is what the feature adds to a debug build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 on an Apple M5 Max (`cargo xtask compile-bench features`). For scale, the build takes 166.1 with the default features and 95.3 with none. When reading the column:
+The **adds** column is what a feature costs to build. It is what the feature adds to a debug build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 on an Apple M5 Max (`cargo xtask compile-bench features`). For scale, the build takes 166.1 with `resolvers` and `serde_json`, and 95.3 with no feature. When reading the column:
 
 - A dependency that your build has anyway adds nothing, so features that share a dependency add less together than the sum of their rows.
 - The same build differs by up to 1 from one run to the next.
@@ -250,7 +250,7 @@ The **adds** column is what a feature costs to build. It is what the feature add
 | **`resolvers`**                | Compile the resolvers, and all else that executes a request. Activated by default. Without it, a program can only write `Schema::sdl` to a file.                                              |    59.2 |
 | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |     0.9 |
 | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |    11.6 |
-| **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |    70.3 |
+| **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated. Activated by default.                                                          |    70.3 |
 | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |     5.6 |
 | **`time`**                     | The dates, times and durations of the [`time` crate](https://github.com/time-rs/time), version 0.3.                                                                                           |    16.9 |
 | **`tokio`**                    | Provide the spawner and the timer for [`tokio`](https://crates.io/crates/tokio). The integration crates activate it.                                                                          |     7.8 |
@@ -265,12 +265,12 @@ The **adds** column is what a feature costs to build. It is what the feature add
 
 ### JSON
 
-A build with `resolvers` needs at least one of `serde_json` and `sonic-rs`. When both are on, sonic-rs is the one that reads and writes JSON. To build without `serde_json` at all, turn the default features off and name the features you need:
+A build with `resolvers` needs at least one of `serde_json` and `sonic-rs`, and both are on by default. When both are on, sonic-rs is the one that reads and writes JSON on a target with 64 bits, and `serde_json` on one with 32 bits. sonic-rs has no code for x86 with 32 bits, where `serde_json` has to be on. To read and write with `serde_json` everywhere, turn the default features off and name `resolvers` and `serde_json`. To build without `serde_json` at all, turn them off and name the features you need:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.1.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
-graphql-turbo-axum = { version = "2.1.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "2.1.1", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
+graphql-turbo-axum = { version = "2.1.1", default-features = false, features = ["sonic-rs", "ws"] }
 axum = "0.8"
 ```
 

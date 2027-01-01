@@ -10,7 +10,7 @@ name = "graphql-turbo-actix-web"
 readme = "../../README.md"
 exclude = ["/tests/", "/benches/", "/examples/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "2.1.0"
+version = "2.1.1"
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["resolvers", "tokio"] }
@@ -22,7 +22,7 @@ futures-util = { version = "0.3.30", default-features = false }
 tokio = { version = "1", features = ["sync"] }
 
 [features]
-default = ["serde_json"]
+default = ["serde_json", "sonic-rs"]
 serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
 # The answer to a query with `@defer` or `@stream` in parts.

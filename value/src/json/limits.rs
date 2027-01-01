@@ -100,9 +100,17 @@ pub(super) fn check_limits(json: &[u8]) -> Result<()> {
 
 /// In what nothing reads, `sonic-rs` takes any four bytes for the digits.
 fn has_bad_escape(json: &[u8]) -> bool {
-    #[cfg(feature = "sonic-rs")]
+    #[cfg(all(
+        feature = "sonic-rs",
+        not(target_arch = "x86"),
+        any(target_pointer_width = "64", not(feature = "serde_json"))
+    ))]
     return check::has_bad_escape(json);
-    #[cfg(not(feature = "sonic-rs"))]
+    #[cfg(not(all(
+        feature = "sonic-rs",
+        not(target_arch = "x86"),
+        any(target_pointer_width = "64", not(feature = "serde_json"))
+    )))]
     {
         let _ = json;
         false

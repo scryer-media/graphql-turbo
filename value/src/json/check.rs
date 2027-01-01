@@ -86,7 +86,11 @@ pub(super) fn after_string(mut rest: &[u8]) -> &[u8] {
 }
 
 /// Whether a `\u` has something else than four digits after it.
-#[cfg(feature = "sonic-rs")]
+#[cfg(all(
+    feature = "sonic-rs",
+    not(target_arch = "x86"),
+    any(target_pointer_width = "64", not(feature = "serde_json"))
+))]
 pub(super) fn has_bad_escape(json: &[u8]) -> bool {
     let mut rest = json;
     while let Some(at) = rest.iter().position(|byte| *byte == b'\\') {
