@@ -42,18 +42,18 @@ These are from an Apple M1 Max with Rust 1.97.1, the better of two builds. `carg
 
 ## Run time
 
-What a server does for a request once it has the query: run it and write the response as JSON. One schema and the same requests with both libraries, in the `release` profile, with `serde_json` as the JSON engine of graphql-turbo and the features `dataloader`, `dynamic-schema` and `tokio` of both. Memory is the most that is allocated at once for the request:
+What a server does for a request once it has the query: run it and write the response as JSON. One schema and the same requests with both libraries, in the `release` profile, with sonic-rs as the JSON engine of graphql-turbo, as by default, and the features `dataloader`, `dynamic-schema` and `tokio` of both. Memory is the most that is allocated at once for the request:
 
 | Case | graphql-turbo | async-graphql 8.0.0-rc.5 | Times as long | Memory, graphql-turbo | Memory, async-graphql |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| The smallest query | 2.1 µs | 3.5 µs | 1.7 | 1.6 KiB | 4.0 KiB |
-| 100 objects | 10.2 µs | 217.5 µs | 21.4 | 11.9 KiB | 175.3 KiB |
-| A query of a real application, 19 kB of response | 128.8 µs | 453.9 µs | 3.5 | 58.7 KiB | 245.1 KiB |
-| A response of 1 MB | 0.56 ms | 17.81 ms | 31.8 | 1.0 MiB | 15.7 MiB |
-| A subscription of 100 events | 31.5 µs | 117.6 µs | 3.7 | 24.8 KiB | 38.9 KiB |
-| Building the schema | 31.9 µs | 59.0 µs | 1.8 | 57.0 KiB | 125.9 KiB |
+| The smallest query | 2.0 µs | 3.6 µs | 1.8 | 1.7 KiB | 4.0 KiB |
+| 100 objects | 10.6 µs | 222.9 µs | 21.0 | 11.9 KiB | 175.3 KiB |
+| A query of a real application, 19 kB of response | 128.4 µs | 455.7 µs | 3.5 | 59.0 KiB | 245.1 KiB |
+| A response of 1 MB | 0.58 ms | 17.84 ms | 30.9 | 1.0 MiB | 15.7 MiB |
+| A subscription of 100 events | 30.9 µs | 117.6 µs | 3.8 | 25.0 KiB | 38.9 KiB |
+| Building the schema | 32.4 µs | 63.4 µs | 2.0 | 57.1 KiB | 125.9 KiB |
 
-Behind axum on the same machine, with 16 clients, the query of a real application is answered 8,418 times a second, against 3,836, and the 100 objects 72,892 times, against 8,070.
+Behind axum on the same machine, with 16 clients, the query of a real application is answered 8,269 times a second, against 3,735, and the 100 objects 71,820 times, against 7,967.
 
 These are from the same Apple M1 Max, the best of five rounds. `cargo run --release` in `benches/versus` measures them again, and with `http` the requests over HTTP.
 
