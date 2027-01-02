@@ -10,10 +10,10 @@ name = "graphql-turbo-axum"
 readme = "README.md"
 exclude = ["/tests/", "/benches/", "/examples/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "2.1.0"
+version = "2.2.0"
 
 [features]
-default = ["serde_json"]
+default = ["serde_json", "sonic-rs"]
 serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
 # The answer to a query with `@defer` or `@stream` in parts.

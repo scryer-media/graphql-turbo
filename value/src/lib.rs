@@ -14,9 +14,18 @@
 ))]
 compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
 
+#[cfg(all(
+    feature = "json",
+    target_arch = "x86",
+    feature = "sonic-rs",
+    not(feature = "serde_json")
+))]
+compile_error!("enable the feature `serde_json`: sonic-rs has no code for x86 with 32 bits");
+
 #[cfg(not(feature = "bytes"))]
 mod binary;
 mod deserializer;
+mod document;
 #[cfg(feature = "json")]
 #[allow(unsafe_code)]
 mod escape;
@@ -52,6 +61,8 @@ pub use binary::Bytes;
 #[cfg(feature = "bytes")]
 pub use bytes::Bytes;
 pub use deserializer::{DeserializerError, from_value};
+#[doc(hidden)]
+pub use document::{BYTES_PER_VALUE, Document, Fields, Items, Kind, Node, Seen};
 pub use extensions::Extensions;
 use hash::IndexMap;
 #[doc(hidden)]

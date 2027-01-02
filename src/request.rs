@@ -7,9 +7,10 @@ use std::{
     sync::Arc,
 };
 
+use graphql_turbo_value::json::DocumentSeed;
 use serde_core::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{Error as _, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
+    de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor},
     ser::SerializeStruct,
 };
 
@@ -22,8 +23,8 @@ use crate::{
     Data, ErrorCode, Extensions, ParseRequestError, ServerError, ServerResult, UploadValue, Value,
     Variables,
     budget::{Batch, Peers},
+    error_code::wire_names,
     http::{Condition, ResponseFormat, Statuses},
-    members::read_members,
     parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
     persisted_queries::{Received, Sent},
     schema::IntrospectionMode,
@@ -135,36 +136,156 @@ impl Serialize for Request {
 
 impl<'de> Deserialize<'de> for Request {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(RequestVisitor)
+        ReadRequest(ReadVariables::IntoMap).deserialize(deserializer)
     }
 }
 
-struct RequestVisitor;
+wire_names! {
+    /// What a request is made of.
+    Member;
+    Query = "query",
+    OperationName = "operationName",
+    Variables = "variables",
+    Extensions = "extensions",
+}
 
-impl<'de> Visitor<'de> for RequestVisitor {
+/// Reads the variables of a request.
+#[derive(Clone, Copy)]
+pub(crate) enum ReadVariables<'a> {
+    /// Into a map, from a deserializer of any kind.
+    IntoMap,
+    /// From a text of JSON, for which the seed is made. They stay as they are read.
+    AsTheyAre(DocumentSeed<'a>),
+}
+
+impl ReadVariables<'_> {
+    /// How to read those that come after `name`, which is where it is in the text. To keep
+    /// none takes allocations, and to read them into an empty map takes none.
+    #[inline]
+    fn after(self, name: Option<&str>) -> Self {
+        match (self, name) {
+            (Self::AsTheyAre(seed), Some(name)) => {
+                seed.after(name).map_or(Self::IntoMap, Self::AsTheyAre)
+            }
+            _ => self,
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for ReadVariables<'_> {
+    type Value = Variables;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Variables, D::Error> {
+        match self {
+            Self::IntoMap => Variables::deserialize(deserializer),
+            Self::AsTheyAre(seed) => Variables::from_document(seed.deserialize(deserializer)?)
+                .ok_or_else(|| D::Error::custom("the variables are no object")),
+        }
+    }
+}
+
+/// Reads the name of a member. With it comes where the name is in the text, if it is there
+/// as it is.
+struct ReadMember;
+
+impl<'de> DeserializeSeed<'de> for ReadMember {
+    type Value = (Option<Member>, Option<&'de str>);
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_identifier(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ReadMember {
+    type Value = (Option<Member>, Option<&'de str>);
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a name")
+    }
+
+    fn visit_str<E>(self, name: &str) -> Result<Self::Value, E> {
+        Ok((Member::from_wire(name), None))
+    }
+
+    fn visit_borrowed_str<E>(self, name: &'de str) -> Result<Self::Value, E> {
+        Ok((Member::from_wire(name), Some(name)))
+    }
+}
+
+/// Reads a request.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadRequest<'a>(pub(crate) ReadVariables<'a>);
+
+impl ReadRequest<'_> {
+    /// For each of a list of requests.
+    fn of_many(self) -> Self {
+        Self(match self.0 {
+            ReadVariables::IntoMap => ReadVariables::IntoMap,
+            ReadVariables::AsTheyAre(seed) => ReadVariables::AsTheyAre(seed.of_many()),
+        })
+    }
+
+    /// Before anything of the same text is read that may be deep and is not the variables. See
+    /// [`DocumentSeed::check_depth`].
+    #[inline]
+    pub(crate) fn check_depth<E: Error>(&self) -> Result<(), E> {
+        match self.0 {
+            // That is up to what reads it.
+            ReadVariables::IntoMap => Ok(()),
+            ReadVariables::AsTheyAre(seed) => seed.check_depth(),
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for ReadRequest<'_> {
+    type Value = Request;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Request, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ReadRequest<'_> {
     type Value = Request;
 
     fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str("a request")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Request, A::Error> {
-        let fields = read_members!(MapAccessDeserializer::new(map), "a request", {
-            query = "query": Option<String>,
-            operation_name = "operationName": Option<String>,
-            variables = "variables": Variables,
-            extensions = "extensions": Received,
-        })?;
-        let query = fields.query.flatten();
-        let extensions = fields.extensions.unwrap_or_default();
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Request, A::Error> {
+        let mut query = None::<Option<String>>;
+        let mut operation_name = None::<Option<String>>;
+        let mut variables = None;
+        let mut extensions = None::<Received>;
+        while let Some((member, name)) = map.next_key_seed(ReadMember)? {
+            match member {
+                Some(Member::Query) if query.is_none() => query = Some(map.next_value()?),
+                Some(Member::OperationName) if operation_name.is_none() => {
+                    operation_name = Some(map.next_value()?);
+                }
+                Some(Member::Variables) if variables.is_none() => {
+                    variables = Some(map.next_value_seed(self.0.after(name))?);
+                }
+                Some(Member::Extensions) if extensions.is_none() => {
+                    self.check_depth()?;
+                    extensions = Some(map.next_value()?);
+                }
+                Some(twice) => return Err(A::Error::duplicate_field(twice.as_str())),
+                None => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        let query = query.flatten();
+        let extensions = extensions.unwrap_or_default();
         // An extension of the schema may know the query by something else, such as
         // its hash.
         if query.is_none() && extensions.is_empty() {
             return Err(A::Error::missing_field("query"));
         }
         let mut request = Request::new(query.unwrap_or_default());
-        request.operation_name = fields.operation_name.flatten();
-        request.variables = fields.variables.unwrap_or_default();
+        request.operation_name = operation_name.flatten();
+        request.variables = variables.unwrap_or_default();
         extensions.put_into(&mut request);
         Ok(request)
     }
@@ -659,6 +780,7 @@ impl<'de> Deserialize<'de> for BatchRequest {
         deserializer.deserialize_any(BatchVisitor {
             max: Some(usize::MAX),
             refusal: &mut None,
+            request: ReadRequest(ReadVariables::IntoMap),
         })
     }
 }
@@ -670,6 +792,7 @@ pub(crate) struct BatchVisitor<'a> {
     /// Why the list was refused. The error of a visitor is one of the JSON
     /// library, which has no place for it.
     pub(crate) refusal: &'a mut Option<ParseRequestError>,
+    pub(crate) request: ReadRequest<'a>,
 }
 
 impl<'de> Visitor<'de> for BatchVisitor<'_> {
@@ -680,7 +803,7 @@ impl<'de> Visitor<'de> for BatchVisitor<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<BatchRequest, A::Error> {
-        RequestVisitor.visit_map(map).map(BatchRequest::Single)
+        self.request.visit_map(map).map(BatchRequest::Single)
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<BatchRequest, A::Error> {
@@ -688,8 +811,9 @@ impl<'de> Visitor<'de> for BatchVisitor<'_> {
             *self.refusal = Some(ParseRequestError::UnsupportedBatch);
             return Err(A::Error::custom(""));
         };
+        let one = self.request.of_many();
         let mut requests = Vec::new();
-        while let Some(request) = list.next_element()? {
+        while let Some(request) = list.next_element_seed(one)? {
             if requests.len() == max {
                 *self.refusal = Some(ParseRequestError::BatchTooLarge(max));
                 return Err(A::Error::custom(""));

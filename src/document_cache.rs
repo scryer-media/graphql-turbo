@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use graphql_turbo_value::{ConstValue, Value};
+use graphql_turbo_value::{ConstValue, Node, Seen, Value};
 
 use crate::{
     ErrorCode, Name, Pos, Positioned, ServerError, Variables,
@@ -665,15 +665,23 @@ impl PreparedOperation {
     /// How many items a variable says. `None` if its value is something else.
     #[cfg(feature = "incremental-delivery")]
     pub(crate) fn count_of(&self, variables: &Variables, name: &Name) -> Option<usize> {
-        let value = variables.get(name).or_else(|| {
+        let value = variables.lent(name).or_else(|| {
             let default = &self.variable(name)?.node.default_value;
-            default.as_ref().map(|it| &it.node)
+            default.as_ref().map(|it| Node::from(&it.node))
         });
-        match value {
+        match value.map(Node::seen) {
             // Then the argument has its default.
             None => Some(0),
-            Some(ConstValue::Number(number)) => count_of(number),
-            Some(_) => None,
+            Some(Seen::Number(number)) => count_of(&number),
+            Some(
+                Seen::Null
+                | Seen::Boolean(_)
+                | Seen::String(_)
+                | Seen::Enum(_)
+                | Seen::List
+                | Seen::Object
+                | Seen::Opaque,
+            ) => None,
         }
     }
 
@@ -1003,10 +1011,17 @@ impl<'a> Conditions<'a> {
 
     /// The value of a variable. It is only looked at, as it is whatever the client sent.
     fn variable(&self, name: &Name) -> Given {
-        match self.variables.get(name) {
-            Some(ConstValue::Boolean(value)) => Given::Is(*value),
-            Some(ConstValue::Null) => Given::Null,
-            Some(_) => Given::Is(false),
+        match self.variables.lent(name).map(Node::seen) {
+            Some(Seen::Boolean(value)) => Given::Is(value),
+            Some(Seen::Null) => Given::Null,
+            Some(
+                Seen::Number(_)
+                | Seen::String(_)
+                | Seen::Enum(_)
+                | Seen::List
+                | Seen::Object
+                | Seen::Opaque,
+            ) => Given::Is(false),
             None => self.default(name).map_or(Given::Absent, Given::Is),
         }
     }

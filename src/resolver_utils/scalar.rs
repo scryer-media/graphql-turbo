@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+use graphql_turbo_value::Node;
+
 use crate::{
     Error, ErrorCode, InputValueError, InputValueResult, JsonWriter, Value,
+    registry::KnownScalar,
     resolver_utils::{Returned, Shown, View},
 };
 
@@ -55,6 +58,10 @@ pub trait ScalarType: Sized + Send {
     #[doc(hidden)]
     const SHOWN: Shown<Self> = Shown::BY_VIEW;
 
+    /// Which scalar of the library it is, if values of it are told without `check`.
+    #[doc(hidden)]
+    const KNOWN: Option<KnownScalar> = None;
+
     /// Parse a scalar value.
     fn parse(value: Value) -> InputValueResult<Self>;
 
@@ -65,6 +72,14 @@ pub trait ScalarType: Sized + Send {
     /// looking at the value is enough, or if only a part of it is kept.
     fn parse_ref(value: &Value) -> InputValueResult<Self> {
         Self::parse(value.clone())
+    }
+
+    /// Reads a value of a variable where it was read from JSON, for those that need no
+    /// [`Value`] for that. `None` leaves it to the others, which also say what is wrong.
+    #[doc(hidden)]
+    #[inline]
+    fn parse_node(_value: Node<'_>) -> Option<Self> {
+        None
     }
 
     /// Says why a value of a request is not one of the scalar, before anything

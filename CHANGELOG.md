@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0]
+
+### Changed
+
+- `sonic-rs` is a default feature of `graphql-turbo`, `graphql-turbo-axum`,
+  `graphql-turbo-actix-web` and `graphql-turbo-extras`, beside `serde_json`. With the default
+  features, JSON is read and written with sonic-rs. Responses are the same with both. The
+  build has sonic-rs and what it depends on. To keep `serde_json` as the one that reads and
+  writes, set `default-features = false` and name `resolvers` and `serde_json`.
+- On a target with 32 bits, `serde_json` reads and writes JSON when both features are on.
+  It was sonic-rs there too. With `sonic-rs` alone it is still sonic-rs.
+- The variables of a request that comes as JSON are read into one compact form, with
+  `serde_json` as with sonic-rs, and the check of the variables and the arguments of
+  resolvers read them from there. The values of the library are no longer made of them
+  first, which was most of the time that a request with large variables took before its
+  resolvers ran. With either library, a form of 331 KB that is sent to a mutation, with
+  2,000 input objects in it, took 1.77 ms from its bytes to the argument of the resolver and
+  takes 0.84 ms, on an Apple M1 Max. With sonic-rs, 9,000 input objects in 0.9 MB took
+  8.7 ms and take 4.0 ms, and 120,000 numbers in 1.2 MB took 4.1 ms and take 3.3 ms.
+  Nothing changes for a program: `Request::variables` is the same map, which is made when
+  something reads it, as a logger of variables, an input guard that is given the whole value
+  and a shared subscription do. A dynamic schema still gets values.
+- `Variables` is one pointer, where it was three. One that is not empty has its map in an
+  allocation of its own, which its clones share until one of them is changed.
+
+### Fixed
+
+- The feature `sonic-rs` beside `serde_json` compiles for x86 with 32 bits, where sonic-rs
+  has no code: `serde_json` reads and writes JSON there. `sonic-rs` alone is refused there
+  with a message that says so.
+
 ## [2.1.0]
 
 Four things can ask an application on 2.0.0 for a change. If you relied on the guard of one

@@ -6,14 +6,112 @@
 //! One pass counts the bytes that matter to any of the limits. Few texts have enough of
 //! them, and only those are looked at a byte at a time.
 
-use serde_core::de::{Deserialize, Visitor};
+use std::cell::Cell;
 
-use super::{Error, ErrorKind, MAX_DEPTH, Result, check, check_len};
-use crate::escape::Utf8;
+use serde_core::de::{self, Deserialize, DeserializeSeed, Deserializer, Visitor};
 
-/// A text of JSON that is within the limits. It may still not be JSON.
+use super::{Error, ErrorKind, MAX_DEPTH, Result, check, check_len, engine};
+use crate::{
+    Document,
+    document::fill::{self, Filling, Found},
+    escape::Utf8,
+};
+
+/// A text of JSON that is within the limits, but for how deep it is. That is found out when it
+/// is read. It may still not be JSON.
+pub struct Limited<'a> {
+    pub(super) text: &'a str,
+    /// How many starts of lists and objects it has, with those in strings. It can be no
+    /// deeper.
+    opens: usize,
+    /// What was found out of the lists and objects that are in a [`Document`] since it is
+    /// read: how many there are in all of them, and the deepest.
+    kept: Cell<Found>,
+    /// Whether it is known that the text is not too deep.
+    is_shallow: Cell<bool>,
+}
+
+/// Reads a value into a [`Document`].
 #[derive(Clone, Copy)]
-pub struct Limited<'a>(&'a str);
+pub struct DocumentSeed<'a> {
+    of: &'a Limited<'a>,
+    /// How much of the text is left where the value is, if that is known, and all of it
+    /// otherwise.
+    len: usize,
+    /// Whether it is for one value, which is most of the text then, or for many.
+    is_alone: bool,
+}
+
+impl<'a> DocumentSeed<'a> {
+    /// For one of many values.
+    #[must_use]
+    pub fn of_many(self) -> Self {
+        let is_alone = false;
+        Self { is_alone, ..self }
+    }
+
+    /// For the value of a member. `name` is that of the member, where it is in the text.
+    ///
+    /// It is `None` if the text shows that the value is `null` or an object without fields,
+    /// for which a [`Document`] is a waste. That is a hint: what is there still has to be
+    /// read.
+    #[must_use]
+    pub fn after(self, name: &str) -> Option<Self> {
+        let text = self.of.text;
+        let end = (name.as_ptr().addr())
+            .checked_sub(text.as_ptr().addr())
+            .and_then(|start| start.checked_add(name.len()));
+        let Some(after) = end.and_then(|end| text.as_bytes().get(end..)) else {
+            return Some(self);
+        };
+        let value = after
+            .strip_prefix(b"\"")
+            .and_then(|rest| rest.trim_ascii_start().strip_prefix(b":"))
+            .map(<[u8]>::trim_ascii_start);
+        let is_none = match value {
+            Some([b'{', fields @ ..]) => fields.trim_ascii_start().starts_with(b"}"),
+            Some(value) => value.starts_with(b"null"),
+            None => false,
+        };
+        let len = after.len();
+        (!is_none).then_some(Self { len, ..self })
+    }
+}
+
+impl DocumentSeed<'_> {
+    /// For what is read as anything else from the same text, before it is: what reads that
+    /// may go deeper than a [`Document`] is.
+    ///
+    /// # Errors
+    ///
+    /// If the text is too deep. What reads the text says so then.
+    #[inline]
+    pub fn check_depth<E: de::Error>(&self) -> std::result::Result<(), E> {
+        if self.of.is_too_deep() {
+            return Err(fill::too_deep());
+        }
+        Ok(())
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for DocumentSeed<'_> {
+    type Value = Document;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Document, D::Error> {
+        let filling = Filling::new(self.len, self.is_alone);
+        let (document, found) = fill::read(deserializer, filling)?;
+        let kept = self.of.kept.get();
+        self.of.kept.set(Found {
+            containers: kept.containers.saturating_add(found.containers),
+            depth: kept.depth.max(found.depth),
+        });
+        Ok(document)
+    }
+}
 
 /// Why a text is not read.
 #[derive(Debug)]
@@ -35,7 +133,7 @@ impl<'a> Limited<'a> {
         let mut bytes = Utf8::unasked(text.as_bytes());
         let marks = Marks::of(&mut bytes, max_values).ok_or(Refused::TooManyValues)?;
         marks.check(text.as_bytes()).map_err(Refused::Json)?;
-        Ok(Self(text))
+        Ok(Self::of(text, &marks))
     }
 
     /// [`Limited::new`] for bytes.
@@ -50,7 +148,7 @@ impl<'a> Limited<'a> {
             return Err(Refused::Json(Error::refused(json, 0, 0)));
         };
         marks.check(json).map_err(Refused::Json)?;
-        Ok(Self(text))
+        Ok(Self::of(text, &marks))
     }
 
     /// [`Limited::from_slice`] for a text that may have any number of values.
@@ -66,8 +164,51 @@ impl<'a> Limited<'a> {
         })
     }
 
-    pub(super) fn text(self) -> &'a str {
-        self.0
+    fn of(text: &'a str, marks: &Marks) -> Self {
+        Self {
+            text,
+            opens: marks.opens,
+            kept: Cell::default(),
+            is_shallow: Cell::new(marks.opens <= MAX_DEPTH),
+        }
+    }
+
+    /// For a value in the text that is kept as a [`Document`]. What reads the text with it is
+    /// for [`read_kept`](Self::read_kept).
+    #[must_use]
+    pub fn document_seed(&self) -> DocumentSeed<'_> {
+        DocumentSeed {
+            of: self,
+            len: self.text.len(),
+            is_alone: true,
+        }
+    }
+
+    /// Checks that the text is not too deep.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::TooDeep`], or what is wrong with the text before it is too deep.
+    pub fn check_depth(&self) -> Result<()> {
+        if self.is_too_deep() {
+            return Err(refused(self.text.as_bytes(), ErrorKind::TooDeep));
+        }
+        Ok(())
+    }
+
+    /// It is known how many lists and objects are kept, and how deep they are. In most texts
+    /// there are few others, which can be around them, and then nothing has to look at the
+    /// text for it.
+    fn is_too_deep(&self) -> bool {
+        if self.is_shallow.get() {
+            return false;
+        }
+        let kept = self.kept.get();
+        let others = self.opens.saturating_sub(kept.containers);
+        let is_shallow = others.saturating_add(kept.depth) <= MAX_DEPTH
+            || !check::is_too_deep(self.text.as_bytes());
+        self.is_shallow.set(is_shallow);
+        !is_shallow
     }
 
     /// Reads a value from the text.
@@ -75,8 +216,9 @@ impl<'a> Limited<'a> {
     /// # Errors
     ///
     /// Those of [`from_str`](super::from_str).
-    pub fn parse<T: Deserialize<'a>>(self) -> Result<T> {
-        super::read_text(self.0)
+    pub fn parse<T: Deserialize<'a>>(&self) -> Result<T> {
+        self.check_depth()?;
+        super::read_text(self.text)
     }
 
     /// Reads a JSON object or list with a visitor.
@@ -84,28 +226,54 @@ impl<'a> Limited<'a> {
     /// # Errors
     ///
     /// Those of [`from_str_with`](super::from_str_with).
-    pub fn read<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value> {
-        super::read_with(self.0, visitor)
+    pub fn read<V: Visitor<'a>>(&self, visitor: V) -> Result<V::Value> {
+        self.check_depth()?;
+        super::read_with(self.text, visitor)
     }
+
+    /// The same with a visitor that keeps what may be large in the text with the
+    /// [`document_seed`](Self::document_seed). How deep the text is comes out as it is read.
+    ///
+    /// # Errors
+    ///
+    /// As above. For an error of the visitor it may be that the text is too deep as well,
+    /// which [`check_depth`](Self::check_depth) tells.
+    pub fn read_kept<V: Visitor<'a>>(&self, visitor: V) -> Result<V::Value> {
+        // What was read before is the same text again.
+        self.kept.take();
+        let value = super::read_with(self.text, visitor)?;
+        self.check_depth()?;
+        Ok(value)
+    }
+}
+
+/// Goes through the text to find out how deep it is.
+#[inline(never)]
+fn check_depth(json: &[u8]) -> Result<()> {
+    if check::is_too_deep(json) {
+        return Err(refused(json, ErrorKind::TooDeep));
+    }
+    Ok(())
+}
+
+/// What comes first is what is wrong.
+#[cold]
+fn refused(json: &[u8], kind: ErrorKind) -> Error {
+    check(json).err().unwrap_or_else(|| Error::new(kind))
 }
 
 /// Refuses what one library would read and the other would not.
 pub(super) fn check_limits(json: &[u8]) -> Result<()> {
     // No text has that many values.
     match Marks::of(&mut Utf8::unasked(json), usize::MAX) {
-        Some(marks) => marks.check(json),
+        Some(marks) => {
+            marks.check(json)?;
+            match marks.opens > MAX_DEPTH {
+                true => check_depth(json),
+                false => Ok(()),
+            }
+        }
         None => Ok(()),
-    }
-}
-
-/// In what nothing reads, `sonic-rs` takes any four bytes for the digits.
-fn has_bad_escape(json: &[u8]) -> bool {
-    #[cfg(feature = "sonic-rs")]
-    return check::has_bad_escape(json);
-    #[cfg(not(feature = "sonic-rs"))]
-    {
-        let _ = json;
-        false
     }
 }
 
@@ -177,20 +345,14 @@ impl Marks {
         (!is_past).then_some(marks)
     }
 
-    /// Whether the text that these are of is within the limits.
+    /// Checks that the text which these are of is within the limits, but for how deep it is.
     #[inline]
     fn check(&self, json: &[u8]) -> Result<()> {
         check_len(json.len())?;
-        let kind = if self.opens > MAX_DEPTH && check::is_too_deep(json) {
-            ErrorKind::TooDeep
-        } else if self.has_unicode_escape && has_bad_escape(json) {
-            ErrorKind::Syntax
-        } else {
-            return Ok(());
-        };
-        // What comes first is what is wrong.
-        let err = check(json).err();
-        Err(err.unwrap_or_else(|| Error::new(kind)))
+        if self.has_unicode_escape && engine::has_bad_escape(json) {
+            return Err(refused(json, ErrorKind::Syntax));
+        }
+        Ok(())
     }
 
     /// `next` has the byte after each one of the block, of which there are at most
@@ -278,6 +440,33 @@ mod tests {
     }
 
     #[test]
+    fn a_member_without_a_value_to_keep_is_seen() {
+        let seen = |text: &str, name: std::ops::Range<usize>| {
+            let of = Limited::new(text, usize::MAX).unwrap();
+            of.document_seed().after(&text[name]).is_none()
+        };
+        for (value, expected) in [
+            ("{}", true),
+            (" { \n\t\r } ", true),
+            ("null", true),
+            (r#"{"b":1}"#, false),
+            ("[]", false),
+            ("0", false),
+            (r#""null""#, false),
+            (r#""{}""#, false),
+        ] {
+            assert_eq!(seen(&format!(r#"{{"a":{value}}}"#), 2..3), expected);
+            assert_eq!(seen(&format!(r#"{{"a" :{value}}}"#), 2..3), expected);
+        }
+        // A name at the end of the text, a part of a name, and one that is somewhere else.
+        assert!(!seen(r#"{"a"#, 2..3));
+        assert!(!seen(r#"{"ab":{}}"#, 2..3));
+        let text = Limited::new(r#"{"a":{}}"#, usize::MAX).unwrap();
+        assert!(text.document_seed().after(&"a".to_owned()).is_some());
+        assert!(text.document_seed().after("").is_some());
+    }
+
+    #[test]
     fn every_mark_is_counted_wherever_it_is() {
         let of = |json: &[u8]| {
             let marks = Marks::of(&mut Utf8::new(json), usize::MAX).unwrap();
@@ -324,9 +513,10 @@ mod tests {
             "[".repeat(MAX_DEPTH),
             "]".repeat(MAX_DEPTH)
         );
-        let Err(Refused::Json(err)) = Limited::new(&deep, 200) else {
-            panic!("it was not refused");
-        };
+        let err = Limited::new(&deep, 200)
+            .unwrap()
+            .parse::<crate::ConstValue>()
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::TooDeep);
         // Too many values are what is wrong, also if the text is too deep or no text.
         for (json, max) in [(deep.as_bytes(), 100), (b"[1,\xff]", 1)] {

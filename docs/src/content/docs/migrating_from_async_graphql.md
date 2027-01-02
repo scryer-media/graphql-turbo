@@ -44,7 +44,7 @@ All crates of a build that share types with your schema have to use the same pac
 
 **If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it has the types and `Schema::sdl`, but not introspection, `Schema::execute`, `Request` or anything else that executes a request, and it needs neither JSON library. The integrations with axum and actix-web turn it on.
 
-Only `resolvers` and `serde_json` are on by default. async-graphql also had `dynamic-schema`, `graphiql` and `tempfile` in its defaults.
+Only `resolvers`, `serde_json` and `sonic-rs` are on by default. async-graphql also had `dynamic-schema`, `graphiql` and `tempfile` in its defaults.
 
 | You used | Now |
 | --- | --- |
@@ -64,7 +64,7 @@ These are new:
 | `bytes` | The `Bytes` of the crate `bytes` as a scalar. On with `resolvers` |
 | `chrono-local` | The scalar for `chrono::DateTime<Local>`. On with `resolvers` and `chrono` |
 | `serde_json` | Reads and writes JSON with serde_json, and converts from and to its types. A default |
-| `sonic-rs` | Reads and writes JSON with sonic-rs, also if `serde_json` is on |
+| `sonic-rs` | Reads and writes JSON with sonic-rs, also if `serde_json` is on, except on targets with 32 bits. A default |
 | `hash-rapidhash` | Hashes with rapidhash in the tables of the library, in place of foldhash |
 | `hash-siphash` | Hashes with the hasher of the standard library, also if `hash-rapidhash` is on |
 | `incremental-delivery` | `@defer` and `@stream` for queries and mutations, in [responses in parts](http_requests.md#responses-in-parts) |

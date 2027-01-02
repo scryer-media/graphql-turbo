@@ -12,7 +12,7 @@ use std::{
 };
 
 use graphql_turbo_parser::types::ConstDirective;
-use graphql_turbo_value::{Value as InputValue, Variables};
+use graphql_turbo_value::{Node, Value as InputValue, Variables};
 
 mod data;
 mod flat;
@@ -1051,8 +1051,9 @@ impl QueryEnv {
             }
         }
         let values = into.values();
-        let variable = |name: &str, pos| self.var_value(values, name, pos);
-        argument.find_into(value, Some(self), &variable, into)
+        let variable: &FindVariable<'_, '_> =
+            &|name, pos, into| self.var_value(values, name, pos, into);
+        argument.find_into(value, Some(self), variable, into)
     }
 
     /// Counts the default of an argument that the query leaves out, before it is made. It
@@ -1072,11 +1073,21 @@ impl QueryEnv {
 
     /// The value of a variable, without looking whether there is to be one.
     #[inline]
-    pub(crate) fn value_of(&self, name: &str) -> Option<&Value> {
+    pub(crate) fn value_of(&self, name: &str) -> Option<Node<'_>> {
         let def = &self.prepared.variable(name)?.node;
         self.variables
-            .get(&def.name.node)
-            .or_else(|| def.default_value.as_ref().map(|value| &value.node))
+            .lent(&def.name.node)
+            .or_else(|| Some(Node::from(&def.default_value.as_ref()?.node)))
+    }
+
+    /// The same for one who keeps to where the value is, and needs a [`Value`]. If it is none
+    /// yet, the map of the variables is made for it.
+    pub(crate) fn whole_value_of(&self, name: &str) -> Option<&Value> {
+        let value = self.value_of(name)?.as_value();
+        value.or_else(|| {
+            let def = &self.prepared.variable(name)?.node;
+            self.variables.get(&def.name.node)
+        })
     }
 
     fn is_given(&self, arguments: &Arguments, name: &str) -> bool {
@@ -1096,13 +1107,14 @@ impl QueryEnv {
         }
     }
 
-    /// The value of a variable, `None` if the request leaves it out.
-    fn var_value(
-        &self,
+    /// See [`FindVariable`].
+    fn var_value<'v>(
+        &'v self,
         values: &Values<'_>,
         name: &str,
         pos: Pos,
-    ) -> Result<Option<(&Value, Charged)>, Box<ServerError>> {
+        into: &mut Source<'v>,
+    ) -> Result<Charged, Box<ServerError>> {
         let Some(def) = self.prepared.variable(name) else {
             return Err(Box::new(ServerError::coded(
                 ErrorCode::BadUserInput,
@@ -1115,12 +1127,13 @@ impl QueryEnv {
         // values.
         let value = self
             .variables
-            .get(&def.node.name.node)
-            .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
-        let Some(value) = value else {
-            return Ok(None);
-        };
-        values.lend(value, pos).map(Some)
+            .lent(&def.node.name.node)
+            .or_else(|| Some(Node::from(&def.node.default_value.as_ref()?.node)));
+        match value {
+            Some(value) => values.lend(value, pos, into),
+            // There is nothing to count.
+            None => Ok(Charged::ELSEWHERE),
+        }
     }
 
     #[inline]
@@ -1157,16 +1170,18 @@ impl QueryEnv {
         env: Option<&'v Self>,
     ) -> Result<(Source<'v>, Charged), Box<ServerError>> {
         let values = self.values(limits);
-        let variable = |name: &str, pos| self.var_value(&values, name, pos);
+        let variable: &FindVariable<'_, '_> =
+            &|name, pos, into| self.var_value(&values, name, pos, into);
         let mut from = Source::Absent;
-        let charged = read_input_value(value, pos, env, &values, &variable, &mut from)?;
+        let charged = read_input_value(value, pos, env, &values, variable, &mut from)?;
         Ok((from, charged))
     }
 }
 
-/// Finds the value of a variable and counts it, `None` for one that is left out.
+/// Finds the value of a variable, counts it and puts it where it is read. One that is left out
+/// stays absent there.
 pub(crate) type FindVariable<'a, 'v> =
-    dyn Fn(&str, Pos) -> Result<Option<(&'v Value, Charged)>, Box<ServerError>> + 'a;
+    dyn Fn(&str, Pos, &mut Source<'v>) -> Result<Charged, Box<ServerError>> + 'a;
 
 /// Counts what is written in a value, and copies it, `into` one that is absent. A variable
 /// is lent, and with an `env` a list or an object is not copied either.
@@ -1188,27 +1203,20 @@ fn read_input_value<'v>(
     };
     match value {
         // It counts what it reads.
-        InputValue::Variable(name) => Ok(match variable(name, pos)? {
-            Some((value, charged)) => {
-                *into = Source::Lent(value);
-                charged
-            }
-            // There is nothing to count.
-            None => Charged::ELSEWHERE,
-        }),
+        InputValue::Variable(name) => variable(name, pos, into),
         InputValue::Number(number) => {
             let charged = counted(1)?;
-            *into = Source::Owned(Value::Number(*number));
+            into.put(Source::Owned(Value::Number(*number)));
             Ok(charged)
         }
         InputValue::Boolean(value) => {
             let charged = counted(1)?;
-            *into = Source::Owned(Value::Boolean(*value));
+            into.put(Source::Owned(Value::Boolean(*value)));
             Ok(charged)
         }
         InputValue::String(text) => {
             let charged = counted(text_weight(text))?;
-            *into = Source::Owned(Value::String(text.clone()));
+            into.put(Source::Owned(Value::String(text.clone())));
             Ok(charged)
         }
         _ => read_other_value(value, pos, env, values, variable, into),
@@ -1232,9 +1240,14 @@ fn read_other_value<'v>(
         && let Some(env) = env
     {
         check_variables(value, pos, variable)?;
-        *into = Source::written(value, env);
+        into.put(Source::written(value, env));
     } else {
-        *into = Source::from(resolve_input_value(value, pos, variable, charged.part())?);
+        into.put(Source::from(resolve_input_value(
+            value,
+            pos,
+            variable,
+            charged.part(),
+        )?));
     }
     Ok(charged)
 }
@@ -1247,7 +1260,7 @@ fn check_variables(
     variable: &FindVariable<'_, '_>,
 ) -> Result<(), Box<ServerError>> {
     match value {
-        InputValue::Variable(name) => variable(name, pos).map(drop),
+        InputValue::Variable(name) => variable(name, pos, &mut Source::Absent).map(drop),
         InputValue::List(items) => items
             .iter()
             .try_for_each(|item| check_variables(item, pos, variable)),
@@ -1265,8 +1278,12 @@ pub(crate) fn copy_of_written(
     env: &QueryEnv,
     charged: Charged,
 ) -> Option<Value> {
-    let variable: &FindVariable<'_, '_> =
-        &|name, _| Ok(env.value_of(name).map(|value| (value, charged.part())));
+    let variable: &FindVariable<'_, '_> = &|name, _, into| {
+        if let Some(value) = env.value_of(name) {
+            into.put(Source::of_node(value));
+        }
+        Ok(charged.part())
+    };
     resolve_input_value(value, Pos::default(), variable, charged.part())
         .ok()
         .flatten()
@@ -1280,10 +1297,7 @@ pub(crate) fn resolve_input_value(
     charged: Charged,
 ) -> Result<Option<Value>, Box<ServerError>> {
     Ok(Some(match value {
-        InputValue::Variable(name) => {
-            let value = variable(name, pos)?;
-            return Ok(value.map(|(value, charged)| charged.copy(value)));
-        }
+        InputValue::Variable(name) => return copy_of_variable(name, pos, variable),
         InputValue::Null => Value::Null,
         InputValue::Number(value) => Value::Number(*value),
         InputValue::String(value) => Value::String(value.clone()),
@@ -1293,6 +1307,17 @@ pub(crate) fn resolve_input_value(
         InputValue::List(items) => resolve_input_list(items, pos, variable, charged)?,
         InputValue::Object(fields) => resolve_input_object(fields, pos, variable, charged)?,
     }))
+}
+
+#[inline(never)]
+fn copy_of_variable(
+    name: &str,
+    pos: Pos,
+    variable: &FindVariable<'_, '_>,
+) -> Result<Option<Value>, Box<ServerError>> {
+    let mut from = Source::Absent;
+    let charged = variable(name, pos, &mut from)?;
+    Ok(from.into_value(charged))
 }
 
 // These are apart from the scalars, which need no room for what they hold.

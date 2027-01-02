@@ -26,7 +26,7 @@ license = "MIT OR Apache-2.0"
 name = "graphql-turbo"
 readme = "README.md"
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "2.1.0"
+version = "2.2.0"
 
 [features]
 apollo_tracing = []
@@ -37,7 +37,7 @@ chrono-local = ["chrono", "chrono/clock"]
 chrono-tz = ["dep:chrono-tz"]
 dataloader = ["dep:futures-util", "dep:lru"]
 decimal = ["dep:rust_decimal"]
-default = ["resolvers", "serde_json"]
+default = ["resolvers", "serde_json", "sonic-rs"]
 log = ["dep:log"]
 jiff = ["dep:jiff"]
 # Accept multipart requests, which carry uploaded files.
@@ -216,11 +216,11 @@ members = [
 ]
 
 [workspace.dependencies]
-graphql-turbo = { path = ".", version = "2.1.0", default-features = false }
-graphql-turbo-codegen = { path = "codegen", version = "2.1.0" }
-graphql-turbo-derive = { path = "derive", version = "2.1.0", default-features = false }
-graphql-turbo-parser = { path = "parser", version = "2.1.0" }
-graphql-turbo-value = { path = "value", version = "2.1.0", default-features = false }
+graphql-turbo = { path = ".", version = "2.2.0", default-features = false }
+graphql-turbo-codegen = { path = "codegen", version = "2.2.0" }
+graphql-turbo-derive = { path = "derive", version = "2.2.0", default-features = false }
+graphql-turbo-parser = { path = "parser", version = "2.2.0" }
+graphql-turbo-value = { path = "value", version = "2.2.0", default-features = false }
 
 
 serde = { version = "1.0.197", default-features = false, features = ["std", "derive"] }

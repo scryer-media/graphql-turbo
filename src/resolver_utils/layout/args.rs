@@ -201,7 +201,8 @@ unsafe fn read_args<const ALL: bool>(
             None => {
                 // SAFETY: `of` is right, so there is room for it.
                 let error = unsafe { read_one(ops.get(), to.add(*offset), &mut value) };
-                value.discard();
+                value.free();
+                std::mem::forget(value);
                 error.map(|error| argument.refused(error))
             }
             err => err,

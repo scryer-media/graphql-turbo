@@ -119,6 +119,12 @@ impl Number {
         Self::from_f64(value)
     }
 
+    /// Whether it is the zero of [`visited_f64`](Self::visited_f64), which is an integer too.
+    #[cfg(feature = "serde_json")]
+    pub(crate) fn is_read_zero(&self) -> bool {
+        matches!(self.0, N::Zero)
+    }
+
     pub(crate) fn visit<'de, V: Visitor<'de>, E: serde_core::de::Error>(
         self,
         visitor: V,

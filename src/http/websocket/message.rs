@@ -10,7 +10,12 @@ use graphql_turbo_value::json::{self, Limited, Refused};
 use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use super::{Protocols, WsMessage};
-use crate::{Request, Response, ServerError, Value, error_code::wire_names, members::Named};
+use crate::{
+    Request, Response, ServerError, Value,
+    error_code::wire_names,
+    members::Named,
+    request::{ReadRequest, ReadVariables},
+};
 
 /// What came from the client.
 #[allow(
@@ -94,9 +99,10 @@ pub(super) enum ClientMessage {
 }
 
 /// Reads a message, whose type says what its payload is.
-struct Message {
+struct Message<'a> {
     /// The type, if the message was read before and the payload came first.
     ty: Option<MessageType>,
+    request: ReadRequest<'a>,
 }
 
 #[allow(
@@ -110,7 +116,7 @@ enum Read {
     Again(MessageType),
 }
 
-impl<'de> Visitor<'de> for Message {
+impl<'de> Visitor<'de> for Message<'_> {
     type Value = Read;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -131,14 +137,18 @@ impl<'de> Visitor<'de> for Message {
                     ty = Some(known);
                 }
                 // It may be one of a message that has none.
-                Some(Member::Id) if id.is_none() => id = Some(map.next_value::<Value>()?),
+                Some(Member::Id) if id.is_none() => {
+                    self.request.check_depth()?;
+                    id = Some(map.next_value::<Value>()?);
+                }
                 Some(Member::Payload) if !has_payload => {
                     has_payload = true;
                     match ty {
                         Some(MessageType::Start | MessageType::Subscribe) => {
-                            request = Some(map.next_value()?);
+                            request = Some(map.next_value_seed(self.request)?);
                         }
                         Some(MessageType::ConnectionInit | MessageType::Ping) => {
+                            self.request.check_depth()?;
                             value = map.next_value()?;
                         }
                         // Nothing reads that of another one.
@@ -225,9 +235,10 @@ wire_names! {
 
 impl ClientMessage {
     fn parse(message: Limited<'_>) -> json::Result<Self> {
+        let request = ReadRequest(ReadVariables::AsTheyAre(message.document_seed()));
         let mut ty = None;
         loop {
-            match message.read(Message { ty })? {
+            match message.read_kept(Message { ty, request })? {
                 Read::Message(message) => return Ok(message),
                 Read::Again(known) => ty = Some(known),
             }
@@ -417,6 +428,23 @@ mod tests {
                     value!({ "n": 18446744073709551615u64, "f": 1.5, "l": [null, -1] })
                 );
                 assert_eq!(request.extensions["x"], value!({ "y": true }));
+            }
+        }
+    }
+
+    #[test]
+    fn no_variables_are_read_in_any_order() {
+        for members in [
+            "",
+            r#","variables":{}"#,
+            r#","variables":null"#,
+            r#","variables" : { } "#,
+            r#","v\u0061riables":{}"#,
+        ] {
+            for text in orders(r#""subscribe""#, &format!(r#"{{"query":"q"{members}}}"#)) {
+                let (_, request) = request_of(&text).unwrap_or_else(|| panic!("{text}"));
+                assert_eq!(request.query, "q", "{text}");
+                assert_eq!(request.variables, Variables::default(), "{text}");
             }
         }
     }

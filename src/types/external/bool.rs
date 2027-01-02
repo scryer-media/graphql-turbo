@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+use graphql_turbo_value::Node;
+
 use crate::{
     InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
+    registry::KnownScalar,
     resolver_utils::{Returned, Shown, View},
 };
 
@@ -10,6 +13,8 @@ use crate::{
 #[Scalar(internal, name = "Boolean")]
 impl ScalarType for bool {
     const LOOKS: bool = true;
+
+    const KNOWN: Option<KnownScalar> = Some(KnownScalar::Boolean);
 
     const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
 
@@ -22,6 +27,11 @@ impl ScalarType for bool {
             Value::Boolean(n) => Ok(*n),
             _ => Err(InputValueError::expected_type(value.clone())),
         }
+    }
+
+    #[inline]
+    fn parse_node(value: Node<'_>) -> Option<Self> {
+        value.boolean()
     }
 
     fn to_value(&self) -> Value {

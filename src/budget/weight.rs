@@ -3,13 +3,12 @@
 
 //! How much an input value counts.
 
-use graphql_turbo_value::Value as InputValue;
+use graphql_turbo_value::{BYTES_PER_VALUE, Node, Value as InputValue};
 
 use crate::Value;
 
-/// How much memory a value stands for. A longer text counts more, and so does what is
-/// read into a Rust type that takes more.
-const BYTES_PER_VALUE: usize = 64;
+// `BYTES_PER_VALUE` is how much memory a value stands for. A longer text counts more, and so
+// does what is read into a Rust type that takes more.
 
 /// The most bytes of a Rust type that counts for nothing beyond the value that it is read
 /// from: it takes no more than that value does itself, which some features make larger.
@@ -86,6 +85,15 @@ pub(super) fn weight_of_items(value: &Value) -> usize {
         _ => {}
     }
     all
+}
+
+/// The same for the value of a variable, where it is. For one of a request this was added up
+/// when it was read.
+#[inline]
+pub(super) fn node_weight(node: Node<'_>) -> usize {
+    node.weight()
+        .or_else(|| node.as_value().map(weight))
+        .unwrap_or(1)
 }
 
 #[inline(always)]

@@ -688,7 +688,8 @@ fn check_variables(
             ..
         } = &definition.node;
         let (name, ty) = (&name.node, &var_type.node);
-        let (message, path, extensions) = match variables.get(name) {
+        let given = variables.lent(name);
+        let (message, path, extensions) = match given {
             None if ty.nullable || default_value.is_some() => continue,
             None => (
                 format!(
@@ -699,8 +700,8 @@ fn check_variables(
                 Vec::new(),
                 ErrorExtensionValues::default(),
             ),
-            Some(Value::Null) if ty.nullable => continue,
-            Some(Value::Null) => (
+            Some(value) if value.is_null() && ty.nullable => continue,
+            Some(value) if value.is_null() => (
                 format!(
                     "Variable \"${}\" of the type \"{}\" must not be null.",
                     crate::echo(name),
@@ -728,13 +729,19 @@ fn check_variables(
                     parent: None,
                     segment: QueryPathSegment::Name(name),
                 };
-                let input = Input::Variable(value);
                 let check = InputCheck {
                     registry,
                     rules,
                     values,
                 };
-                match is_valid_input_value(&check, None, ty, Some(named), input, root) {
+                let invalid = match value.as_value() {
+                    Some(value) => {
+                        let value = Input::Variable(value);
+                        is_valid_input_value(&check, None, ty, Some(named), value, root)
+                    }
+                    None => is_valid_input_value(&check, None, ty, Some(named), value, root),
+                };
+                match invalid {
                     Some(mut invalid) => {
                         if registry.is_secret_variable(document, name) {
                             invalid.hide_value();
@@ -895,6 +902,12 @@ pub(super) async fn prepare_request(
 ) -> PreparedRequest {
     if !extensions.is_empty() {
         extensions.prepare_request(request).await?;
+    }
+    // What reads the arguments for types that are made at run time tells apart the kinds of
+    // values that it is given, and has them as values.
+    #[cfg(feature = "dynamic-schema")]
+    if !schema_env.types.is_empty() {
+        request.variables.keep_values();
     }
     let origin = match checks.persisted.origin(
         request,

@@ -3,10 +3,12 @@
 
 use std::{borrow::Cow, mem::take};
 
+use graphql_turbo_value::Node;
+
 use crate::{
     InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Scalar,
     ScalarType, Value, registry,
-    registry::Registry,
+    registry::{KnownScalar, Registry},
     resolver_utils::{InputErrorParts, Returned, Shown, Shows, Source, Supplied, View, from_read},
 };
 
@@ -15,6 +17,8 @@ use crate::{
 /// represent free-form human-readable text.
 #[Scalar(internal)]
 impl ScalarType for String {
+    const KNOWN: Option<KnownScalar> = Some(KnownScalar::String);
+
     const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
 
     fn parse(value: Value) -> InputValueResult<Self> {
@@ -36,6 +40,11 @@ impl ScalarType for String {
             Value::String(_) => Ok(()),
             _ => Err(InputValueError::expected_type(value.clone())),
         }
+    }
+
+    #[inline]
+    fn parse_node(value: Node<'_>) -> Option<Self> {
+        value.text().map(str::to_owned)
     }
 
     fn to_value(&self) -> Value {
@@ -76,6 +85,7 @@ macro_rules! impl_input_string_for_smart_ptr {
                 match &mut value.from {
                     Source::Lent(Value::String(s)) => Ok(s.as_str().into()),
                     Source::Owned(Value::String(s)) => Ok(take(s).into()),
+                    Source::Json(node) if let Some(text) = node.text() => Ok(text.into()),
                     _ => Err(value.unexpected(<Self as InputType>::type_name())),
                 }
             }

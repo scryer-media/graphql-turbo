@@ -7,7 +7,7 @@ use std::{
     sync::LazyLock,
 };
 
-use graphql_turbo_value::Value;
+use graphql_turbo_value::{Node, Value};
 
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::Types;
@@ -16,7 +16,7 @@ use crate::{
     ErrorCode, ErrorExtensionValues, InputObjectType, InputType, Name, Pos, Positioned,
     ServerError, ServerResult, Variables,
     budget::{Charged, Steps, Values},
-    context::Argument,
+    context::{Argument, FindVariable},
     model::__DirectiveLocation,
     parser::{
         types::{
@@ -342,7 +342,7 @@ impl<'a> VisitorContext<'a> {
         definitions: &'v [Positioned<VariableDefinition>],
         name: &str,
         pos: Pos,
-    ) -> Result<Option<&'v crate::Value>, Box<ServerError>> {
+    ) -> Result<Option<Node<'v>>, Box<ServerError>> {
         let def = self
             .definitions
             .borrow_mut()
@@ -356,8 +356,8 @@ impl<'a> VisitorContext<'a> {
             })?;
         Ok(self
             .variables
-            .and_then(|variables| variables.get(&def.node.name.node))
-            .or_else(|| def.node.default_value.as_ref().map(|value| &value.node)))
+            .and_then(|variables| variables.lent(&def.node.name.node))
+            .or_else(|| Some(Node::from(&def.node.default_value.as_ref()?.node))))
     }
 
     #[doc(hidden)]
@@ -408,10 +408,11 @@ impl<'a> VisitorContext<'a> {
         field: &Field,
         others: &[&str],
     ) -> ServerResult<crate::Value> {
-        let variable = |name: &str, pos| {
-            let value = self.variable(variable_definitions, name, pos)?;
-            value.map(|value| self.values.lend(value, pos)).transpose()
-        };
+        let variable: &FindVariable<'_, '_> =
+            &|name, pos, into| match self.variable(variable_definitions, name, pos)? {
+                Some(value) => self.values.lend(value, pos, into),
+                None => Ok(Charged::ELSEWHERE),
+            };
         let mut all = IndexMap::default();
         for (name, value) in &field.arguments {
             // The first one of a name counts.
@@ -419,13 +420,7 @@ impl<'a> VisitorContext<'a> {
                 continue;
             }
             let mut value = Argument::default()
-                .find(
-                    Some(value),
-                    None,
-                    &variable,
-                    &self.values,
-                    self.limits.input,
-                )
+                .find(Some(value), None, variable, &self.values, self.limits.input)
                 .map_err(|err| *err)?;
             if let Some(value) = value.take() {
                 all.insert(name.node.clone(), value);
@@ -452,14 +447,15 @@ impl<'a> VisitorContext<'a> {
         name: &str,
         argument: &mut Argument,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
-        let variable = |name: &str, pos| {
-            let value = self.variable(variable_definitions, name, pos)?;
-            value.map(|value| self.values.lend(value, pos)).transpose()
-        };
+        let variable: &FindVariable<'_, '_> =
+            &|name, pos, into| match self.variable(variable_definitions, name, pos)? {
+                Some(value) => self.values.lend(value, pos, into),
+                None => Ok(Charged::ELSEWHERE),
+            };
         argument.find(
             self.written.borrow_mut().find(field, name),
             None,
-            &variable,
+            variable,
             &self.values,
             self.limits.input,
         )

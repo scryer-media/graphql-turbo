@@ -160,8 +160,8 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
 }
 
 /// Finds the value of a variable. No request has any here.
-pub(crate) type FindVariable<'a, 'v> =
-    dyn Fn(&str, Pos) -> Result<Option<(&'v Value, Charged)>, Box<ServerError>> + 'a;
+pub(crate) type FindVariable<'a, 'v> = dyn Fn(&str, Pos, &mut crate::resolver_utils::Source<'v>) -> Result<Charged, Box<ServerError>>
+    + 'a;
 
 /// Only a request has a literal with variables to resolve.
 pub(crate) const fn resolve_input_value(
@@ -178,7 +178,7 @@ pub(crate) const fn resolve_input_value(
 pub enum QueryEnv {}
 
 impl QueryEnv {
-    pub(crate) const fn value_of(&self, _name: &str) -> Option<&Value> {
+    pub(crate) const fn value_of(&self, _name: &str) -> Option<graphql_turbo_value::Node<'_>> {
         match *self {}
     }
 }

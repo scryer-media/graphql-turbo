@@ -2,11 +2,11 @@
 title: Cargo features
 ---
 
-The default features are `resolvers` and `serde_json`. This example adds batching on Tokio, the GraphiQL editor and support for the `uuid` crate.
+The default features are `resolvers`, `serde_json` and `sonic-rs`. This example adds batching on Tokio, the GraphiQL editor and support for the `uuid` crate.
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.1.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
+graphql-turbo = { version = "2.2.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
 ```
 
 ## Requests
@@ -61,15 +61,17 @@ New types are added for `time` and `jiff` only. The features for `chrono` and `c
 | Feature | |
 | --- | --- |
 | `serde_json` | Read and write JSON with `serde_json`, and convert from and to its types. On by default. |
-| `sonic-rs` | Read and write JSON with `sonic-rs`, also when `serde_json` is on. |
+| `sonic-rs` | Read and write JSON with `sonic-rs`, also when `serde_json` is on. On by default. |
 | `raw_value` | Write a `RawValue` of `serde_json` as it is. |
+
+With both on, `sonic-rs` reads and writes JSON on a target with 64 bits, and `serde_json` on one with 32 bits. `sonic-rs` has no code for x86 with 32 bits, where `serde_json` has to be on. To read and write with `serde_json` everywhere, turn the default features off and name `resolvers` and `serde_json`.
 
 To build without `serde_json`:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.1.0", default-features = false, features = ["resolvers", "sonic-rs"] }
-graphql-turbo-axum = { version = "2.1.0", default-features = false, features = ["sonic-rs"] }
+graphql-turbo = { version = "2.2.0", default-features = false, features = ["resolvers", "sonic-rs"] }
+graphql-turbo-axum = { version = "2.2.0", default-features = false, features = ["sonic-rs"] }
 ```
 
 ## Hash tables
@@ -80,6 +82,6 @@ The tables use `foldhash`. `hash-rapidhash` takes `rapidhash` for them, and `has
 
 | Crate | Features |
 | --- | --- |
-| `graphql-turbo-axum` | `serde_json` (default), `sonic-rs`, `incremental-delivery`, `ws` |
-| `graphql-turbo-actix-web` | `serde_json` (default), `sonic-rs`, `incremental-delivery`, `ws` |
-| `graphql-turbo-extras` | `email-address` and `serde_json` (default), `sonic-rs`, `opentelemetry` |
+| `graphql-turbo-axum` | `serde_json` and `sonic-rs` (default), `incremental-delivery`, `ws` |
+| `graphql-turbo-actix-web` | `serde_json` and `sonic-rs` (default), `incremental-delivery`, `ws` |
+| `graphql-turbo-extras` | `email-address`, `serde_json` and `sonic-rs` (default), `opentelemetry` |

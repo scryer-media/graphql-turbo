@@ -14,7 +14,7 @@ use std::{
     thread,
 };
 
-use futures_util::future::{BoxFuture, poll_fn};
+use futures_util::future::{BoxFuture, FutureExt, poll_fn};
 use graphql_turbo::{
     extensions::{Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo},
     *,
@@ -262,6 +262,41 @@ fn deep_arguments_of_deep_queries() {
         text.contains(&format!(r#"{{"levels":{levels}}}"#)),
         "{text}"
     );
+}
+
+/// Variables that come as JSON stay as they were read, however deep they are. They are read on
+/// a stack that is small for that.
+#[test]
+fn deep_variables_of_a_body() {
+    // For some levels, and for all that there can be.
+    let (small, large) = if cfg!(unoptimized) {
+        (256, 512)
+    } else {
+        (64, 256)
+    };
+    for (depth, kib) in [(7, small), (48, large), (JSON_DEPTH, large)] {
+        // The request and the variables are two of them.
+        let levels = depth - 2;
+        let body = format!(
+            r#"{{"query":"query($nest: Nest!) {{ levels(nest: $nest) }}","variables":{{"nest":{}{{}}{}}}}}"#,
+            r#"{"list":"#.repeat(levels - 1),
+            "}".repeat(levels - 1)
+        );
+        let read = move || {
+            let body = body.as_bytes();
+            let options = http::RequestOptions::default();
+            let batch = http::receive_batch_body(Some("application/json"), body, options);
+            let batch = batch.now_or_never().expect("all of it is there");
+            batch.unwrap().into_single().unwrap()
+        };
+        let thread = thread::Builder::new().stack_size(kib << 10);
+        let request = thread.spawn(read).unwrap().join().unwrap();
+        let is_kept = request.variables.lent("nest").unwrap().as_value().is_none();
+        assert!(is_kept, "{depth}");
+        let response = execute(2048, &schema(false), request);
+        assert_eq!(response.errors, [], "{depth}");
+        assert_eq!(response.data, value!({ "levels": levels }), "{depth}");
+    }
 }
 
 /// What comes later, with fragments and lists in each other.

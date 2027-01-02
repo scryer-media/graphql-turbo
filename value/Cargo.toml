@@ -2,7 +2,7 @@
 name = "graphql-turbo-value"
 readme = "../README.md"
 exclude = ["/tests/", "/benches/"]
-version = "2.1.0"
+version = "2.2.0"
 authors = ["sunli <scott_s829@163.com>", "Koxiaet", "The graphql-turbo authors"]
 edition = "2024"
 description = "GraphQL value for graphql-turbo"
@@ -27,6 +27,9 @@ zmij = "1.0"
 serde_json = { workspace = true, features = [
     "float_roundtrip",
 ], optional = true }
+
+# It has no code for x86 with 32 bits.
+[target.'cfg(not(target_arch = "x86"))'.dependencies]
 sonic-rs = { version = "0.5.12", optional = true }
 
 [dev-dependencies]

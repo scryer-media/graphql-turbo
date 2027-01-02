@@ -298,6 +298,28 @@ fn the_smallest_query_takes_four_allocations() {
 
 /// The text of a list is moved out once all items are in it, and nothing is made in its
 /// place. Each of the ten lists has an item that waits, so none is written at once.
+/// A body without variables is read with as little as one that does not name them.
+#[test]
+fn variables_that_are_not_there_take_nothing() {
+    let read = |members: &str| {
+        let body = format!(r#"{{"query":"{{ a }}"{members}}}"#);
+        let (allocations, bytes, request) = count(|| {
+            let body = http::receive_json(body.as_bytes());
+            body.now_or_never().unwrap().unwrap()
+        });
+        assert!(request.variables.is_empty());
+        (allocations, bytes)
+    };
+    let without = read("");
+    for members in [
+        r#","variables":{}"#,
+        r#","variables":null"#,
+        r#","variables": { }"#,
+    ] {
+        assert_eq!(read(members), without, "{members}");
+    }
+}
+
 #[test]
 fn a_list_that_waits_leaves_no_text_behind() {
     let schema = schema();

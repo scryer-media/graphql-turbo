@@ -54,10 +54,11 @@
 //!
 //! ## Crate features
 //!
-//! This crate offers the following features. Only `resolvers` and `serde_json` are
-//! activated by default. With `resolvers`, one of `serde_json` and `sonic-rs` has to
-//! be too; to build without `serde_json`, turn the default features off, and
-//! `resolvers` and `sonic-rs` on.
+//! This crate offers the following features. Only `resolvers`, `serde_json` and
+//! `sonic-rs` are activated by default. With `resolvers`, one of `serde_json` and
+//! `sonic-rs` has to be; to build without `serde_json`, turn the default features off,
+//! and `resolvers` and `sonic-rs` on. With both, sonic-rs reads and writes JSON, and
+//! `serde_json` does on a target with 32 bits.
 //!
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -86,7 +87,7 @@
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
 //! | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
 //! | **`shared-subscriptions`**     | Resolve the events of a subscription once for all [subscribers that ask for the same](shared_subscriptions/index.html).                                                                       |
-//! | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |
+//! | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated. Activated by default.                                                          |
 //! | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |
 //! | **`time`**                     | The dates, times and durations of the [`time` crate](https://github.com/time-rs/time), version 0.3.                                                                                           |
 //! | **`tokio`**                    | Provide the spawner and the timer for [`tokio`](https://crates.io/crates/tokio). The integration crates activate it.                                                                          |
@@ -282,6 +283,14 @@
     not(any(feature = "serde_json", feature = "sonic-rs"))
 ))]
 compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
+
+#[cfg(all(
+    feature = "resolvers",
+    target_arch = "x86",
+    feature = "sonic-rs",
+    not(feature = "serde_json")
+))]
+compile_error!("enable the feature `serde_json`: sonic-rs has no code for x86 with 32 bits");
 
 #[cfg(feature = "dataloader")]
 mod after_poll;
