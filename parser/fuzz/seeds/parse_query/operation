@@ -1,0 +1,4 @@
+query A($a: [Int!]! = [1, 2] @b, $c: In = {d: "e", f: null}) @g(h: $a) {
+  i: j(k: $c, l: -1.5e3, m: ENUM, n: true) { ...F ... on T @include(if: $x) { o } }
+}
+fragment F on T { p }

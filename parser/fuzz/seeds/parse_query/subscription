@@ -1,0 +1,1 @@
+subscription($a:ID){b(c:$a){__typename}}# the end

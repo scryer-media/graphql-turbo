@@ -12,7 +12,6 @@ graphql-turbo = { path = "../..", default-features = false, features = [
   "dynamic-schema",
   "multipart",
   "serde_json",
-  "sonic-rs",
   "tokio",
 ] }
 graphql-turbo-axum = { path = "../../integrations/axum" }

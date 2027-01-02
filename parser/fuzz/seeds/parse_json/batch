@@ -1,0 +1,1 @@
+[{"query":"{a}"},{"query":"{b}","variables":{}},{"query":"{c}","variables":null}]

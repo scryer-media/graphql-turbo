@@ -1,0 +1,4 @@
+extend schema @link(url: "a", import: ["@b"])
+extend type Q { c: Int }
+extend union U = D
+extend enum E { F }

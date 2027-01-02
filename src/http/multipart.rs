@@ -5,6 +5,7 @@
 use std::io;
 use std::{fmt, sync::Arc};
 
+use graphql_turbo_value::json::Reader;
 use serde_core::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
 use super::{MultipartOptions, RequestOptions, body::within, multipart_reader::MultipartReader};
@@ -230,6 +231,20 @@ fn take_paths(map: &mut FilesMap, name: &str) -> Result<Vec<String>, MultipartEr
 }
 
 fn read_map(body: &[u8], opts: &RequestOptions) -> Result<FilesMap, ParseRequestError> {
+    let entries = Entries {
+        opts: &opts.multipart,
+        refusal: &mut None,
+    };
+    if let Some(map) = Reader::new(body, opts.max_json_values).and_then(|body| body.read(entries)) {
+        return Ok(map);
+    }
+    read_map_or_say_why(body, opts)
+}
+
+/// Starts again to find out what is wrong with the map.
+#[cold]
+#[inline(never)]
+fn read_map_or_say_why(body: &[u8], opts: &RequestOptions) -> Result<FilesMap, ParseRequestError> {
     let invalid = |err| ParseRequestError::InvalidFilesMap(Box::new(err));
     let body = within(body, opts, invalid)?;
     // The error of a visitor is one of the JSON library, which has no place for
@@ -317,6 +332,47 @@ impl<'de> Visitor<'de> for Paths<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both ways to read the map are the same.
+    #[test]
+    fn the_map_of_the_files() {
+        let options = MultipartOptions::default()
+            .max_num_map_entries(2)
+            .max_num_map_paths(2);
+        let opts = RequestOptions::default()
+            .multipart(options)
+            .max_json_values(6);
+        for (json, expected) in [
+            ("{}", "{}"),
+            (
+                r#" { "0" : [ "variables.a" ] } "#,
+                r#"{"0": Some(["variables.a"])}"#,
+            ),
+            (r#"{"\u0030":["a\n","b"]}"#, r#"{"0": Some(["a\n", "b"])}"#),
+            (r#"{"0":["a"],"0":["b"]}"#, "DuplicateMapEntry"),
+            (r#"{"0":[],"1":[],"2":[]}"#, "TooManyMapEntries"),
+            (r#"{"0":["a","b","c"]}"#, "TooManyMapPaths"),
+            (r#"{"0":["a","b"],"1":["a","b"]}"#, "TooManyValues"),
+            ("[]", "InvalidFilesMap"),
+            (r#"{"0":"a"}"#, "InvalidFilesMap"),
+            (r#"{"0":[1]}"#, "InvalidFilesMap"),
+            (r#"{"0":["a"]"#, "InvalidFilesMap"),
+            (r#"{"0":["a"]} x"#, "InvalidFilesMap"),
+        ] {
+            let both =
+                [read_map, read_map_or_say_why].map(|read| match read(json.as_bytes(), &opts) {
+                    Ok(map) => format!("{map:?}"),
+                    Err(err) => format!("{err:?}"),
+                });
+            assert_eq!(both[0], both[1], "{json}");
+            assert!(both[0].contains(expected), "{json}: {}", both[0]);
+            assert_eq!(
+                read_map(json.as_bytes(), &opts).is_ok(),
+                expected.starts_with('{')
+            );
+        }
+    }
+
     #[cfg(feature = "tempfile")]
     use crate::types::FILE_BUFFER;
 

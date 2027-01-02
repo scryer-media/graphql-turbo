@@ -5,7 +5,7 @@
 //!
 //! It is flat: one list has all values in the order of the text, and one string has all texts.
 //! So what is made for a value does not grow with how many values are in it, and a question
-//! about one is a look at its place in the list. Each engine for JSON fills the same one.
+//! about one is a look at its place in the list. What reads JSON fills the same one.
 //!
 //! A [`ConstValue`] can be looked at in the same way: the default of a variable is one, and so
 //! are variables that a program sets.
@@ -158,9 +158,11 @@ impl Flat {
 /// A value that was read.
 #[doc(hidden)]
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 pub struct Document(Form);
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 enum Form {
     Value(ConstValue),
     #[cfg_attr(not(feature = "json"), allow(dead_code))]

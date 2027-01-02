@@ -1,0 +1,2 @@
+"\u0061"
+{"query":"subscription {a}","operationName":"A","extensions":{"b":{}}}

@@ -2,11 +2,11 @@
 title: Cargo features
 ---
 
-The default features are `resolvers`, `serde_json` and `sonic-rs`. This example adds batching on Tokio, the GraphiQL editor and support for the `uuid` crate.
+The default features are `resolvers` and `serde_json`. This example adds batching on Tokio, the GraphiQL editor and support for the `uuid` crate.
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.2.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
+graphql-turbo = { version = "2.3.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
 ```
 
 ## Requests
@@ -60,18 +60,20 @@ New types are added for `time` and `jiff` only. The features for `chrono` and `c
 
 | Feature | |
 | --- | --- |
-| `serde_json` | Read and write JSON with `serde_json`, and convert from and to its types. On by default. |
-| `sonic-rs` | Read and write JSON with `sonic-rs`, also when `serde_json` is on. On by default. |
+| `serde_json` | Read and write JSON, and convert from and to the types of `serde_json`. On by default, and `resolvers` needs it. |
+| `sonic-rs` | Deprecated: the same as `serde_json`. |
 | `raw_value` | Write a `RawValue` of `serde_json` as it is. |
 
-With both on, `sonic-rs` reads and writes JSON on a target with 64 bits, and `serde_json` on one with 32 bits. `sonic-rs` has no code for x86 with 32 bits, where `serde_json` has to be on. To read and write with `serde_json` everywhere, turn the default features off and name `resolvers` and `serde_json`.
+The library reads requests and writes responses itself. The crate `serde_json` reads and writes all other JSON, such as values of your own types, and says what is wrong with a request that is refused.
 
-To build without `serde_json`:
+The feature `sonic-rs` chose another crate for JSON. That crate is not used any more. The feature is kept for the builds that name it, and does nothing but turn `serde_json` on. It is still among the default features, which are the ones of 2.2.
+
+If you turn the default features off, name `resolvers` and `serde_json`:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.2.0", default-features = false, features = ["resolvers", "sonic-rs"] }
-graphql-turbo-axum = { version = "2.2.0", default-features = false, features = ["sonic-rs"] }
+graphql-turbo = { version = "2.3.0", default-features = false, features = ["resolvers", "serde_json"] }
+graphql-turbo-axum = { version = "2.3.0", default-features = false, features = ["serde_json"] }
 ```
 
 ## Hash tables
@@ -82,6 +84,6 @@ The tables use `foldhash`. `hash-rapidhash` takes `rapidhash` for them, and `has
 
 | Crate | Features |
 | --- | --- |
-| `graphql-turbo-axum` | `serde_json` and `sonic-rs` (default), `incremental-delivery`, `ws` |
-| `graphql-turbo-actix-web` | `serde_json` and `sonic-rs` (default), `incremental-delivery`, `ws` |
-| `graphql-turbo-extras` | `email-address`, `serde_json` and `sonic-rs` (default), `opentelemetry` |
+| `graphql-turbo-axum` | `serde_json` (default), `sonic-rs` (deprecated), `incremental-delivery`, `ws` |
+| `graphql-turbo-actix-web` | `serde_json` (default), `sonic-rs` (deprecated), `incremental-delivery`, `ws` |
+| `graphql-turbo-extras` | `email-address` and `serde_json` (default), `sonic-rs` (deprecated), `opentelemetry` |

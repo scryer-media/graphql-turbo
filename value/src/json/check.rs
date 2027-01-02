@@ -4,7 +4,7 @@
 //! Whether a text is JSON, and if not, what is wrong with it and where.
 //!
 //! This goes through the text a byte at a time, which is slower than what the
-//! JSON libraries do. It is for text that one of them refused, and for JSON
+//! the JSON library does. It is for text that the library refused, and for JSON
 //! that is kept as text.
 
 use super::{Error, ErrorKind, MAX_DEPTH, Result};

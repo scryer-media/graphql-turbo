@@ -125,7 +125,7 @@ The [README](https://github.com/scryer-media/graphql-turbo#crate-features) lists
 cargo xtask compile-bench features
 ```
 
-If only the server needs `sonic-rs`, enable it in the server crate. Check which features the exporter actually builds with `cargo tree --locked -e features -i graphql-turbo` in the export project.
+If only the server needs a feature, enable it in the server crate. Check which features the exporter actually builds with `cargo tree --locked -e features -i graphql-turbo` in the export project.
 
 ## Do not optimise the macros
 

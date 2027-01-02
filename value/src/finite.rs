@@ -16,8 +16,8 @@ use serde_core::{
 
 use crate::room;
 
-/// Whether every float in it is finite, and there is [`room`] for the JSON. The libraries
-/// write `null` for a float that is not, and write as much as there is. What a type fails
+/// Whether every float in it is finite, and there is [`room`] for the JSON. The library
+/// writes `null` for a float that is not, and writes as much as there is. What a type fails
 /// with itself is not for here: writing it fails too.
 pub(crate) fn can_be_written<T: Serialize + ?Sized>(value: &T) -> bool {
     !matches!(value.serialize(Finite), Err(Stop::NotFinite | Stop::NoRoom))
@@ -199,8 +199,8 @@ impl Serializer for Finite {
 
     #[inline]
     fn serialize_struct(self, name: &'static str, _len: usize) -> Seen<Self> {
-        // The text of a library's own number or JSON is written without quotes.
-        if name.starts_with("$serde_json::private::") || name.starts_with("$sonic_rs::") {
+        // The text of a number or of JSON of `serde_json` itself is written without quotes.
+        if name.starts_with("$serde_json::private::") {
             room::give_back(3);
         }
         Ok(self)

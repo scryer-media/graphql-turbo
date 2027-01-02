@@ -6,29 +6,17 @@
 //! The derive macros of serde would do this too. They bring `syn`, which all of a
 //! build has to wait for, and they are made for every format, where this is for JSON.
 
-#[cfg(any(
-    feature = "resolvers",
-    all(test, any(feature = "serde_json", feature = "sonic-rs"))
-))]
+#[cfg(any(feature = "resolvers", all(test, feature = "serde_json")))]
 use std::fmt::{self, Formatter};
 
-#[cfg(any(
-    feature = "resolvers",
-    all(test, any(feature = "serde_json", feature = "sonic-rs"))
-))]
+#[cfg(any(feature = "resolvers", all(test, feature = "serde_json")))]
 use serde_core::de::{Deserializer, Error, Visitor};
 
 /// A name that is one of these. `None` for another one.
-#[cfg(any(
-    feature = "resolvers",
-    all(test, any(feature = "serde_json", feature = "sonic-rs"))
-))]
+#[cfg(any(feature = "resolvers", all(test, feature = "serde_json")))]
 pub(crate) struct OneOf(pub(crate) &'static [&'static str]);
 
-#[cfg(any(
-    feature = "resolvers",
-    all(test, any(feature = "serde_json", feature = "sonic-rs"))
-))]
+#[cfg(any(feature = "resolvers", all(test, feature = "serde_json")))]
 impl<'de> serde_core::de::DeserializeSeed<'de> for OneOf {
     type Value = Option<&'static str>;
 
@@ -37,10 +25,7 @@ impl<'de> serde_core::de::DeserializeSeed<'de> for OneOf {
     }
 }
 
-#[cfg(any(
-    feature = "resolvers",
-    all(test, any(feature = "serde_json", feature = "sonic-rs"))
-))]
+#[cfg(any(feature = "resolvers", all(test, feature = "serde_json")))]
 impl Visitor<'_> for OneOf {
     type Value = Option<&'static str>;
 
@@ -82,10 +67,7 @@ impl<T> Visitor<'_> for Named<T> {
 /// Reads the members of an object into a struct of options, which are `None` for what
 /// is not there. Members with other names are left out, and one that is there twice is
 /// an error.
-#[cfg(any(
-    feature = "resolvers",
-    all(test, any(feature = "serde_json", feature = "sonic-rs"))
-))]
+#[cfg(any(feature = "resolvers", all(test, feature = "serde_json")))]
 macro_rules! read_members {
     ($deserializer:expr, $what:literal, { $($member:ident = $name:literal: $ty:ty),* $(,)? }) => {{
         struct Members {
@@ -158,8 +140,8 @@ macro_rules! transparent {
 }
 pub(crate) use transparent;
 
-// They read JSON, so they need an engine for it.
-#[cfg(all(test, any(feature = "serde_json", feature = "sonic-rs")))]
+// They read JSON, so they need the feature for it.
+#[cfg(all(test, feature = "serde_json"))]
 mod tests {
     use graphql_turbo_value::json;
     use serde_core::{Deserialize, Deserializer};

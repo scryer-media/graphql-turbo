@@ -120,9 +120,9 @@ pub(crate) enum Start<'a, K: EventKind> {
 pub(crate) enum Started<'a, K: EventKind> {
     Own(Messages<'a, K::Event<'a>>),
     /// Others may have them too. Whether it has its answers together with them is up to what
-    /// it asks for.
+    /// it asks for. In a box, as one that has its own events would hold room for it too.
     #[cfg(feature = "shared-subscriptions")]
-    Shared(SharedSource<K>),
+    Shared(Box<SharedSource<K>>),
 }
 
 /// A subscriber of a hub.
@@ -307,7 +307,7 @@ pub(crate) fn shared<'a, K: EventKind>(
 ) -> Result<Started<'a, K>, NotStarted> {
     match member.take_failure() {
         Some(err) => Err(NotStarted::Refused(err)),
-        None => Ok(Started::Shared(SharedSource { member, view })),
+        None => Ok(Started::Shared(Box::new(SharedSource { member, view }))),
     }
 }
 

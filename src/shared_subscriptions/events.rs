@@ -134,7 +134,10 @@ impl Entry {
     }
 
     fn slot(&mut self, group: u64) -> Option<&mut Slot> {
-        let slots = &mut self.slots;
+        Self::slot_of(&mut self.slots, group)
+    }
+
+    fn slot_of(slots: &mut [Slot], group: u64) -> Option<&mut Slot> {
         let at = slots.binary_search_by_key(&group, |slot| slot.group).ok()?;
         slots.get_mut(at)
     }
@@ -148,22 +151,22 @@ impl Entry {
     }
 
     /// What it comes to for a group. The first member to ask has it resolved by `start`, which
-    /// gets the number of the resolution, for [`Events::resolved`]. `asked` is that of the last
+    /// gets the event and the number of the resolution, for [`Events::resolved`]. `asked` is that of the last
     /// one of the topic.
     pub(super) fn resolution(
         &mut self,
         group: u64,
         asked: &mut u64,
-        start: impl FnOnce(u64) -> Option<Arc<Resolution>>,
+        start: impl FnOnce(&AnyEvent, u64) -> Option<Arc<Resolution>>,
     ) -> Option<Arc<Resolution>> {
-        let slot = self.slot(group)?;
+        let slot = Self::slot_of(&mut self.slots, group)?;
         if slot.resolution.is_none() {
             slot.resolution = if slot.known == Known::Panicked {
                 Some(Resolution::failed())
             } else {
                 *asked += 1;
                 slot.asked = *asked;
-                start(*asked)
+                start(&self.event, *asked)
             };
         }
         slot.resolution.clone()
@@ -945,7 +948,7 @@ mod tests {
             events.add(&ConflationKey::WHOLE_TOPIC, entry, &mut dropped);
             let mut ask = |events: &mut Events, number| {
                 let entry = events.get(0).unwrap();
-                let resolution = entry.resolution(1, &mut asked, |it| {
+                let resolution = entry.resolution(1, &mut asked, |_, it| {
                     assert_eq!(it, number);
                     Some(Resolution::failed())
                 });

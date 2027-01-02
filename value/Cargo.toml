@@ -2,7 +2,7 @@
 name = "graphql-turbo-value"
 readme = "../README.md"
 exclude = ["/tests/", "/benches/"]
-version = "2.2.0"
+version = "2.3.0"
 authors = ["sunli <scott_s829@163.com>", "Koxiaet", "The graphql-turbo authors"]
 edition = "2024"
 description = "GraphQL value for graphql-turbo"
@@ -19,7 +19,7 @@ indexmap.workspace = true
 # What indexmap hashes with as well.
 foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
 rapidhash = { version = "4.5.1", default-features = false, features = ["std"], optional = true }
-# The text of numbers. Both JSON libraries write them with these too.
+# The text of numbers. serde_json writes them with these too.
 itoa = "1.0"
 zmij = "1.0"
 
@@ -27,10 +27,6 @@ zmij = "1.0"
 serde_json = { workspace = true, features = [
     "float_roundtrip",
 ], optional = true }
-
-# It has no code for x86 with 32 bits.
-[target.'cfg(not(target_arch = "x86"))'.dependencies]
-sonic-rs = { version = "0.5.12", optional = true }
 
 [dev-dependencies]
 bytes = { workspace = true, features = ["serde"] }
@@ -42,18 +38,19 @@ default = ["bytes", "serde_json"]
 # Keep the bytes of `ConstValue::Binary` in the type of the crate `bytes`, and not
 # in one of this crate.
 bytes = ["dep:bytes"]
-# Read and write JSON with serde_json, unless `sonic-rs` is enabled too, and
-# convert from and to its types.
+# Read and write JSON, for which serde_json is built, and convert from and to its
+# types.
 serde_json = ["json", "dep:serde_json"]
-# Read and write JSON with sonic-rs.
-sonic-rs = ["json", "dep:sonic-rs"]
+# Deprecated: the same as `serde_json`. Nothing uses the crate sonic-rs any more, and the
+# name is kept for the builds that have it.
+sonic-rs = ["serde_json"]
 # What the hash tables hash with instead of foldhash: rapidhash, or SipHash of the
 # standard library, which is used if both are enabled.
 hash-rapidhash = ["dep:rapidhash"]
 hash-siphash = []
 # Keep a `serde_json::value::RawValue` as it is.
 raw_value = ["serde_json", "serde_json/raw_value"]
-# Not for use on its own: what needs either of the two libraries.
+# Not for use on its own: what reads and writes JSON. `serde_json` enables it.
 json = []
 # Not for use on its own: JSON text that several values have together, for the shared
 # subscriptions of graphql-turbo.

@@ -93,7 +93,7 @@ async fn values_that_are_kept() {
 }
 
 /// The values that a request has itself, which its size limits.
-#[cfg(any(feature = "serde_json", feature = "sonic-rs"))]
+#[cfg(feature = "serde_json")]
 #[test]
 fn values_that_are_read_from_json() {
     use graphql_turbo::json;

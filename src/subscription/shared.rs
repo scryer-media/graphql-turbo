@@ -7,12 +7,14 @@
 use std::{
     fmt::Write,
     future::{Future, poll_fn},
+    mem::take,
     pin::Pin,
     sync::{Arc, atomic::AtomicUsize},
+    task::{Context as TaskContext, Poll, ready},
 };
 
 use super::{
-    run::{MessageField, root_fields, root_name, told_of},
+    run::{MessageField, Running, root_fields, root_name, told_of},
     start::{EventKind, SharedSource},
 };
 use crate::{
@@ -27,10 +29,10 @@ use crate::{
     parser::types::{Field, Selection, VariableDefinition},
     registry::{MetaField, MetaTypeName},
     resolver_utils::{Told, pin},
-    response_stream::{send, send_made},
+    response_stream::{leave_made, send},
     shared_subscriptions::{
         self, AnyEvent, ConflationKey, DataFactory, Distinct, GroupKey, Member, Next, NotShared,
-        PerSubscriberCause, Resolve, ScopeValue, Skipped, Taken, Work,
+        PerSubscriberCause, Resolve, ScopeValue, Skipped, Taken, Wait, What, Work,
     },
     validation::Limits,
 };
@@ -354,71 +356,174 @@ impl<K: EventKind> GroupResolver<K> {
     }
 }
 
+/// A subscriber of a hub, with what it has until it ends. The fields are dropped in this order,
+/// see [`Running`].
+struct Subscriber<'a> {
+    step: Step,
+    distinct: Option<Distinct<Payload>>,
+    /// Most subscribers never need it.
+    own: Option<Box<Own<'a>>>,
+    member: Member,
+}
+
+/// What a subscriber has for the events that it does not only wait for.
+struct Own<'a> {
+    running: Running<'a>,
+    told: Told<'a>,
+}
+
+impl<'a> Own<'a> {
+    fn new(ctx: &'a Context<'a>) -> Box<Self> {
+        Box::new(Self {
+            running: Running::new(ctx.query_env),
+            told: told_of(ctx, root_name(ctx.schema_env)),
+        })
+    }
+}
+
+/// Where a subscriber is with an event that is resolved for its group, and that it has nothing
+/// to run for. It holds nothing meanwhile that a connection would have to count.
+///
+/// This is in the subscriber, as all of them are in the middle of an event at the same time. So
+/// each would need memory of its own for a future, which the thread has not enough of.
+#[derive(Default)]
+enum Step {
+    /// It waits for the next event.
+    #[default]
+    Next,
+    Answer {
+        wait: Wait<Payload>,
+        key: Option<ConflationKey>,
+    },
+    /// Another response was sent in the same poll, so this one is for the next.
+    Send(Arc<Payload>),
+}
+
+impl Subscriber<'_> {
+    /// Sends the answers that the group has. Returns what is not as simple: an event that it
+    /// resolves itself or that has no answer, an error, or any if an extension is to know of
+    /// it, which is if it is not plain. `None` once nothing is sent any more.
+    ///
+    /// Cancel-safe: what was taken is in here until it is sent or returned.
+    fn poll_next(&mut self, is_plain: bool, cx: &mut TaskContext<'_>) -> Poll<Option<Next>> {
+        loop {
+            match &mut self.step {
+                Step::Next => match ready!(self.member.poll_next(cx)) {
+                    Some(Next::Event(Taken {
+                        what: What::Answer(wait),
+                        key,
+                    })) if is_plain => self.step = Step::Answer { wait, key },
+                    next => return Poll::Ready(next),
+                },
+                Step::Answer { wait, key } => {
+                    let Some(payload) = ready!(Pin::new(wait).poll(cx)) else {
+                        // The error is made where the others are.
+                        let Step::Answer { wait, key } = take(&mut self.step) else {
+                            continue;
+                        };
+                        let what = What::Answer(wait);
+                        return Poll::Ready(Some(Next::Event(Taken { what, key })));
+                    };
+                    let key = key.take();
+                    self.step = Step::Next;
+                    if before(&mut self.distinct, &mut self.member).is_new(key.as_ref(), &payload) {
+                        self.step = Step::Send(payload);
+                    }
+                }
+                Step::Send(payload) => {
+                    let mut before = before(&mut self.distinct, &mut self.member);
+                    if leave_made(cx, || before.notice(payload.respond())) {
+                        // Whoever reads it has it now, so it is not kept until the next event.
+                        self.step = Step::Next;
+                    }
+                    return Poll::Pending;
+                }
+            }
+        }
+    }
+}
+
 /// Answers a subscriber of a hub, whose events are resolved for all of its group if it is in
 /// one.
 ///
 /// To drop it strands nobody: the others go on to wait for the task that resolves the event,
 /// which ends with the last of them.
-pub(super) async fn run_shared<K: EventKind>(
-    ctx: &Context<'_>,
-    env: &QueryEnv,
-    told: Told<'_>,
+// Not an `async fn`, which has its arguments twice: as they came, and as variables. There may
+// be a great many that wait, so nothing is in the state of this that few events need.
+pub(super) fn run_shared<'a, K: EventKind>(
+    ctx: &'a Context<'a>,
     source: SharedSource<K>,
-) {
+) -> impl Future<Output = ()> + Send + 'a {
     let SharedSource { mut member, view } = source;
     if may_share(ctx.schema_env, ctx.query_env, ctx.item).is_ok() {
         join::<K>(&mut member, view, ctx);
     }
-    // For the events that it resolves itself.
-    let (scope, make) = (member.scope().cloned(), member.data_factory());
-    let data = || match &scope {
-        Some(scope) => data_of(&**scope, make.as_ref()),
-        None => Data::default(),
+    let extensions = &ctx.query_env.extensions;
+    let mut subscriber = Subscriber {
+        step: Step::Next,
+        distinct: member.distinct(),
+        // Extensions are asked at the start what they are to be told.
+        own: (!extensions.is_empty()).then(|| Own::new(ctx)),
+        member,
     };
-    // Dropped last, see `Answering`.
-    let mut answering = env.room().is_some().then(|| env.answering());
-    let mut env = env.clone();
-    let mut distinct = member.distinct();
-    let is_plain = env.extensions.is_empty();
-    while let Some(mut next) = poll_fn(|cx| member.poll_next(cx)).await {
-        // This is most of them: there is an answer to wait for, and nothing else to run. It
-        // holds nothing meanwhile that a connection would have to count. If there is no answer,
-        // it goes on below, where the error is made.
-        if is_plain
-            && let Next::Event(taken) = &mut next
-            && let Some(resolution) = &mut taken.resolution
-            && let Some(payload) = resolution.await
-        {
-            let key = taken.key.take();
-            // The answer waits for whoever reads it, which is no reason to keep the event.
-            drop(next);
-            let mut before = ToldBefore {
-                distinct: distinct.as_mut(),
-                skipped: member.skipped(),
+    async move {
+        loop {
+            // The member has nothing after an error, so that is the last one.
+            let Some(answer) = begin::<K>(
+                poll_fn(|cx| subscriber.poll_next(ctx.query_env.extensions.is_empty(), cx)).await,
+                ctx,
+                view,
+                &mut subscriber,
+            ) else {
+                break;
             };
-            if before.is_new(key.as_ref(), &payload) {
-                drop(key);
-                send_made(payload, |payload| before.notice(payload.respond())).await;
-            }
-            continue;
+            answer.await;
         }
-        let is_last = matches!(next, Next::Failed(_));
-        env.start_event();
-        let mut respond = {
-            let env = &env;
-            let field = MessageField { ctx, env, told };
-            let before = ToldBefore {
-                distinct: distinct.as_mut(),
-                skipped: member.skipped(),
-            };
-            pin(field.respond_shared::<K>(next, view, &data, before))
+    }
+}
+
+/// Begins to answer what [`Subscriber::poll_next`] returned. `None` if that was the end.
+fn begin<'e, 'a: 'e, K: EventKind>(
+    next: Option<Next>,
+    ctx: &'a Context<'a>,
+    view: K::View,
+    subscriber: &'e mut Subscriber<'a>,
+) -> Option<impl Future<Output = ()> + Send + 'e> {
+    let next = next?;
+    // In memory that the thread uses again, for the time of one response.
+    Some(pin(answer::<K>(ctx, view, subscriber, next)))
+}
+
+/// Answers an event for which there is more to do than to wait for the answer of the group.
+fn answer<'e, 'a: 'e, K: EventKind>(
+    ctx: &'a Context<'a>,
+    view: K::View,
+    subscriber: &'e mut Subscriber<'a>,
+    next: Next,
+) -> impl Future<Output = ()> + Send + 'e {
+    let Subscriber {
+        distinct,
+        own,
+        member,
+        ..
+    } = subscriber;
+    let Own { running, told } = &mut **own.get_or_insert_with(|| Own::new(ctx));
+    let (Running { env, answering }, told) = (running, *told);
+    env.start_event();
+    async move {
+        // For an event that it resolves itself.
+        let (scope, make) = (member.scope().cloned(), member.data_factory());
+        let data = || match &scope {
+            Some(scope) => data_of(&**scope, make.as_ref()),
+            None => Data::default(),
         };
-        match &mut answering {
-            Some(answering) => answering.run(&env, Pin::new(&mut respond)).await,
+        let env = &*env;
+        let field = MessageField { ctx, env, told };
+        let before = before(distinct, member);
+        let mut respond = pin(field.respond_shared::<K>(next, view, &data, before));
+        match answering {
+            Some(answering) => answering.run(env, Pin::new(&mut respond)).await,
             None => (&mut respond).await,
-        }
-        if is_last {
-            break;
         }
     }
 }
@@ -427,6 +532,16 @@ pub(super) async fn run_shared<K: EventKind>(
 struct ToldBefore<'a> {
     distinct: Option<&'a mut Distinct<Payload>>,
     skipped: Option<&'a mut Skipped>,
+}
+
+fn before<'e>(
+    distinct: &'e mut Option<Distinct<Payload>>,
+    member: &'e mut Member,
+) -> ToldBefore<'e> {
+    ToldBefore {
+        distinct: distinct.as_mut(),
+        skipped: member.skipped(),
+    }
 }
 
 impl ToldBefore<'_> {
@@ -527,26 +642,30 @@ impl MessageField<'_> {
         execute_data: Option<Data>,
         resolved: &mut Option<Arc<Payload>>,
     ) -> Response {
-        let Taken {
-            event, resolution, ..
-        } = match next {
-            Next::Event(taken) => taken,
+        let event = match next {
             Next::Failed(err) => return self.failed(err),
+            Next::Event(Taken {
+                what: What::Answer(wait),
+                ..
+            }) => {
+                // It is not resolved again here. What the resolvers did before a panic would be
+                // done once more for each member, only to panic again.
+                let Some(payload) = wait.await else {
+                    return self.failed(Error::coded(
+                        ErrorCode::SharedEventFailed,
+                        "The event could not be resolved.",
+                    ));
+                };
+                let response = payload.respond();
+                self.env.finish_shared(&payload.counters);
+                *resolved = Some(payload);
+                return response;
+            }
+            Next::Event(Taken {
+                what: What::Event(event),
+                ..
+            }) => event,
         };
-        if let Some(resolution) = resolution {
-            // It is not resolved again here. What the resolvers did before a panic would be done
-            // once more for each member, only to panic again.
-            let Some(payload) = resolution.await else {
-                return self.failed(Error::coded(
-                    ErrorCode::SharedEventFailed,
-                    "The event could not be resolved.",
-                ));
-            };
-            let response = payload.respond();
-            self.env.finish_shared(&payload.counters);
-            *resolved = Some(payload);
-            return response;
-        }
         // What the members of a group see is there here too, with the data of the request behind
         // it, which guards need.
         let mut data = own_data();

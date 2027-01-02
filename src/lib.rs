@@ -54,11 +54,10 @@
 //!
 //! ## Crate features
 //!
-//! This crate offers the following features. Only `resolvers`, `serde_json` and
-//! `sonic-rs` are activated by default. With `resolvers`, one of `serde_json` and
-//! `sonic-rs` has to be; to build without `serde_json`, turn the default features off,
-//! and `resolvers` and `sonic-rs` on. With both, sonic-rs reads and writes JSON, and
-//! `serde_json` does on a target with 32 bits.
+//! This crate offers the following features. Only `resolvers` and
+//! `serde_json` are activated by default, and `resolvers` needs `serde_json`. Requests are
+//! read and responses are written by this library itself. The crate `serde_json` reads and
+//! writes all other JSON.
 //!
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -85,9 +84,9 @@
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
 //! | **`resolvers`**                | Compile the resolvers, and all else that executes a request. Activated by default. A build without it only [writes the schema to a file](#writing-the-schema-to-a-file).                      |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
-//! | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
+//! | **`serde_json`**               | Read and write JSON, with [`serde_json`](https://crates.io/crates/serde_json) for what is no request or response, and convert from and to its types. Activated by default.                    |
 //! | **`shared-subscriptions`**     | Resolve the events of a subscription once for all [subscribers that ask for the same](shared_subscriptions/index.html).                                                                       |
-//! | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated. Activated by default.                                                          |
+//! | **`sonic-rs`**                 | Deprecated: the same as `serde_json`. The crate `sonic-rs` is not used any more.                                                                                                              |
 //! | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |
 //! | **`time`**                     | The dates, times and durations of the [`time` crate](https://github.com/time-rs/time), version 0.3.                                                                                           |
 //! | **`tokio`**                    | Provide the spawner and the timer for [`tokio`](https://crates.io/crates/tokio). The integration crates activate it.                                                                          |
@@ -121,8 +120,8 @@
 //! Give your crate a feature of the same name, which the export does without. The
 //! crates that only resolvers use can be optional, and are not built then either. A
 //! feature of this crate that only a server needs, such as `tempfile`, goes with
-//! `resolvers` as well. So does the one for JSON, `serde_json` or `sonic-rs`, which the
-//! schema does not need:
+//! `resolvers` as well. So does the one for JSON, `serde_json`, which the schema
+//! does not need:
 //!
 //! ```toml
 //! [features]
@@ -278,19 +277,8 @@
 #![deny(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-#[cfg(all(
-    feature = "resolvers",
-    not(any(feature = "serde_json", feature = "sonic-rs"))
-))]
-compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
-
-#[cfg(all(
-    feature = "resolvers",
-    target_arch = "x86",
-    feature = "sonic-rs",
-    not(feature = "serde_json")
-))]
-compile_error!("enable the feature `serde_json`: sonic-rs has no code for x86 with 32 bits");
+#[cfg(all(feature = "resolvers", not(feature = "serde_json")))]
+compile_error!("enable the feature `serde_json`: it has to read and write JSON");
 
 #[cfg(feature = "dataloader")]
 mod after_poll;
@@ -442,7 +430,7 @@ pub use graphql_turbo_value::{
     ConstValue, ConstValue as Value, DeserializerError, Extensions, Name, Number, ParseNumberError,
     SerializerError, Variables, from_value, hash, to_value, value,
 };
-#[cfg(any(feature = "serde_json", feature = "sonic-rs"))]
+#[cfg(feature = "serde_json")]
 pub use graphql_turbo_value::{Rendered, json};
 #[doc(no_inline)]
 pub use guard::{Guard, GuardExt};

@@ -781,6 +781,71 @@ mod tests {
         ));
     }
 
+    /// One that is dropped in the middle of an event has no part any more when its stream goes.
+    #[test]
+    fn what_is_dropped_gives_its_part_back_before_its_stream() {
+        use crate::{EmptyMutation, Request, Schema, budget::Peers};
+
+        struct Query;
+
+        #[crate::Object(internal)]
+        impl Query {
+            async fn value(&self) -> i32 {
+                1
+            }
+        }
+
+        struct Event;
+
+        #[crate::Object(internal)]
+        impl Event {
+            async fn never(&self) -> i32 {
+                std::future::pending().await
+            }
+        }
+
+        type Seen = Arc<Mutex<Vec<(usize, usize, bool)>>>;
+
+        struct Source(Arc<Connection>, Seen);
+
+        impl Drop for Source {
+            fn drop(&mut self) {
+                lock(&self.1).push(self.0.now());
+            }
+        }
+
+        struct Events(Arc<Connection>, Seen);
+
+        #[crate::Subscription(internal)]
+        impl Events {
+            async fn events(&self) -> impl futures_util::Stream<Item = Event> {
+                let source = Source(self.0.clone(), self.1.clone());
+                let mut event = Some(Event);
+                stream::poll_fn(move |_| {
+                    let _ = &source;
+                    event
+                        .take()
+                        .map_or(Poll::Pending, |event| Poll::Ready(Some(event)))
+                })
+            }
+        }
+
+        let operations = Operations::new();
+        let connection = operations.connection.clone();
+        let seen = Seen::default();
+        let events = Events(connection.clone(), seen.clone());
+        let schema = Schema::new(Query, EmptyMutation, events).unwrap();
+        let room = operations.room(sized(1), 10, usize::MAX);
+        let mut request = Request::new("subscription { events { a: never b: never } }");
+        request.peers = Some(Arc::new(Peers::Connection(room)));
+        let mut responses = schema.execute_stream(request).boxed();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(responses.poll_next_unpin(&mut cx).is_pending());
+        assert!(connection.now().0 > 0);
+        drop(responses);
+        assert_eq!(*lock(&seen), [(0, 0, false)]);
+    }
+
     /// The part of an operation that resolves several events at once is that of all of them,
     /// also of those that are done and wait for one before them.
     #[test]

@@ -1,0 +1,1 @@
+query IntrospectionQuery { __schema { queryType { name } types { kind name fields(includeDeprecated: true) { name args { name type { ofType { name } } } } } } }

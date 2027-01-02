@@ -16,10 +16,11 @@ use indexmap::map::Entry;
 use super::ahead::respond_ahead;
 #[cfg(feature = "shared-subscriptions")]
 use super::shared::run_shared;
-use super::start::{EventKind, Message, NotStarted, RootSubscription, Start, Started};
+use super::start::{EventKind, Message, Messages, NotStarted, RootSubscription, Start, Started};
 use crate::{
     Context, ContextSelectionSet, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, Response, SchemaEnv, ServerError, ServerResult, Value,
+    budget::connection::Answering,
     context::QueryEnv,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -127,46 +128,99 @@ fn run_field<'a, K: EventKind>(
             segment: QueryPathSegment::Name(&field.node.response_key().node),
         };
         let ctx = env.create_context(schema_env, Some(path), &*field, None);
-        let mut messages = {
-            let started = pin(root.subscribe(&ctx).started(&ctx)).await;
-            match started {
-                Ok(Started::Own(messages)) => messages,
-                #[cfg(feature = "shared-subscriptions")]
-                Ok(Started::Shared(source)) => {
-                    let told = told_of(&ctx, root_name(schema_env));
-                    return pin(run_shared::<K>(&ctx, env, told, source)).await;
-                }
-                Err(err) => {
-                    // There is no stream, so this is the only response.
-                    let send = pin(async {
-                        let response = Response::from_request_errors(vec![err]);
-                        send(response).await;
-                    });
-                    return send.await;
+        // Each of these is there for as long as the subscription. So only one of them is waited
+        // for, in one place, and the state has room for the largest and not for all.
+        let rest = match pin(root.subscribe(&ctx).started(&ctx)).await {
+            Ok(Started::Own(messages)) => {
+                let told = told_of(&ctx, root_name(schema_env));
+                let at_once = schema_env.events_at_once;
+                if at_once > 1 {
+                    Either::Right(pin(respond_ahead::<K>(&ctx, env, told, messages, at_once)))
+                } else {
+                    Either::Left(own(run_own::<K>(&ctx, env, told, messages)))
                 }
             }
+            #[cfg(feature = "shared-subscriptions")]
+            Ok(Started::Shared(source)) => {
+                Either::Left(Either::Right(run_shared::<K>(&ctx, *source)))
+            }
+            // There is no stream, so this is the only response.
+            Err(err) => Either::Right(pin(async {
+                let response = Response::from_request_errors(vec![err]);
+                send(response).await;
+            })),
         };
-        let at_once = schema_env.events_at_once;
-        if at_once > 1 {
-            let told = told_of(&ctx, root_name(schema_env));
-            return pin(respond_ahead::<K>(&ctx, env, told, messages, at_once)).await;
+        rest.await;
+    }
+}
+
+/// For a subscriber with events of its own, beside one of a hub.
+#[cfg(feature = "shared-subscriptions")]
+const fn own<O, S>(run: O) -> Either<O, S> {
+    Either::Left(run)
+}
+
+/// There is no other one.
+#[cfg(not(feature = "shared-subscriptions"))]
+const fn own<O>(run: O) -> O {
+    run
+}
+
+/// What a subscriber has for its answers.
+///
+/// The fields are dropped in this order. Nothing of an answer may be there when `answering` is
+/// dropped, see [`Answering`], so that comes after `env`. Whoever makes an answer borrows this,
+/// and is gone before.
+pub(super) struct Running<'a> {
+    /// With the answer to the event that is resolved.
+    pub(super) env: QueryEnv,
+    /// For a request of a WebSocket connection.
+    pub(super) answering: Option<Answering<'a>>,
+}
+
+impl<'a> Running<'a> {
+    pub(super) fn new(env: &'a QueryEnv) -> Self {
+        Self {
+            env: env.clone(),
+            answering: env.room().is_some().then(|| env.answering()),
         }
-        let mut answering = env.room().is_some().then(|| env.answering());
-        let mut env = env.clone();
-        let told = told_of(&ctx, root_name(schema_env));
+    }
+}
+
+/// A subscriber with events of its own, with what it has until it ends. The fields are dropped
+/// in this order. Code that has it in an `async` block uses all of it, as `&mut`, so that the
+/// block has it as one value and not its fields.
+struct Own<'a, M> {
+    running: Running<'a>,
+    messages: M,
+}
+
+/// Answers a subscriber that has its events for itself, one after the other.
+// Not an `async fn`, as above.
+fn run_own<'a, K: EventKind>(
+    ctx: &'a Context<'a>,
+    env: &'a QueryEnv,
+    told: Told<'a>,
+    messages: Messages<'a, K::Event<'a>>,
+) -> impl Future<Output = ()> + Send + 'a {
+    let mut own = Own {
+        running: Running::new(env),
+        messages,
+    };
+    async move {
+        let own = &mut own;
         loop {
-            let Some(Message { is_last, value }) = messages.next().await else {
+            let Some(Message { is_last, value }) = own.messages.next().await else {
                 break;
             };
+            let Running { env, answering } = &mut own.running;
             env.start_event();
-            let mut respond = {
-                let (ctx, env) = (&ctx, &env);
-                let field = MessageField { ctx, env, told };
-                // In memory that the thread uses again, for the time of one response.
-                pin(field.respond::<K>(value))
-            };
-            match &mut answering {
-                Some(answering) => answering.run(&env, Pin::new(&mut respond)).await,
+            let env = &*env;
+            let field = MessageField { ctx, env, told };
+            // In memory that the thread uses again, for the time of one response.
+            let mut respond = pin(field.respond::<K>(value));
+            match answering {
+                Some(answering) => answering.run(env, Pin::new(&mut respond)).await,
                 None => (&mut respond).await,
             }
             if is_last {
@@ -399,4 +453,91 @@ fn object(key: &Name, value: Value) -> Value {
     out.put(value);
     out.raw("}");
     out.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::pending,
+        pin::pin,
+        sync::{Arc, Mutex},
+        task::{Context as TaskContext, Poll, Waker},
+    };
+
+    use futures_util::FutureExt;
+
+    use super::{Own, Running};
+    use crate::{
+        Context, EmptyMutation, EmptySubscription, Request, Schema,
+        budget::connection::{Answering, Connection, Operation},
+        context::QueryEnv,
+    };
+
+    /// Notes how many wait of the connection when it is dropped.
+    struct Probe {
+        name: &'static str,
+        connection: Arc<Connection>,
+        dropped: Arc<Mutex<Vec<(&'static str, usize)>>>,
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let (waiting, ..) = self.connection.now();
+            self.dropped.lock().unwrap().push((self.name, waiting));
+        }
+    }
+
+    struct Query(Arc<Mutex<Option<QueryEnv>>>);
+
+    #[crate::Object(internal)]
+    impl Query {
+        async fn keep(&self, ctx: &Context<'_>) -> bool {
+            *self.0.lock().unwrap() = Some(ctx.query_env.clone());
+            true
+        }
+    }
+
+    /// A subscriber that goes in the middle of an event has its part of the connection until
+    /// what it has of the answer is gone.
+    #[test]
+    fn the_part_of_an_answer_is_given_back_after_it_is_dropped() {
+        let connection = Arc::default();
+        let dropped = Arc::default();
+        let probe = |name| Probe {
+            name,
+            connection: Arc::clone(&connection),
+            dropped: Arc::clone(&dropped),
+        };
+        let kept = Arc::default();
+        let schema =
+            Schema::new(Query(Arc::clone(&kept)), EmptyMutation, EmptySubscription).unwrap();
+        let request = Request::new("{ keep }").data(probe("env"));
+        let response = schema.execute(request).now_or_never().unwrap();
+        assert_eq!(response.errors, []);
+        // The request is over, so nothing else has it.
+        let env = kept.lock().unwrap().take().unwrap();
+        assert_eq!(*dropped.lock().unwrap(), []);
+
+        let operation = Operation::new(&connection, 5);
+        let mut own = Own {
+            running: Running {
+                env,
+                answering: Some(Answering::new(Some(&operation))),
+            },
+            messages: probe("messages"),
+        };
+        let running = &mut own.running;
+        running.env.start_event();
+        let waits = running.env.meter().waits(3);
+        let answering = running.answering.as_mut().unwrap();
+        let mut answer = pin!(pending::<()>());
+        let mut run = pin!(answering.run(&running.env, answer.as_mut()));
+        let mut cx = TaskContext::from_waker(Waker::noop());
+        assert!(matches!(run.as_mut().poll(&mut cx), Poll::Pending));
+        drop(waits);
+        assert_eq!(connection.now().0, 3);
+
+        drop(own);
+        assert_eq!(*dropped.lock().unwrap(), [("env", 3), ("messages", 0)]);
+    }
 }

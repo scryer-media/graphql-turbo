@@ -1,0 +1,7 @@
+"""A type"""
+type A implements B & C @d(e: 1) { f(g: [Int!]! = [1] @h): String! @deprecated(reason: "i") }
+interface B implements C { f: String }
+union U @d = | A | K
+scalar S @specifiedBy(url: "j")
+enum E { L @m N }
+input I { o: Int = 1, p: I }
