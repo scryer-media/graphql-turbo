@@ -46,16 +46,16 @@ What a server does for a request once it has the query: run it and write the res
 
 | Case | graphql-turbo | async-graphql 8.0.0-rc.5 | Times as long | Memory, graphql-turbo | Memory, async-graphql |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| The smallest query | 2.0 µs | 3.6 µs | 1.8 | 1.7 KiB | 4.0 KiB |
-| 100 objects | 10.6 µs | 222.9 µs | 21.0 | 11.9 KiB | 175.3 KiB |
-| A query of a real application, 19 kB of response | 128.4 µs | 455.7 µs | 3.5 | 59.0 KiB | 245.1 KiB |
-| A response of 1 MB | 0.58 ms | 17.84 ms | 30.9 | 1.0 MiB | 15.7 MiB |
-| A subscription of 100 events | 30.9 µs | 117.6 µs | 3.8 | 25.0 KiB | 38.9 KiB |
-| Building the schema | 32.4 µs | 63.4 µs | 2.0 | 57.1 KiB | 125.9 KiB |
+| The smallest query | 1.0 µs | 2.6 µs | 2.6 | 1.6 KiB | 4.0 KiB |
+| 100 objects | 7.3 µs | 163.8 µs | 22.6 | 11.9 KiB | 175.3 KiB |
+| A query of a real application, 19 kB of response | 93.6 µs | 336.2 µs | 3.6 | 59.1 KiB | 245.1 KiB |
+| A response of 1 MB | 0.40 ms | 12.56 ms | 31.5 | 1.0 MiB | 15.7 MiB |
+| A subscription of 100 events | 25.4 µs | 91.4 µs | 3.6 | 25.0 KiB | 38.9 KiB |
+| Building the schema | 26.9 µs | 46.2 µs | 1.7 | 57.0 KiB | 125.9 KiB |
 
-Behind axum on the same machine, with 16 clients, the query of a real application is answered 8,269 times a second, against 3,735, and the 100 objects 71,820 times, against 7,967.
+Behind axum on the same machine, with 16 clients, the query of a real application is answered 13,174 times a second, against 3,382, and the 100 objects 134,504 times, against 5,992.
 
-These are of graphql-turbo 2.1.1, which read JSON with sonic-rs, from the same Apple M1 Max, the best of five rounds. `cargo run --release` in `benches/versus` measures them again, and with `http` the requests over HTTP.
+These are of graphql-turbo 2.3.0, from an Apple M5 Max that was doing other work at the time, so the times are indicative; the best of five rounds. `cargo run --release` in `benches/versus` measures them again, and with `http` the requests over HTTP.
 
 ## Coming from async-graphql
 
