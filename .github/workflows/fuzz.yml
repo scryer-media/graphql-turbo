@@ -1,0 +1,86 @@
+name: fuzz
+
+on:
+  schedule:
+    - cron: '47 4 * * 1'
+  workflow_dispatch:
+
+# One that runs is not ended by the next.
+concurrency:
+  group: graphql-turbo-fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Every fuzz target for ten minutes, and from another start each time. `ci.yml` runs those
+# that matter most for a minute, for a change that could break them. Nothing waits for this. A
+# test of `xtask` fails if a target has no job here.
+jobs:
+  fuzz:
+    name: ${{ matrix.run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      # That of `ci.yml`.
+      RUSTUP_TOOLCHAIN: nightly-2026-12-28
+      FUZZ_SECONDS: 600
+    strategy:
+      fail-fast: false
+      # The others are for the changes that come in the meantime.
+      max-parallel: 4
+      matrix:
+        include:
+          - { run: "fuzz:accept" }
+          - { run: "fuzz:client_message" }
+          - { run: "fuzz:cursor" }
+          - { run: "fuzz:json_reader" }
+          - { run: "fuzz:multipart" }
+          - { run: "fuzz:multipart_scan" }
+          - { run: "fuzz:parse_json" }
+          - { run: "fuzz:parse_query" }
+          - { run: "fuzz:parse_schema" }
+          - { run: "fuzz:persisted_query" }
+          - { run: "fuzz:request" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - uses: taiki-e/install-action@b6b84cf49ebfe0176417bdce007c624f0db37f20 # v2.86.2
+        with:
+          tool: cargo-fuzz@0.13.2
+      # It is written by `ci.yml`.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: fuzz
+          workspaces: |
+            .
+            parser/fuzz
+          save-if: false
+      - name: Install age
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age
+      # A failing input is a security report (SECURITY.md) and this log is public: the log
+      # says only that the run failed, and the input is kept encrypted. A pull request from
+      # a fork gets no secrets, so its failing inputs are not kept.
+      - name: Fuzz
+        env:
+          RUN: ${{ matrix.run }}
+          FUZZ_AGE_RECIPIENT: ${{ secrets.FUZZ_AGE_RECIPIENT }}
+          FUZZ_RETAIN_DIR: ${{ runner.temp }}/fuzz-failure
+        run: .github/scripts/run-fuzz.sh "${RUN#fuzz:}" parser/fuzz/artifacts cargo xtask ci "$RUN"
+      - name: Keep the encrypted failure
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-failure-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/fuzz-failure
+          if-no-files-found: ignore
+          retention-days: 90

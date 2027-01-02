@@ -6,6 +6,7 @@
 
 use std::{
     env, fs,
+    num::NonZeroU32,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
 };
@@ -20,19 +21,17 @@ cargo xtask ci parts
   fmt     formatting of every crate
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
-          with all of them, and the root crate and the actix-web integration
-          with sonic-rs in place of their default features, and the root crate as
-          for a release, and the root,
-          value, parser and derive crates by themselves with no features, and
-          two crates that name the types of other crates in the public signatures
-          of these
+          with all of them, and the root crate with few features and without
+          any, and as for a release, and it and the crates around it with the
+          deprecated feature `sonic-rs`, and the value, parser and derive crates
+          by themselves with no features, and two crates that name the types of
+          other crates in the public signatures of these
   test    their tests, for which cargo-nextest has to be installed, with each
-          JSON library and with both, and with each hasher, and their
-          documentation examples; and those of the root crate with few
-          features: with its default ones, for which its benchmarks are checked
-          too, its unit tests with sonic-rs alone, and without `resolvers`; and
-          with all but `incremental-delivery`, which the others have; and with
-          that one alone, of which the benchmarks are checked too. The part
+          hasher, and their documentation examples; and those of the root crate
+          with few features: with its default ones, for which its benchmarks are
+          checked too, and without `resolvers`; and with all but
+          `incremental-delivery`, which the others have; and with that one
+          alone, of which the benchmarks are checked too. The part
           `release` has those that measure memory and stack, with
           optimizations, as a server is built. The part `neon` has the tests of
           the code for vectors alone, and needs a processor of ARM with 64 bits:
@@ -43,10 +42,21 @@ cargo xtask ci parts
   targets checks that the core crates and the integrations compile for Android,
           for iOS, and for Linux on x86 and ARM with 32 bits, with their default
           features and with all of them, for which the targets have to be
-          installed. sonic-rs is left out on x86 with 32 bits, where it has no
-          code and serde_json reads and writes JSON. With 32 bits it also builds a crate that uses every macro
+          installed. With 32 bits it also builds a crate that uses every macro
   miri    runs the tests of the unsafe code in Miri, for which the toolchain
           nightly-2026-12-28 has to be installed with miri and rust-src
+  asan    runs the tests of the code for vectors with AddressSanitizer, on the
+          same toolchain. Miri runs them too, but at a few lengths and with
+          instructions of its own. This runs those of the processor at every
+          length. The other unsafe code is left to Miri, which finds more in
+          the same tests. Each part needs its processor, and is left out of a
+          run of all parts on another one
+  fuzz    runs the fuzz targets of `parser/fuzz`, on the same toolchain, with
+          cargo-fuzz and AddressSanitizer: what is made of bytes that anyone
+          can send. Each has a minute, from the same start, or as many seconds
+          as FUZZ_SECONDS says, from one of its own. CI runs some for every
+          change and all of them for longer each week. What they start with is
+          in `parser/fuzz/seeds`
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
           workspace of its own, and that a build without `resolvers` leaves its
           SDL as it is, and that the lock file of the comparison with
@@ -55,8 +65,8 @@ cargo xtask ci parts
           link to what is not there. The site needs Node.js, and is left out
           without it
 
-`build`, `test`, `targets`, `miri` and `docs` are made of parts, which the workflow gives to
-one runner each: `cargo xtask ci test:sonic`. Some parts of `miri` are shared by
+`build`, `test`, `targets`, `miri`, `asan`, `fuzz` and `docs` are made of parts, which the
+workflow gives to one runner each: `cargo xtask ci test:few`. Some parts of `miri` are shared by
 several runners, each of which runs its share of the tests:
 `cargo xtask ci miri:lib:2/2`. `parts` prints them all. Without a part, a check
 runs all of its parts here.
@@ -72,7 +82,7 @@ const PARTS: &[(&str, &[(&str, u32)])] = &[
         &[
             ("default", 1),
             ("all", 1),
-            ("sonic", 1),
+            ("few", 1),
             ("alone", 1),
             ("release", 1),
         ],
@@ -81,8 +91,8 @@ const PARTS: &[(&str, &[(&str, u32)])] = &[
         "test",
         &[
             ("full", 1),
-            ("serde-json", 1),
-            ("sonic", 1),
+            ("rapidhash", 1),
+            ("siphash", 1),
             ("few", 1),
             ("schema-only", 1),
             ("release", 1),
@@ -103,12 +113,42 @@ const PARTS: &[(&str, &[(&str, u32)])] = &[
             ("seeds", 1),
         ],
     ),
+    ("asan", &[("x86-64", 1), ("neon", 1)]),
+    (
+        "fuzz",
+        &[
+            ("accept", 1),
+            ("client_message", 1),
+            ("cursor", 1),
+            ("json_reader", 1),
+            ("multipart", 1),
+            ("multipart_scan", 1),
+            ("parse_json", 1),
+            ("parse_query", 1),
+            ("parse_schema", 1),
+            ("persisted_query", 1),
+            ("request", 1),
+        ],
+    ),
     ("docs", &[("examples", 1), ("site", 1)]),
 ];
 
-/// The toolchain that has Miri. It has a date, as the caches of CI go by the compiler: they
+/// The parts that `.github/workflows/fuzz.yml` runs each week, and no change waits for. What
+/// they read is short and read by safe code, or is read in another target too, or is the
+/// schema of a server, which no client sends.
+#[cfg(test)]
+const WEEKLY: &[&str] = &[
+    "fuzz:accept",
+    "fuzz:cursor",
+    "fuzz:multipart_scan",
+    "fuzz:parse_json",
+    "fuzz:parse_schema",
+    "fuzz:persisted_query",
+];
+
+/// The toolchain that has Miri and the sanitizers. It has a date, as the caches of CI go by the compiler: they
 /// are written on `main` only, and would be of no use to anyone after the next nightly.
-const MIRI_TOOLCHAIN: &str = "nightly-2026-12-28";
+const NIGHTLY: &str = "nightly-2026-12-28";
 
 /// The seeds that `miri` runs [`MIRI_THREADS`] with: zero in the part `lib`, the others in
 /// the part `seeds`. Each is another order of the threads.
@@ -150,6 +190,13 @@ const MULTIPART_LIB: &[&str] = &["-p", "graphql-turbo", "--lib", "--features", "
 const MULTIPART_KERNELS: &str = "http::multipart_scan::";
 const VALUE_LIB: &[&str] = &["-p", "graphql-turbo-value", "--lib"];
 const VALUE_KERNELS: &str = "escape::";
+const KERNELS: [(&[&str], &str); 2] = [
+    (MULTIPART_LIB, MULTIPART_KERNELS),
+    (VALUE_LIB, VALUE_KERNELS),
+];
+
+/// The crate of the fuzz targets, which is a workspace of its own.
+const FUZZ: &str = "parser/fuzz";
 
 /// What of a check to run: all of it, or one part, or one runner's share of a part.
 struct Chosen<'a> {
@@ -164,7 +211,7 @@ impl Chosen<'_> {
     }
 }
 
-/// `test`, `test:sonic` and `miri:lib:2/4` as a check and what of it to run.
+/// `test`, `test:few` and `miri:lib:2/4` as a check and what of it to run.
 fn chosen(selector: &str) -> Result<(&str, Chosen<'_>), String> {
     let mut pieces = selector.splitn(3, ':');
     let check = pieces.next().unwrap_or_default();
@@ -273,15 +320,9 @@ const TESTED: &[&str] = &[
     "xtask",
 ];
 
-/// The crates that read or write JSON themselves. `test` runs their tests with
-/// both JSON libraries enabled, and again with only one.
-const JSON_CRATES: &[&str] = &["-p", "graphql-turbo", "-p", "graphql-turbo-value"];
-
-/// The features that need `sonic-rs`. A build without them has `--no-default-features`.
-const SONIC_FEATURES: &[&str] = &["default", "sonic-rs"];
-
-/// The features that need `serde_json`.
-const SERDE_JSON_FEATURES: &[&str] = &["default", "serde_json", "raw_value"];
+/// The crates whose tests `test` runs with each hasher: the one that has the hash tables, and
+/// the one that answers requests with them.
+const HASH_CRATES: &[&str] = &["-p", "graphql-turbo", "-p", "graphql-turbo-value"];
 
 /// The feature for `@defer` and `@stream`. Lists and objects are resolved by other code with
 /// it, so the tests run without it as well.
@@ -290,6 +331,11 @@ const PARTS_FEATURE: &str = "incremental-delivery";
 /// The features that choose another hasher. Each build of `test` has another
 /// one, so that all three are tested.
 const HASH_FEATURES: &[&str] = &["hash-rapidhash", "hash-siphash"];
+
+/// What is left out to test with `hash-rapidhash`: the hasher that is used if both are
+/// enabled, and the feature that gives a deep request another stack, so that the tests run
+/// without that as well.
+const NOT_WITH_RAPIDHASH: &[&str] = &["hash-siphash", "grow-stack"];
 
 pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -329,7 +375,9 @@ pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
             "msrv" => msrv(),
             "targets" => targets(&chosen),
             "miri" => miri(&chosen),
-            "bench" => compile_bench::check() & versus_lock(),
+            "asan" => asan(&chosen),
+            "fuzz" => fuzz(&chosen),
+            "bench" => compile_bench::check() & lock_is_current("benches/versus"),
             "docs" => docs(&chosen),
             other => {
                 eprintln!("ci: unknown check '{other}'\n\n{USAGE}");
@@ -385,9 +433,7 @@ fn build(chosen: &Chosen) -> bool {
     if chosen.has("all") {
         passed &= cargo(&[&["build", "--locked"], CRATES, &["--all-features"]]);
     }
-    if chosen.has("sonic") {
-        // One at a time: the integration turns on features of the root crate, which is
-        // built without `resolvers` here.
+    if chosen.has("few") {
         passed &= cargo(&[&[
             "build",
             "--locked",
@@ -395,7 +441,7 @@ fn build(chosen: &Chosen) -> bool {
             "graphql-turbo",
             "--no-default-features",
             "--features",
-            "sonic-rs",
+            "serde_json",
         ]])
         // What writes a schema to a file reads and writes no JSON.
         & cargo(&[&[
@@ -415,15 +461,7 @@ fn build(chosen: &Chosen) -> bool {
             "--features",
             "shared-subscriptions",
         ]])
-        & cargo(&[&[
-            "build",
-            "--locked",
-            "-p",
-            "graphql-turbo-actix-web",
-            "--no-default-features",
-            "--features",
-            "sonic-rs",
-        ]]);
+        & deprecated_feature();
     }
     if chosen.has("alone") {
         // Alone, since the other crates activate features of these.
@@ -452,14 +490,31 @@ fn build(chosen: &Chosen) -> bool {
     passed
 }
 
+/// Whether `sonic-rs` alone still is a feature for JSON, as it was when it chose a library.
+fn deprecated_feature() -> bool {
+    // One at a time: the others turn on features of the root crate.
+    [
+        ("graphql-turbo", "resolvers,sonic-rs"),
+        ("graphql-turbo-axum", "sonic-rs"),
+        ("graphql-turbo-actix-web", "sonic-rs"),
+        ("graphql-turbo-extras", "sonic-rs"),
+    ]
+    .into_iter()
+    .fold(true, |passed, (name, features)| {
+        cargo(&[
+            &["check", "--locked", "-p", name, "--no-default-features"],
+            &["--features", features],
+        ]) & passed
+    })
+}
+
 fn test(chosen: &Chosen) -> bool {
     let manifest = manifest();
     let features = tested_features(&manifest, HASH_FEATURES);
     let features: &[&str] = &["--features", &features];
-    // One of them has the stack of the threads only.
-    let without = [SONIC_FEATURES, &["hash-siphash", "grow-stack"]].concat();
-    let serde_json = tested_features(&manifest, &without);
-    let sonic = tested_features(&manifest, SERDE_JSON_FEATURES);
+    let rapidhash = tested_features(&manifest, NOT_WITH_RAPIDHASH);
+    // Both are enabled, and this is the one that is used then.
+    let siphash = tested_features(&manifest, &[]);
     let mut passed = true;
     if chosen.has("full") {
         passed &= features_are_declared()
@@ -470,29 +525,14 @@ fn test(chosen: &Chosen) -> bool {
                 &["--no-fail-fast"],
             ]);
     }
-    if chosen.has("serde-json") {
-        passed &= cargo(&[
-            &["nextest", "run", "--locked"],
-            JSON_CRATES,
-            &[
-                "--no-default-features",
-                "--features",
-                &serde_json,
-                "--no-fail-fast",
-            ],
-        ]);
-    }
-    if chosen.has("sonic") {
-        passed &= cargo(&[
-            &["nextest", "run", "--locked"],
-            JSON_CRATES,
-            &[
-                "--no-default-features",
-                "--features",
-                &sonic,
-                "--no-fail-fast",
-            ],
-        ]);
+    for (part, features) in [("rapidhash", &rapidhash), ("siphash", &siphash)] {
+        if chosen.has(part) {
+            passed &= cargo(&[
+                &["nextest", "run", "--locked"],
+                HASH_CRATES,
+                &["--features", features, "--no-fail-fast"],
+            ]);
+        }
     }
     if chosen.has("few") {
         passed &= few_features();
@@ -515,17 +555,14 @@ fn test(chosen: &Chosen) -> bool {
         let tests: Vec<&str> = MEASURED.iter().flat_map(|name| ["--test", name]).collect();
         passed &= cargo(&[
             &["nextest", "run", "--locked", "--release"],
-            &["-p", "graphql-turbo", "--features", &serde_json],
+            &["-p", "graphql-turbo", "--features", &rapidhash],
             &tests,
             &["--no-fail-fast"],
         ]);
     }
     if chosen.has("neon") {
         if cfg!(target_arch = "aarch64") {
-            for (crate_, tests) in [
-                (MULTIPART_LIB, MULTIPART_KERNELS),
-                (VALUE_LIB, VALUE_KERNELS),
-            ] {
+            for (crate_, tests) in KERNELS {
                 passed &= cargo(&[
                     &["nextest", "run", "--locked"],
                     crate_,
@@ -554,7 +591,7 @@ fn test(chosen: &Chosen) -> bool {
 /// does not say so passes there.
 fn few_features() -> bool {
     const ROOT: &[&str] = &["--locked", "-p", "graphql-turbo"];
-    let without = [SONIC_FEATURES, HASH_FEATURES, &[PARTS_FEATURE]].concat();
+    let without = [HASH_FEATURES, &[PARTS_FEATURE]].concat();
     let at_once = tested_features(&manifest(), &without);
     cargo(&[&["nextest", "run"], ROOT, &["--no-fail-fast"]])
         & cargo(&[&["check"], ROOT, &["--benches"]])
@@ -572,20 +609,9 @@ fn few_features() -> bool {
             &["--features", PARTS_FEATURE, "--no-fail-fast"],
         ])
         & cargo(&[
-            &["nextest", "run", "--lib"],
-            ROOT,
-            &["--no-default-features", "--features", "resolvers,sonic-rs"],
-            &["--no-fail-fast"],
-        ])
-        & cargo(&[
             &["nextest", "run"],
             ROOT,
-            &[
-                "--no-default-features",
-                "--features",
-                &at_once,
-                "--no-fail-fast",
-            ],
+            &["--features", &at_once, "--no-fail-fast"],
         ])
 }
 
@@ -611,22 +637,19 @@ fn msrv() -> bool {
 /// crate of these has code in C, so any machine can check them all. `grow-stack` brings
 /// one that has, and is left out.
 fn targets(chosen: &Chosen) -> bool {
-    // sonic-rs has no code for x86 with 32 bits.
-    let without_sonic = [SONIC_FEATURES, &["grow-stack"]].concat();
     // Those of the other crates that no feature of the root crate turns on.
     let others = "graphql-turbo-parser/serde,graphql-turbo-axum/ws,graphql-turbo-actix-web/ws";
-    let features = |without| format!("{},{others}", tested_features(&manifest(), without));
-    let (all, without_sonic) = (features(&["grow-stack"]), features(&without_sonic));
+    let all = format!("{},{others}", tested_features(&manifest(), &["grow-stack"]));
+    let all: &[&str] = &["--features", &all];
     let mut passed = true;
-    for (part, target, sonic) in [
-        ("android", "aarch64-linux-android", true),
-        ("ios", "aarch64-apple-ios", true),
-        ("32-bit", "i686-unknown-linux-musl", false),
-        ("32-bit", "armv7-unknown-linux-musleabihf", true),
+    for (part, target) in [
+        ("android", "aarch64-linux-android"),
+        ("ios", "aarch64-apple-ios"),
+        ("32-bit", "i686-unknown-linux-musl"),
+        ("32-bit", "armv7-unknown-linux-musleabihf"),
     ] {
         if chosen.has(part) {
             let check: &[&str] = &["check", "--locked", "--target", target];
-            let all: &[&str] = &["--features", if sonic { &all } else { &without_sonic }];
             passed &= cargo(&[check, CRATES]) & cargo(&[check, CRATES, all]);
             // The tables that the macros write have sizes and alignments of their own there,
             // which the compiler looks at only for a type that has one.
@@ -702,17 +725,10 @@ fn miri(chosen: &Chosen) -> bool {
         "one_subscription_path",
     ];
 
-    let path = with_toolchain_first(MIRI_TOOLCHAIN);
     let command = |rust_flags: &str, miri_flags: &str| {
         println!("ci: RUSTFLAGS='{rust_flags}' MIRIFLAGS='{miri_flags}'");
-        // As in `msrv`, this is rustup's cargo. cargo looks for `cargo-miri` on the path,
-        // and not every rustup puts the folder of the toolchain there.
-        let mut command = Command::new("cargo");
-        if let Some(path) = &path {
-            command.env("PATH", path);
-        }
+        let mut command = on_nightly("cargo");
         command
-            .env("RUSTUP_TOOLCHAIN", MIRI_TOOLCHAIN)
             .env("NEXTEST_PROFILE", "miri")
             .env("RUSTFLAGS", rust_flags)
             .env("MIRIFLAGS", miri_flags)
@@ -797,6 +813,155 @@ fn miri(chosen: &Chosen) -> bool {
     passed
 }
 
+/// The tests of the code for vectors with AddressSanitizer, which sees a read or a write
+/// past an allocation. The tests compare that code with the slow one at every length, so it
+/// comes near each end of one.
+fn asan(chosen: &Chosen) -> bool {
+    let mut passed = true;
+    for (part, is_here) in [
+        ("x86-64", cfg!(target_arch = "x86_64")),
+        ("neon", cfg!(target_arch = "aarch64")),
+    ] {
+        if !chosen.has(part) {
+            continue;
+        }
+        if !is_here {
+            eprintln!("ci: asan:{part} is NOT RUN: it needs another processor");
+            passed &= chosen.part.is_none();
+            continue;
+        }
+        let Some(host) = nightly_host() else {
+            return false;
+        };
+        for (crate_, tests) in KERNELS {
+            println!("ci: RUSTFLAGS='-Zsanitizer=address'");
+            passed &= run(
+                on_nightly("cargo")
+                    .env("RUSTFLAGS", "-Zsanitizer=address")
+                    // Another build than that of the tests.
+                    .env("CARGO_TARGET_DIR", "target/asan"),
+                &[
+                    // With a target named, macros and build scripts are built without it.
+                    &["nextest", "run", "--locked", "--target", &host],
+                    crate_,
+                    &["--no-fail-fast", tests],
+                ],
+            );
+        }
+    }
+    passed
+}
+
+/// How long a fuzz target runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FuzzTime {
+    /// A minute. It starts with the same numbers each time, so that a change is not told of
+    /// what another run would have found anywhere else.
+    OfAChange,
+    /// So many seconds, and other numbers each time.
+    Seconds(NonZeroU32),
+}
+
+impl FuzzTime {
+    /// From the value of `FUZZ_SECONDS`.
+    fn from_variable(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None => Ok(Self::OfAChange),
+            Some(value) => (value.parse().map(Self::Seconds))
+                .map_err(|_| format!("FUZZ_SECONDS is `{value}`, which is no number of seconds")),
+        }
+    }
+
+    fn arguments(self) -> Vec<String> {
+        match self {
+            Self::OfAChange => vec!["-max_total_time=60".into(), "-seed=1".into()],
+            Self::Seconds(seconds) => vec![format!("-max_total_time={seconds}")],
+        }
+    }
+}
+
+/// Each fuzz target for a while. What it starts with is in `seeds`, and what it finds goes to
+/// `corpus`, which git does not have. An input that makes it fail is in `artifacts`.
+fn fuzz(chosen: &Chosen) -> bool {
+    /// An input that takes ten seconds or this much memory is a failure too. Most take less
+    /// than a millisecond.
+    const LIMITS: [&str; 2] = ["-timeout=10", "-rss_limit_mb=2048"];
+
+    let time = match env::var("FUZZ_SECONDS") {
+        Ok(value) => FuzzTime::from_variable(Some(&value)),
+        Err(env::VarError::NotPresent) => FuzzTime::from_variable(None),
+        Err(err) => Err(format!("FUZZ_SECONDS: {err}")),
+    };
+    let time = match time {
+        Ok(time) => time.arguments(),
+        Err(err) => {
+            eprintln!("ci: {err}");
+            return false;
+        }
+    };
+    let time: Vec<&str> = time.iter().map(String::as_str).collect();
+    // cargo-fuzz has no `--locked`, and would bring the lock file up to date.
+    if !lock_is_current(FUZZ) {
+        return false;
+    }
+    // Without a target it takes the one that cargo-fuzz was built for, which may be one that
+    // has no AddressSanitizer.
+    let Some(host) = nightly_host() else {
+        return false;
+    };
+    let mut passed = true;
+    for target in parts_of("fuzz").filter(|target| chosen.has(target)) {
+        let corpus = format!("{FUZZ}/corpus/{target}");
+        let seeds = format!("{FUZZ}/seeds/{target}");
+        if let Err(err) = fs::create_dir_all(&corpus) {
+            eprintln!("ci: {corpus}: {err}");
+            return false;
+        }
+        passed &= run(
+            &mut on_nightly("cargo"),
+            &[
+                &["fuzz", "run", "--fuzz-dir", FUZZ, "--target", &host],
+                &[target, &corpus, &seeds, "--"],
+                &LIMITS,
+                &time,
+            ],
+        );
+    }
+    passed
+}
+
+/// The names of the parts of a check.
+fn parts_of(check: &str) -> impl Iterator<Item = &'static str> {
+    PARTS
+        .iter()
+        .filter(move |(name, _)| *name == check)
+        .flat_map(|(_, parts)| parts.iter().map(|(part, _)| *part))
+}
+
+/// A program of [`NIGHTLY`]. As in `msrv`, cargo is that of rustup. It looks for
+/// `cargo-miri` on the path, and not every rustup puts the folder of the toolchain there.
+fn on_nightly(program: &str) -> Command {
+    let mut command = Command::new(program);
+    if let Some(path) = with_toolchain_first(NIGHTLY) {
+        command.env("PATH", path);
+    }
+    command.env("RUSTUP_TOOLCHAIN", NIGHTLY);
+    command
+}
+
+/// The target that [`NIGHTLY`] builds for by itself.
+fn nightly_host() -> Option<String> {
+    let version = on_nightly("rustc").arg("-vV").output().ok();
+    let host = version
+        .filter(|version| version.status.success())
+        .and_then(|version| String::from_utf8(version.stdout).ok())
+        .and_then(|version| Some(version.split_once("host: ")?.1.lines().next()?.to_owned()));
+    if host.is_none() {
+        eprintln!("ci: the toolchain {NIGHTLY} is not there");
+    }
+    host
+}
+
 /// The path with the programs of a toolchain ahead of everything else, if rustup
 /// knows where they are.
 fn with_toolchain_first(toolchain: &str) -> Option<std::ffi::OsString> {
@@ -811,9 +976,11 @@ fn with_toolchain_first(toolchain: &str) -> Option<std::ffi::OsString> {
     env::join_paths(std::iter::once(folder).chain(env::split_paths(&rest))).ok()
 }
 
-/// The comparison with async-graphql is a workspace of its own, which nothing here
-/// builds. Its lock file has the crates of this library, so it goes stale with them.
-fn versus_lock() -> bool {
+/// Whether the lock file in a folder fits. That of a workspace of its own has the crates of
+/// this library, so it goes stale with them. The comparison with async-graphql is one that
+/// nothing here builds.
+fn lock_is_current(folder: &str) -> bool {
+    let manifest = format!("{folder}/Cargo.toml");
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     run(
         Command::new(cargo).stdout(Stdio::null()),
@@ -823,7 +990,7 @@ fn versus_lock() -> bool {
             "--format-version",
             "1",
             "--manifest-path",
-            "benches/versus/Cargo.toml",
+            &manifest,
         ]],
     )
 }
@@ -1008,9 +1175,9 @@ mod tests {
     use std::{fs, path::Path};
 
     use super::{
-        MIRI_STREAMS, MIRI_THREADS, MIRI_TOOLCHAIN, PARTS_FEATURE, SERDE_JSON_FEATURES,
-        SONIC_FEATURES, USAGE, chosen, named_features, rust_files, rust_version, selectors,
-        tested_features,
+        FUZZ, FuzzTime, HASH_FEATURES, MIRI_STREAMS, MIRI_THREADS, NIGHTLY, NOT_WITH_RAPIDHASH,
+        PARTS_FEATURE, USAGE, WEEKLY, chosen, named_features, parts_of, rust_files, rust_version,
+        selectors, tested_features,
     };
 
     const MANIFEST: &str = r#"[package]
@@ -1059,9 +1226,9 @@ fn a() {}
 
     /// The code of multipart requests has kernels of its own for each processor.
     #[test]
-    fn multipart_is_tested_with_each_json_library() {
+    fn multipart_is_tested_with_each_hasher() {
         let manifest = include_str!("../../Cargo.toml");
-        for without in [&[][..], SONIC_FEATURES, SERDE_JSON_FEATURES] {
+        for without in [&[][..], HASH_FEATURES, NOT_WITH_RAPIDHASH] {
             let features = tested_features(manifest, without);
             assert!(
                 features
@@ -1072,12 +1239,12 @@ fn a() {}
         }
     }
 
-    /// Whether each JSON library answers with parts.
+    /// Whether the answers in parts are tested with each hasher.
     #[test]
-    fn parts_are_tested_with_each_json_library() {
+    fn parts_are_tested_with_each_hasher() {
         let manifest = include_str!("../../Cargo.toml");
         let name = format!("graphql-turbo/{PARTS_FEATURE}");
-        for without in [&[][..], SONIC_FEATURES, SERDE_JSON_FEATURES] {
+        for without in [&[][..], HASH_FEATURES, NOT_WITH_RAPIDHASH] {
             let features = tested_features(manifest, without);
             assert!(features.split(',').any(|other| other == name), "{features}");
         }
@@ -1113,15 +1280,15 @@ fn a() {}
     #[test]
     fn a_selector_names_a_part_and_a_share() {
         let (check, all) = chosen("test").unwrap();
-        assert!(check == "test" && all.has("sonic") && all.has("doc") && all.shard.is_none());
-        let (check, one) = chosen("test:sonic").unwrap();
-        assert!(check == "test" && one.has("sonic") && !one.has("doc"));
+        assert!(check == "test" && all.has("few") && all.has("doc") && all.shard.is_none());
+        let (check, one) = chosen("test:few").unwrap();
+        assert!(check == "test" && one.has("few") && !one.has("doc"));
         let (check, share) = chosen("miri:lib:2/2").unwrap();
         assert!(check == "miri" && share.has("lib") && share.shard == Some((2, 2)));
         for wrong in [
             "fmt:all",
             "test:nothing",
-            "test:sonic:1/2",
+            "test:few:1/2",
             "miri:lib:0/2",
             "miri:lib:3/2",
             "miri:lib:two",
@@ -1134,7 +1301,20 @@ fn a() {}
     #[test]
     fn the_workflow_runs_every_part_once() {
         let workflow = include_str!("../../.github/workflows/ci.yml");
-        let checks = ["build:", "test:", "targets:", "miri:", "docs:"];
+        let checks = [
+            "build:", "test:", "targets:", "miri:", "asan:", "fuzz:", "docs:",
+        ];
+        let mut parts = selectors();
+        parts.sort_unstable();
+        for weekly in WEEKLY {
+            assert!(parts.iter().any(|part| part == weekly), "{weekly}");
+        }
+        parts.retain(|part| !WEEKLY.contains(&part.as_str()));
+        assert_eq!(named(workflow, &checks), parts);
+    }
+
+    /// What a workflow has in quotes that begins with the name of a check.
+    fn named<'a>(workflow: &'a str, checks: &[&str]) -> Vec<&'a str> {
         let mut named: Vec<&str> = workflow
             .split('"')
             .skip(1)
@@ -1142,9 +1322,58 @@ fn a() {}
             .filter(|text| checks.iter().any(|check| text.starts_with(check)))
             .collect();
         named.sort_unstable();
-        let mut parts = selectors();
-        parts.sort_unstable();
-        assert_eq!(named, parts);
+        named
+    }
+
+    /// Each fuzz target is run each week, and has something to start with.
+    #[test]
+    fn every_fuzz_target_is_run() {
+        let weekly = include_str!("../../.github/workflows/fuzz.yml");
+        let targets: Vec<&str> = parts_of("fuzz").collect();
+        let parts: Vec<String> = targets.iter().map(|name| format!("fuzz:{name}")).collect();
+        assert_eq!(named(weekly, &["fuzz:"]), parts);
+
+        let manifest = include_str!("../../parser/fuzz/Cargo.toml");
+        let mut declared: Vec<&str> = manifest
+            .split("[[bin]]\nname = \"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        declared.sort_unstable();
+        assert_eq!(declared, targets);
+
+        let seeds = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(FUZZ)
+            .join("seeds");
+        for target in targets {
+            let files = fs::read_dir(seeds.join(target)).expect(target).count();
+            assert!((3..=12).contains(&files), "{target} has {files}");
+        }
+    }
+
+    #[test]
+    fn a_change_is_fuzzed_for_a_minute() {
+        let time = |value| FuzzTime::from_variable(value).map(FuzzTime::arguments);
+        assert_eq!(time(None).unwrap(), ["-max_total_time=60", "-seed=1"]);
+        assert_eq!(time(Some("600")).unwrap(), ["-max_total_time=600"]);
+        // Zero would have no end.
+        for wrong in ["", "0", "-1", "1m"] {
+            assert!(time(Some(wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    /// As that of `xtask::apollo`.
+    #[test]
+    fn what_the_sanitizer_and_the_fuzz_targets_run_for_is_there() {
+        let workflow = include_str!("../../.github/workflows/ci.yml");
+        let (_, rest) = workflow.split_once("HOSTILE = (").unwrap();
+        let (listed, _) = rest.split_once(")\n").unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for name in listed.split('"').skip(1).step_by(2) {
+            assert!(root.join(name).exists(), "{name}");
+            assert_eq!(root.join(name).is_dir(), name.ends_with('/'), "{name}");
+        }
     }
 
     /// A test that has another name by now would be left out without a word.
@@ -1164,11 +1393,17 @@ fn a() {}
     }
 
     #[test]
-    fn miri_is_that_of_one_day() {
-        let workflow = include_str!("../../.github/workflows/ci.yml");
-        let line = format!("RUSTUP_TOOLCHAIN: {MIRI_TOOLCHAIN}\n");
-        assert!(workflow.contains(&line));
-        assert!(USAGE.contains(MIRI_TOOLCHAIN));
+    fn nightly_is_that_of_one_day() {
+        // `miri`, `asan` and `fuzz`, and that of each week.
+        for (workflow, jobs) in [
+            (include_str!("../../.github/workflows/ci.yml"), 3),
+            (include_str!("../../.github/workflows/fuzz.yml"), 1),
+        ] {
+            let line = format!("RUSTUP_TOOLCHAIN: {NIGHTLY}\n");
+            assert_eq!(workflow.matches(&line).count(), jobs);
+            assert_eq!(workflow.matches("RUSTUP_TOOLCHAIN: ").count(), jobs);
+        }
+        assert!(USAGE.contains(NIGHTLY));
     }
 
     #[test]

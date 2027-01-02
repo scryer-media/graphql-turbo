@@ -9,7 +9,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [features]
-# Reads JSON with this library, and compares it with `serde_json`.
+# Deprecated: it changes nothing, as `serde_json` is on by default.
 sonic-rs = ["graphql-turbo/sonic-rs"]
 
 [dependencies]
@@ -44,6 +44,12 @@ doc = false
 [[bin]]
 name = "parse_json"
 path = "fuzz_targets/parse_json.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "json_reader"
+path = "fuzz_targets/json_reader.rs"
 test = false
 doc = false
 

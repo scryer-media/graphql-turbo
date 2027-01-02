@@ -1,0 +1,2 @@
+schema @a { query: Q mutation: M subscription: S }
+directive @a(b: Int = 1) repeatable on FIELD | SCHEMA

@@ -20,11 +20,13 @@ env:
   RUST_TOOLCHAIN: 1.97.1
 
 # Every check is a command of `cargo xtask ci`, which runs it the same way on
-# any machine. `build`, `test`, `targets`, `miri` and `docs` are made of parts, and each part
-# has a runner of its own: the time a run takes is that of its slowest part. A
-# test of `xtask` fails if a part has no job here. There are 32 jobs at once, and
-# `ci-complete` after them. `apollo` is one more, and a command of its own: a
-# change has it only if it changes what the job is about.
+# any machine. `build`, `test`, `targets`, `miri`, `asan`, `fuzz` and `docs` are made of
+# parts, and each part has a runner of its own: the time a run takes is that of its slowest
+# part. A test of `xtask` fails if a part has no job here, but for the fuzz targets that only
+# `fuzz.yml` runs. There are 32 jobs at once, and `ci-complete` after them. `asan` and `fuzz`
+# are seven more, and a change has them only if it changes what reads the bytes of a client.
+# `apollo` is one more, and a command of its own: a change has it only if it changes what the
+# job is about.
 #
 # A pull request, or a push to `main`, that changes only files that no check reads
 # takes the quick path: `changes` finds that out, `hygiene` runs, the other jobs
@@ -52,6 +54,7 @@ jobs:
       full: ${{ steps.files.outputs.full }}
       book: ${{ steps.files.outputs.book }}
       apollo: ${{ steps.files.outputs.apollo }}
+      hostile: ${{ steps.files.outputs.hostile }}
     steps:
       # The commit of a pull request's run is the merge into its base, so its first
       # parent is the base. A push names the commit that the branch had before.
@@ -97,6 +100,21 @@ jobs:
               "value/",
               "xtask/src/apollo.rs",
           )
+          # What `asan` and `fuzz` run for: what reads the bytes that a client sends, what is
+          # made of them, and the checks. A test of `xtask` fails if one of them is not there.
+          HOSTILE = (
+              ".github/scripts/",
+              ".github/workflows/ci.yml",
+              "Cargo.lock",
+              "Cargo.toml",
+              "parser/",
+              "src/http/",
+              "src/members.rs",
+              "src/request.rs",
+              "src/resolver_utils/",
+              "value/",
+              "xtask/src/ci.rs",
+          )
 
           def base():
               """The commit to compare with, or nothing if all is to be checked."""
@@ -110,7 +128,7 @@ jobs:
               )
               return before if fetched.returncode == 0 else None
 
-          full = book = apollo = True
+          full = book = apollo = hostile = True
           since = base()
           if since is not None:
               listed = subprocess.run(
@@ -129,9 +147,13 @@ jobs:
               apollo = full and (
                   not files or any(name.startswith(APOLLO) for name in files)
               )
-          print("full:", full, "book:", book, "apollo:", apollo)
+              hostile = full and (
+                  not files or any(name.startswith(HOSTILE) for name in files)
+              )
+          answers = {"full": full, "book": book, "apollo": apollo, "hostile": hostile}
+          print(answers)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              for name, value in (("full", full), ("book", book), ("apollo", apollo)):
+              for name, value in answers.items():
                   output.write(name + "=" + ("true" if value else "false") + "\n")
           PY
 
@@ -196,7 +218,7 @@ jobs:
         include:
           - { run: "build:default", cache: build-default }
           - { run: "build:all", cache: build-all }
-          - { run: "build:sonic", cache: build-sonic }
+          - { run: "build:few", cache: build-few }
           - { run: "build:alone", cache: build-alone }
           - { run: "build:release", cache: build-release }
     steps:
@@ -251,8 +273,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { run: "test:serde-json", cache: test-serde-json }
-          - { run: "test:sonic", cache: test-sonic }
+          - { run: "test:rapidhash", cache: test-rapidhash }
+          - { run: "test:siphash", cache: test-siphash }
           - { run: "test:few", cache: test-few }
           - { run: "test:schema-only", cache: test-schema-only }
           # What measures memory and stack, with optimizations.
@@ -388,6 +410,105 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask ci "${{ matrix.run }}"
 
+  # The tests of the code for vectors, on the processors that it is for. It takes the nightly
+  # of Miri, for the same reason.
+  asan:
+    name: ${{ matrix.run }}
+    needs: changes
+    if: needs.changes.outputs.hostile == 'true'
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-28
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { run: "asan:x86-64", cache: asan-x86-64 }
+          - { run: "asan:neon", cache: asan-neon, runner: ubuntu-24.04-arm }
+    steps:
+      - name: The runner has AVX2
+        if: matrix.run != 'asan:neon'
+        run: |
+          if ! grep -qw avx2 /proc/cpuinfo; then
+            echo "::error::this runner has no AVX2, so the AVX2 code would go untested"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - uses: taiki-e/install-action@b6b84cf49ebfe0176417bdce007c624f0db37f20 # v2.86.2
+        with:
+          tool: cargo-nextest@0.9.143
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ${{ matrix.cache }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo xtask ci "${{ matrix.run }}"
+
+  # The fuzz targets for what a client has the most ways to send, for a minute each and from
+  # the same start. `fuzz.yml` runs all of them each week, for longer. One that fails says
+  # only that it failed: the input is kept as a file, encrypted (.github/scripts/run-fuzz.sh).
+  fuzz:
+    name: ${{ matrix.run }}
+    needs: changes
+    if: needs.changes.outputs.hostile == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-28
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { run: "fuzz:client_message" }
+          - { run: "fuzz:json_reader" }
+          - { run: "fuzz:multipart" }
+          - { run: "fuzz:parse_query" }
+          - { run: "fuzz:request" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - uses: taiki-e/install-action@b6b84cf49ebfe0176417bdce007c624f0db37f20 # v2.86.2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # The targets need the same crates.
+          shared-key: fuzz
+          workspaces: |
+            .
+            parser/fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install age
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age
+      # A failing input is a security report (SECURITY.md) and this log is public: the log
+      # says only that the run failed, and the input is kept encrypted. A pull request from
+      # a fork gets no secrets, so its failing inputs are not kept.
+      - name: Fuzz
+        env:
+          RUN: ${{ matrix.run }}
+          FUZZ_AGE_RECIPIENT: ${{ secrets.FUZZ_AGE_RECIPIENT }}
+          FUZZ_RETAIN_DIR: ${{ runner.temp }}/fuzz-failure
+        run: .github/scripts/run-fuzz.sh "${RUN#fuzz:}" parser/fuzz/artifacts cargo xtask ci "$RUN"
+      - name: Keep the encrypted failure
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-failure-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/fuzz-failure
+          if-no-files-found: ignore
+          retention-days: 90
+
   bench:
     name: bench
     needs: changes
@@ -473,14 +594,14 @@ jobs:
 
   # The one check that `main` requires. It runs whatever became of the others, and
   # passes only when every one of them did: a job that failed, was cancelled or
-  # was skipped fails it. Only `apollo` is skipped, and has to be, when `changes`
-  # says that it has nothing to test. On the quick path, `changes` and `hygiene`
+  # was skipped fails it. Only `apollo`, and `asan` and `fuzz`, are skipped, and have to be,
+  # when `changes` says that they have nothing to test. On the quick path, `changes` and `hygiene`
   # have to pass and every other job has to be skipped, and nothing else passes it:
   # not a job that was cancelled, nor `changes` without an answer.
   ci-complete:
     name: ci-complete
     if: always()
-    needs: [changes, hygiene, fmt, clippy, build, test-full, test, msrv, targets, miri, bench, docs-examples, docs-site, apollo]
+    needs: [changes, hygiene, fmt, clippy, build, test-full, test, msrv, targets, miri, asan, fuzz, bench, docs-examples, docs-site, apollo]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -492,14 +613,17 @@ jobs:
 
           jobs = json.loads(os.environ["RESULTS"])
           outputs = jobs["changes"].get("outputs") or {}
-          full, book, apollo = (outputs.get(name) for name in ("full", "book", "apollo"))
-          for answer in (full, book, apollo):
+          names = ("full", "book", "apollo", "hostile")
+          full, book, apollo, hostile = (outputs.get(name) for name in names)
+          for answer in (full, book, apollo, hostile):
               assert answer in ("true", "false"), os.environ["RESULTS"]
           for name, job in jobs.items():
               if name in ("changes", "hygiene"):
                   runs = True
               elif name == "apollo":
                   runs = apollo == "true"
+              elif name in ("asan", "fuzz"):
+                  runs = hostile == "true"
               elif name in ("test-full", "docs-examples", "docs-site"):
                   runs = book == "true"
               else:

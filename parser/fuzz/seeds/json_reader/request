@@ -1,0 +1,1 @@
+{"query":"query A($v: [Int]) { a(v: $v) }","operationName":"A","variables":{"v":[1,-2,2.5,null,true]},"extensions":{"e":{"f":"g"}}}
