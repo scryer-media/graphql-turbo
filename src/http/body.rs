@@ -335,7 +335,9 @@ fn read_batch_or_say_why(
     batch.map_err(|err| match refusal {
         // The text is read up to there, and may be too deep after it.
         Some(refusal) => data.check_depth().err().map_or(refusal, invalid),
-        None => invalid(err),
+        // Where it is wrong is where the library says it is when it reads a request and
+        // nothing else: an error of the one who keeps the variables is made after them.
+        None => invalid(data.parse::<BatchRequest>().err().unwrap_or(err)),
     })
 }
 

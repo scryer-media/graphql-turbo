@@ -422,3 +422,31 @@ fn the_parameters_of_a_url() {
         }
     }
 }
+
+/// Variables that are no object are refused where the JSON library refuses them when it
+/// reads a request: at the value, also when the object ends right after it.
+#[test]
+fn variables_that_are_no_object_are_refused_at_the_value() {
+    for (body, column) in [
+        (r#"{"variables":7}"#, 14),
+        (r#"{"variables":3456456784012}"#, 26),
+        (r#"{"variables":7 }"#, 14),
+        (r#"{"variables":7,"query":"{a}"}"#, 14),
+        (r#"{"variables":true}"#, 17),
+        (r#"{"variables":"a"}"#, 16),
+        (r#"{"variables":[]}"#, 13),
+        (r#"{"variables":[1]}"#, 13),
+        (r#"{"query":"{a}","variables":[1] }"#, 27),
+        (r#"[{"variables":7}]"#, 15),
+    ] {
+        let expected = json::from_slice::<BatchRequest>(body.as_bytes()).unwrap_err();
+        assert_eq!(
+            (expected.kind(), expected.line(), expected.column()),
+            (json::ErrorKind::Structure, 1, column),
+            "{body}"
+        );
+        let why = read_with(body, &RequestOptions::default()).unwrap_err();
+        let refused = ParseRequestError::NotARequest(Box::new(expected));
+        assert_eq!(why, shown(&Err(refused)), "{body}");
+    }
+}

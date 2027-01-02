@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An event of a hub that is resolved for a group may be dropped as soon as its answer is
   made. The members of the group that waited for the answer kept it until each had sent it.
 
+### Fixed
+
+- A body whose `variables` are no object is refused with the place of that value. When
+  the request ended right after it, the column was one further on.
+
 ### Deprecated
 
 - The feature `sonic-rs` of `graphql-turbo`, `graphql-turbo-value`, `graphql-turbo-axum`,
