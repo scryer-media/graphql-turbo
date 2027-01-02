@@ -254,9 +254,11 @@ pub use hub::{
 #[cfg(feature = "resolvers")]
 pub(crate) use pace::{ConflationKey, Skipped};
 #[cfg(feature = "resolvers")]
-pub(crate) use resolution::Work;
+pub(crate) use resolution::{Wait, Work};
 #[cfg(feature = "resolvers")]
-pub(crate) use topic::{AnyEvent, DataFactory, GroupKey, Member, Next, Resolve, ScopeValue, Taken};
+pub(crate) use topic::{
+    AnyEvent, DataFactory, GroupKey, Member, Next, Resolve, ScopeValue, Taken, What,
+};
 
 /// The events that a subscriber gets, which a resolver of a subscription returns.
 ///
@@ -340,8 +342,12 @@ impl<T: Send + Sync + 'static> futures_core::Stream for SharedStream<T> {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         self.member.poll_plain(cx).map(|next| match next? {
-            // It always has this type, see `SharedEvents`.
-            Next::Event(taken) => taken.event.downcast().ok().map(Ok),
+            Next::Event(taken) => match taken.what {
+                // It always has this type, see `SharedEvents`.
+                What::Event(event) => event.downcast().ok().map(Ok),
+                // Only who asks for fields is in a group.
+                What::Answer(_) => None,
+            },
             Next::Failed(err) => Some(Err(err)),
         })
     }

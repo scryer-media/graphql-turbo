@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1]
+
+### Changed
+
+- A subscriber that waits for an event takes less memory. One of a field with
+  `#[graphql(shared)]` took about 1,530 bytes and takes about 750, which is less than one
+  that has its events for itself. That one took about 890 bytes and takes about 830. An event
+  that is resolved once for a group costs its subscribers what it did.
+- An event of a hub that is resolved for a group may be dropped as soon as its answer is
+  made. The members of the group that waited for the answer kept it until each had sent it.
+
 ## [2.2.0]
 
 ### Changed

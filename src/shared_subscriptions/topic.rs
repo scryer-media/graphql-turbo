@@ -1020,8 +1020,8 @@ struct Joined {
     connection: Option<Arc<Connection>>,
     /// Who it counts for, if that is known.
     client: Option<Client>,
-    /// The group that it is in once there is room.
-    wants: Option<Wants>,
+    /// The group that it is in once there is room. In a box, as nearly all have none.
+    wants: Option<Box<Wants>>,
     /// The topic had no room when it came, see [`TopicOf::owes_room`]. It is not known yet that
     /// this member is not refused.
     may_owe_room: bool,
@@ -1050,11 +1050,17 @@ pub(crate) enum Next {
 }
 
 pub(crate) struct Taken {
-    pub(crate) event: AnyEvent,
-    /// For a member of a group. `None` if it is to resolve the event itself.
-    pub(crate) resolution: Option<Wait<Payload>>,
+    pub(crate) what: What,
     /// The key of the event, if [`Distinct`] needs it.
     pub(crate) key: Option<ConflationKey>,
+}
+
+/// What a member has of an event.
+pub(crate) enum What {
+    /// It is to resolve this itself.
+    Event(AnyEvent),
+    /// The answer of its group, which has the event for as long as it is resolved.
+    Answer(Wait<Payload>),
 }
 
 impl Member {
@@ -1154,11 +1160,11 @@ impl Member {
             state.version
         };
         if settings.max_groups > 0 {
-            joined.wants = Some(Wants {
+            joined.wants = Some(Box::new(Wants {
                 key,
                 resolver: resolver(),
                 seen,
-            });
+            }));
         }
     }
 
@@ -1220,7 +1226,7 @@ impl Joined {
     }
 
     /// Looks once more for a group, before the member takes an event.
-    fn join_again(&mut self) -> Option<Wants> {
+    fn join_again(&mut self) -> Option<Box<Wants>> {
         let mut wants = self.wants.take()?;
         let mut after = After::default();
         let mut state = self.topic.state();
@@ -1298,10 +1304,9 @@ impl Joined {
         let Some(entry) = state.events.get(number) else {
             return Poll::Ready(None);
         };
-        let event = entry.event.clone();
         let of_group = group.and_then(|id| Some((id, state.groups.get(&id)?)));
         let resolution = of_group.and_then(|(id, group)| {
-            let resolution = entry.resolution(id, &mut state.asked, |asked| {
+            let resolution = entry.resolution(id, &mut state.asked, |event, asked| {
                 let keep = || Keep {
                     topic: Arc::downgrade(&self.topic),
                     number,
@@ -1315,12 +1320,9 @@ impl Joined {
             });
             resolution.map(Resolution::wait)
         });
+        let what = resolution.map_or_else(|| What::Event(entry.event.clone()), What::Answer);
         _panicked = state.take(number, group, &mut dropped);
-        Poll::Ready(Some(Next::Event(Taken {
-            event,
-            resolution,
-            key,
-        })))
+        Poll::Ready(Some(Next::Event(Taken { what, key })))
     }
 }
 

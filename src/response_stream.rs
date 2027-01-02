@@ -215,31 +215,20 @@ impl Future for Sending {
     }
 }
 
-/// The same as [`send`] for a response that is made where the stream takes it from, so it is
-/// not moved there. It is made once, and what it is made of is dropped then: who sends it may
-/// wait for long to be asked for the next one.
+/// Makes the next item, as [`send`] does, where the stream takes it from, so it is not moved
+/// there. Whoever polls is to return [`Poll::Pending`] after this. `false` if another one was
+/// sent in this poll: then it was not made, and is for the next poll.
 #[cfg(feature = "shared-subscriptions")]
-pub(crate) fn send_made<T>(from: T, make: impl FnOnce(&T) -> Response) -> impl Future<Output = ()> {
-    let (mut from, mut make) = (Some(from), Some(make));
-    std::future::poll_fn(move |cx| {
-        if make.is_none() {
-            return Poll::Ready(());
-        }
-        with_sent(|sent| {
-            sent.leave(cx, |response| {
-                if let Some(from) = &from
-                    && let Some(make) = make.take()
-                {
-                    *response = Some(make(from));
-                }
-            });
+#[inline]
+pub(crate) fn leave_made(cx: &Context<'_>, make: impl FnOnce() -> Response) -> bool {
+    let mut is_made = false;
+    with_sent(|sent| {
+        sent.leave(cx, |response| {
+            *response = Some(make());
+            is_made = true;
         });
-        if make.is_none() {
-            // This may run code of the application, for which nothing is borrowed any more.
-            from = None;
-        }
-        Poll::Pending
-    })
+    });
+    is_made
 }
 
 /// Takes the response, unless another one was sent in this poll. Then this one is for the

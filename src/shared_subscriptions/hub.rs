@@ -10,7 +10,7 @@ use std::{
     hash::Hash,
     marker::PhantomData,
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -29,6 +29,9 @@ use crate::{
     registry::UnsharedBy,
     runtime::{Spawn, Timer},
 };
+
+/// The scope of all who subscribe without one.
+static NO_SCOPE: LazyLock<Arc<dyn ScopeValue>> = LazyLock::new(|| Arc::new(()));
 
 /// What becomes of a subscriber that is so far behind that the oldest event it has not got is
 /// no longer kept.
@@ -573,7 +576,7 @@ impl<T: Send + Sync + 'static> SharedEvents<T> {
 
     /// Subscribes. All subscribers that ask for the same have their answers together.
     pub fn subscribe(&self) -> SharedStream<T> {
-        self.subscribe_scoped(())
+        SharedStream::new(self.hub.0.clone().subscribe(&NO_SCOPE))
     }
 
     /// Subscribes, and has answers together only with subscribers of the same scope. Resolvers
@@ -712,7 +715,7 @@ where
     /// If there are too many topics, see [`SharedOptions::max_topics`], the stream has only an
     /// error. A field with `#[graphql(shared)]` fails with it before the subscription starts.
     pub fn subscribe(&self, key: &K) -> SharedStream<T> {
-        self.subscribe_scoped(key, ())
+        SharedStream::new(self.topics.0.subscribe(key, &NO_SCOPE))
     }
 
     /// Subscribes to a key, and has answers together only with subscribers of the same scope.

@@ -14,6 +14,7 @@
 use std::{
     future::Future,
     mem::{replace, take},
+    num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
@@ -163,7 +164,22 @@ impl<T: Send + Sync + 'static> Drop for Task<T> {
 #[must_use]
 pub(crate) struct Wait<T: Send + Sync + 'static> {
     resolution: Arc<Resolution<T>>,
-    place: Option<usize>,
+    place: Option<Place>,
+}
+
+/// Where its waker is, as the number after that, so that one without a place needs no room to
+/// say so.
+#[derive(Clone, Copy)]
+struct Place(NonZeroUsize);
+
+impl Place {
+    const fn new(at: usize) -> Self {
+        Self(NonZeroUsize::MIN.saturating_add(at))
+    }
+
+    const fn at(self) -> usize {
+        self.0.get() - 1
+    }
 }
 
 impl<T: Send + Sync + 'static> Future for Wait<T> {
@@ -208,8 +224,8 @@ impl<T: Send + Sync + 'static> Future for Wait<T> {
 
 impl<T> State<T> {
     /// Returns the waker that was there.
-    fn wait(&mut self, place: &mut Option<usize>, waker: &Waker) -> Option<Waker> {
-        let known = place.and_then(|at| self.waiting.get_mut(at));
+    fn wait(&mut self, place: &mut Option<Place>, waker: &Waker) -> Option<Waker> {
+        let known = place.and_then(|place| self.waiting.get_mut(place.at()));
         if let Some(known) = known {
             let is_same = known.as_ref().is_some_and(|known| known.will_wake(waker));
             return if is_same {
@@ -219,7 +235,7 @@ impl<T> State<T> {
             };
         }
         let at = self.free.pop().unwrap_or(self.waiting.len());
-        *place = Some(at);
+        *place = Some(Place::new(at));
         match self.waiting.get_mut(at) {
             Some(free) => return free.replace(waker.clone()),
             None => self.waiting.push(Some(waker.clone())),
@@ -230,7 +246,7 @@ impl<T> State<T> {
 
 impl<T: Send + Sync + 'static> Drop for Wait<T> {
     fn drop(&mut self) {
-        let Some(at) = self.place.take() else {
+        let Some(at) = self.place.take().map(Place::at) else {
             return;
         };
         let left = {
