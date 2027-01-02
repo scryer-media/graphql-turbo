@@ -10,7 +10,7 @@ use std::cell::Cell;
 
 use serde_core::de::{self, Deserialize, DeserializeSeed, Deserializer, Visitor};
 
-use super::{Error, ErrorKind, MAX_DEPTH, Result, check, check_len, engine};
+use super::{Error, ErrorKind, MAX_DEPTH, Reader, Result, check, check_len};
 use crate::{
     Document,
     document::fill::{self, Filling, Found},
@@ -34,7 +34,7 @@ pub struct Limited<'a> {
 /// Reads a value into a [`Document`].
 #[derive(Clone, Copy)]
 pub struct DocumentSeed<'a> {
-    of: &'a Limited<'a>,
+    of: Source<'a>,
     /// How much of the text is left where the value is, if that is known, and all of it
     /// otherwise.
     len: usize,
@@ -42,7 +42,24 @@ pub struct DocumentSeed<'a> {
     is_alone: bool,
 }
 
+/// What the seed is of.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    /// The value is read from the deserializer, which reads this text.
+    Limited(&'a Limited<'a>),
+    /// It is read from this, which the deserializer is of.
+    Reader(&'a Reader<'a>),
+}
+
 impl<'a> DocumentSeed<'a> {
+    pub(super) fn of_reader(reader: &'a Reader<'a>) -> Self {
+        Self {
+            of: Source::Reader(reader),
+            len: reader.text().len(),
+            is_alone: true,
+        }
+    }
+
     /// For one of many values.
     #[must_use]
     pub fn of_many(self) -> Self {
@@ -57,7 +74,10 @@ impl<'a> DocumentSeed<'a> {
     /// read.
     #[must_use]
     pub fn after(self, name: &str) -> Option<Self> {
-        let text = self.of.text;
+        let text = match self.of {
+            Source::Limited(limited) => limited.text,
+            Source::Reader(reader) => reader.text(),
+        };
         let end = (name.as_ptr().addr())
             .checked_sub(text.as_ptr().addr())
             .and_then(|start| start.checked_add(name.len()));
@@ -87,10 +107,11 @@ impl DocumentSeed<'_> {
     /// If the text is too deep. What reads the text says so then.
     #[inline]
     pub fn check_depth<E: de::Error>(&self) -> std::result::Result<(), E> {
-        if self.of.is_too_deep() {
-            return Err(fill::too_deep());
+        match self.of {
+            Source::Limited(limited) if limited.is_too_deep() => Err(fill::too_deep()),
+            // That one reads nothing that is too deep.
+            Source::Limited(_) | Source::Reader(_) => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -102,10 +123,16 @@ impl<'de> DeserializeSeed<'de> for DocumentSeed<'_> {
         self,
         deserializer: D,
     ) -> std::result::Result<Document, D::Error> {
+        let limited = match self.of {
+            Source::Limited(limited) => limited,
+            Source::Reader(reader) => {
+                return (reader.document(self.is_alone)).ok_or_else(fill::too_deep);
+            }
+        };
         let filling = Filling::new(self.len, self.is_alone);
         let (document, found) = fill::read(deserializer, filling)?;
-        let kept = self.of.kept.get();
-        self.of.kept.set(Found {
+        let kept = limited.kept.get();
+        limited.kept.set(Found {
             containers: kept.containers.saturating_add(found.containers),
             depth: kept.depth.max(found.depth),
         });
@@ -132,7 +159,7 @@ impl<'a> Limited<'a> {
     pub fn new(text: &'a str, max_values: usize) -> Result<Self, Refused> {
         let mut bytes = Utf8::unasked(text.as_bytes());
         let marks = Marks::of(&mut bytes, max_values).ok_or(Refused::TooManyValues)?;
-        marks.check(text.as_bytes()).map_err(Refused::Json)?;
+        check_len(text.len()).map_err(Refused::Json)?;
         Ok(Self::of(text, &marks))
     }
 
@@ -147,7 +174,7 @@ impl<'a> Limited<'a> {
         let Some(text) = bytes.finish() else {
             return Err(Refused::Json(Error::refused(json, 0, 0)));
         };
-        marks.check(json).map_err(Refused::Json)?;
+        check_len(json.len()).map_err(Refused::Json)?;
         Ok(Self::of(text, &marks))
     }
 
@@ -178,7 +205,7 @@ impl<'a> Limited<'a> {
     #[must_use]
     pub fn document_seed(&self) -> DocumentSeed<'_> {
         DocumentSeed {
-            of: self,
+            of: Source::Limited(self),
             len: self.text.len(),
             is_alone: true,
         }
@@ -262,12 +289,12 @@ fn refused(json: &[u8], kind: ErrorKind) -> Error {
     check(json).err().unwrap_or_else(|| Error::new(kind))
 }
 
-/// Refuses what one library would read and the other would not.
+/// Checks that a text is within the limits.
 pub(super) fn check_limits(json: &[u8]) -> Result<()> {
     // No text has that many values.
     match Marks::of(&mut Utf8::unasked(json), usize::MAX) {
         Some(marks) => {
-            marks.check(json)?;
+            check_len(json.len())?;
             match marks.opens > MAX_DEPTH {
                 true => check_depth(json),
                 false => Ok(()),
@@ -293,7 +320,6 @@ struct Marks {
     /// The starts of lists and objects.
     opens: usize,
     commas: usize,
-    has_unicode_escape: bool,
 }
 
 /// How many bytes are counted in the lanes of a vector: a count of them fits in a byte.
@@ -313,12 +339,11 @@ impl Marks {
             false => max_values,
         };
         let mut marks = Self::default();
-        // Each byte is seen with the one after it, so the last one is left.
         let mut blocks = 0;
-        while let Some((block, next, has_mark)) = bytes.block::<BLOCK>(is_mark) {
+        while let Some((block, has_mark)) = bytes.block::<BLOCK>(is_mark) {
             // Most of a long string has none, and this is less work than to count.
             if has_mark {
-                marks.add(block, next);
+                marks.add(block);
             }
             // The rest of a long string is no matter to a limit. Whether this is one takes
             // longer than to count what few blocks have.
@@ -334,40 +359,22 @@ impl Marks {
                 enough = usize::MAX;
             }
         }
-        // The rest is shorter than a block, and has one byte that none comes after.
-        let rest = bytes.rest();
-        marks.add(rest, rest.get(1..).unwrap_or_default());
-        if let Some(last) = rest.last() {
-            marks.opens += usize::from(is_open(*last));
-            marks.commas += usize::from(*last == b',');
-        }
+        // The rest is shorter than a block.
+        marks.add(bytes.rest());
         let is_past = marks.opens + marks.commas >= enough && count(json, max_values) > max_values;
         (!is_past).then_some(marks)
     }
 
-    /// Checks that the text which these are of is within the limits, but for how deep it is.
-    #[inline]
-    fn check(&self, json: &[u8]) -> Result<()> {
-        check_len(json.len())?;
-        if self.has_unicode_escape && engine::has_bad_escape(json) {
-            return Err(refused(json, ErrorKind::Syntax));
-        }
-        Ok(())
-    }
-
-    /// `next` has the byte after each one of the block, of which there are at most
-    /// [`BLOCK`].
+    /// The block has at most [`BLOCK`] bytes.
     #[inline(always)]
-    fn add(&mut self, block: &[u8], next: &[u8]) {
-        let (mut opens, mut commas, mut escapes) = (0_u8, 0_u8, 0_u8);
-        for (byte, next) in block.iter().zip(next) {
+    fn add(&mut self, block: &[u8]) {
+        let (mut opens, mut commas) = (0_u8, 0_u8);
+        for byte in block {
             opens += u8::from(is_open(*byte));
             commas += u8::from(*byte == b',');
-            escapes |= u8::from(*byte == b'\\') & u8::from(*next == b'u');
         }
         self.opens += usize::from(opens);
         self.commas += usize::from(commas);
-        self.has_unicode_escape |= escapes != 0;
     }
 }
 
@@ -431,11 +438,10 @@ mod tests {
     use super::*;
 
     /// The marks, one byte after the other.
-    fn marks_of(json: &[u8]) -> (usize, usize, bool) {
+    fn marks_of(json: &[u8]) -> (usize, usize) {
         (
             json.iter().filter(|byte| b"[{".contains(byte)).count(),
             json.iter().filter(|byte| **byte == b',').count(),
-            json.windows(2).any(|pair| pair == b"\\u"),
         )
     }
 
@@ -470,27 +476,23 @@ mod tests {
     fn every_mark_is_counted_wherever_it_is() {
         let of = |json: &[u8]| {
             let marks = Marks::of(&mut Utf8::new(json), usize::MAX).unwrap();
-            (marks.opens, marks.commas, marks.has_unicode_escape)
+            (marks.opens, marks.commas)
         };
         for len in 0..=2 * BLOCK + 35 {
             // As many as a count of one block can have.
-            for (byte, all) in [(b'[', (len, 0, false)), (b',', (0, len, false))] {
+            for (byte, all) in [(b'[', (len, 0)), (b',', (0, len))] {
                 assert_eq!(of(&vec![byte; len]), all, "{len}");
             }
-            assert_eq!(of(&vec![b'u'; len]), (0, 0, false), "{len}");
-            assert_eq!(of(&vec![b'\\'; len]), (0, 0, false), "{len}");
+            assert_eq!(of(&vec![b'u'; len]), (0, 0), "{len}");
+            assert_eq!(of(&vec![b'\\'; len]), (0, 0), "{len}");
             for at in 0..len {
                 let mut json = vec![b' '; len];
-                for (byte, marks) in [(b'{', (1, 0, false)), (b',', (0, 1, false))] {
+                for (byte, marks) in [(b'{', (1, 0)), (b',', (0, 1))] {
                     json[at] = byte;
                     assert_eq!(of(&json), marks, "{at} of {len}");
                 }
                 json[at] = b'\\';
-                assert_eq!(of(&json), (0, 0, false), "{at} of {len}");
-                if let Some(next) = json.get_mut(at + 1) {
-                    *next = b'u';
-                    assert_eq!(of(&json), (0, 0, true), "{at} of {len}");
-                }
+                assert_eq!(of(&json), (0, 0), "{at} of {len}");
             }
         }
         for byte in 0..=u8::MAX {
@@ -536,28 +538,24 @@ mod tests {
             let mut bytes = Utf8::new(json.as_bytes());
             let marks = Marks::of(&mut bytes, usize::MAX).unwrap();
             assert_eq!(bytes.finish(), Some(json));
-            (marks.opens, marks.commas, marks.has_unicode_escape)
+            (marks.opens, marks.commas)
         };
-        let word = "abcdefghijklmnop";
         for letters in ["a", "é", "€"] {
             let long = letters.repeat(3 * BLOCK);
             // The second block has no mark, so the rest of the string is skipped.
             let string = format!("[\"{long}{}", ",[".repeat(9));
-            assert_eq!(of(&format!("{string}\"")), (1, 0, false));
-            // It ends at the quote, and an escape is seen.
+            assert_eq!(of(&format!("{string}\"")), (1, 0));
+            // It ends at the quote.
             let after = ",[".repeat(BLOCK);
-            let (opens, commas, _) = of(&format!("{string}\"{after}"));
+            let (opens, commas) = of(&format!("{string}\"{after}"));
             assert_eq!((opens, commas), (1 + BLOCK, BLOCK), "{letters}");
-            assert!(of(&format!("{string}\\u0041{long}\"")).2);
-            let kept = of(&format!("{string}\\\"{word}{}\"", ",[".repeat(BLOCK)));
-            assert!(!kept.2);
         }
         // Words, but not in a string: all of them count.
         let words = "[true,null,false,1e5],".repeat(BLOCK);
-        assert_eq!(of(&words), (BLOCK, 4 * BLOCK, false));
+        assert_eq!(of(&words), (BLOCK, 4 * BLOCK));
         let spaces = format!("{}true", " ".repeat(15));
         let lists = format!("[{spaces}],").repeat(BLOCK);
-        assert_eq!(of(&lists), (BLOCK, BLOCK, false));
+        assert_eq!(of(&lists), (BLOCK, BLOCK));
         // What is no JSON is not read any further than to where it is wrong.
         let wrong = format!("[{}{}", "a".repeat(2 * BLOCK), "[".repeat(1000));
         let err = Limited::with_any_values(wrong.as_bytes()).err();

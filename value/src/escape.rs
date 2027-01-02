@@ -27,6 +27,8 @@
 //! 40 and 100 bytes, and slower from 256 bytes on, by 40% at 64 KiB. There is none
 //! for this reason.
 
+pub(crate) mod read;
+
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "neon",
@@ -71,21 +73,18 @@ impl<'a> Utf8<'a> {
         self.bytes.get(self.at..).unwrap_or_default()
     }
 
-    /// The next `N` bytes, the ones after each of them, and whether one of the `N` is a
-    /// mark. `None` if there are not more than `N`.
+    /// The next `N` bytes, and whether one of them is a mark. `None` if there are fewer.
     #[inline(always)]
     pub(crate) fn block<const N: usize>(
         &mut self,
         is_mark: impl Fn(u8) -> bool,
-    ) -> Option<(&'a [u8; N], &'a [u8; N], bool)> {
-        let rest = self.rest();
-        let next = rest.get(1..)?.first_chunk()?;
-        let block = rest.first_chunk()?;
+    ) -> Option<(&'a [u8; N], bool)> {
+        let block = self.rest().first_chunk()?;
         let (marks, all) = block.iter().fold((0, 0), |(marks, all), byte| {
             (marks | u8::from(is_mark(*byte)), all | *byte)
         });
         self.pass(N, all.is_ascii());
-        Some((block, next, marks != 0))
+        Some((block, marks != 0))
     }
 
     /// Goes on to the first quote, backslash or control character, and says how many bytes
@@ -1481,9 +1480,13 @@ mod neon {
     };
 
     #[cfg(not(miri))]
-    use core::arch::aarch64::{vqdmulhq_n_s16, vqmovn_u64, vqtbl1q_u8};
+    pub(super) use core::arch::aarch64::vqtbl1q_u8;
+    #[cfg(not(miri))]
+    use core::arch::aarch64::{vqdmulhq_n_s16, vqmovn_u64};
     #[cfg(miri)]
-    use without_instructions::{vqdmulhq_n_s16, vqmovn_u64, vqtbl1q_u8};
+    pub(super) use without_instructions::vqtbl1q_u8;
+    #[cfg(miri)]
+    use without_instructions::{vqdmulhq_n_s16, vqmovn_u64};
 
     use super::{EIGHT_DIGITS, INTEGERS, length, put_first};
 
@@ -1511,7 +1514,7 @@ mod neon {
     }
 
     #[inline(always)]
-    fn found(bytes: uint8x16_t) -> uint8x16_t {
+    pub(super) fn found(bytes: uint8x16_t) -> uint8x16_t {
         // SAFETY: this module is only built where NEON is always there.
         unsafe {
             vorrq_u8(
@@ -1534,7 +1537,7 @@ mod neon {
 
     /// Four bits for each byte, in order.
     #[inline(always)]
-    fn mask(found: uint8x16_t) -> u64 {
+    pub(super) fn mask(found: uint8x16_t) -> u64 {
         // SAFETY: as for `found`.
         unsafe {
             let found = vshrn_n_u16::<4>(vreinterpretq_u16_u8(found));
@@ -1763,7 +1766,7 @@ mod neon {
             }
         }
 
-        pub(super) fn vqtbl1q_u8(table: uint8x16_t, places: uint8x16_t) -> uint8x16_t {
+        pub(in super::super) fn vqtbl1q_u8(table: uint8x16_t, places: uint8x16_t) -> uint8x16_t {
             // SAFETY: as above.
             unsafe {
                 let (table, places): ([u8; 16], [u8; 16]) = (transmute(table), transmute(places));
@@ -1873,7 +1876,7 @@ mod sse2 {
     }
 
     #[inline(always)]
-    fn found(bytes: __m128i) -> __m128i {
+    pub(super) fn found(bytes: __m128i) -> __m128i {
         // SAFETY: as for `load`.
         unsafe {
             _mm_or_si128(
@@ -1896,7 +1899,7 @@ mod sse2 {
 
     /// One bit for each byte.
     #[inline(always)]
-    fn mask(found: __m128i) -> u64 {
+    pub(super) fn mask(found: __m128i) -> u64 {
         // SAFETY: as for `load`.
         u64::from(unsafe { _mm_movemask_epi8(found) }.cast_unsigned())
     }
@@ -2465,10 +2468,9 @@ mod tests {
 
         let of = |bytes: &[u8]| {
             let (mut utf8, mut blocks) = (Utf8::new(bytes), 0);
-            while let Some((block, next, has_mark)) = utf8.block::<N>(|byte| byte == b'!') {
+            while let Some((block, has_mark)) = utf8.block::<N>(|byte| byte == b'!') {
                 let at = blocks * N;
                 assert_eq!(block, &bytes[at..at + N]);
-                assert_eq!(next, &bytes[at + 1..at + 1 + N]);
                 assert_eq!(has_mark, block.contains(&b'!'));
                 blocks += 1;
             }
@@ -2876,9 +2878,6 @@ mod tests {
         let mut kernels = kernels();
         kernels.push(("serde_json", |out, value| {
             serde_json::to_writer(out, value).unwrap()
-        }));
-        kernels.push(("the engine", |out, value| {
-            crate::json::engine::to_writer(out, value).unwrap()
         }));
 
         let every = |step: usize| -> String {

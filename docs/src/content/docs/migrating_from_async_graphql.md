@@ -42,9 +42,9 @@ All crates of a build that share types with your schema have to use the same pac
 
 ### Features
 
-**If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it has the types and `Schema::sdl`, but not introspection, `Schema::execute`, `Request` or anything else that executes a request, and it needs neither JSON library. The integrations with axum and actix-web turn it on.
+**If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it has the types and `Schema::sdl`, but not introspection, `Schema::execute`, `Request` or anything else that executes a request, and it needs no JSON library. The integrations with axum and actix-web turn it on.
 
-Only `resolvers`, `serde_json` and `sonic-rs` are on by default. async-graphql also had `dynamic-schema`, `graphiql` and `tempfile` in its defaults.
+Only `resolvers` and `serde_json` are on by default. async-graphql also had `dynamic-schema`, `graphiql` and `tempfile` in its defaults.
 
 | You used | Now |
 | --- | --- |
@@ -63,22 +63,23 @@ These are new:
 | `resolvers` | Compiles the resolvers, and all else that executes a request. A default |
 | `bytes` | The `Bytes` of the crate `bytes` as a scalar. On with `resolvers` |
 | `chrono-local` | The scalar for `chrono::DateTime<Local>`. On with `resolvers` and `chrono` |
-| `serde_json` | Reads and writes JSON with serde_json, and converts from and to its types. A default |
-| `sonic-rs` | Reads and writes JSON with sonic-rs, also if `serde_json` is on, except on targets with 32 bits. A default |
+| `serde_json` | Reads and writes JSON, and converts from and to the types of serde_json. A default |
 | `hash-rapidhash` | Hashes with rapidhash in the tables of the library, in place of foldhash |
 | `hash-siphash` | Hashes with the hasher of the standard library, also if `hash-rapidhash` is on |
 | `incremental-delivery` | `@defer` and `@stream` for queries and mutations, in [responses in parts](http_requests.md#responses-in-parts) |
 | `grow-stack` | Requests that are [nested deeper](limits.md#deeper-requests) than the limits allow without it |
 
-With `resolvers`, one of `serde_json` and `sonic-rs` has to be on, so name both if you write `default-features = false`:
+`resolvers` needs `serde_json`, so name both if you write `default-features = false`:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.0.0", default-features = false, features = ["resolvers", "sonic-rs", "tempfile"] }
-graphql-turbo-axum = { version = "2.0.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "2.0.0", default-features = false, features = ["resolvers", "serde_json", "tempfile"] }
+graphql-turbo-axum = { version = "2.0.0", default-features = false, features = ["serde_json", "ws"] }
 ```
 
-`graphql-turbo-extras` and both integrations have the same two features for JSON.
+`graphql-turbo-extras` and both integrations have the feature `serde_json` too, as a default.
+
+The feature `sonic-rs` of these crates is deprecated. It is the same as `serde_json`.
 
 An application with uploads, GraphiQL, dynamic schemas and subscriptions, before:
 
@@ -124,7 +125,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 
 | What the compiler says | See |
 | --- | --- |
-| ``enable the feature `serde_json` or `sonic-rs` `` | [Features](#features) |
+| ``enable the feature `serde_json` `` | [Features](#features) |
 | ``unresolved import `async_graphql::dynamic` ``, or `GraphiQLSource`, `GraphQLSubscription` and others that need a feature | [Features](#features) |
 | ``cannot find type `FieldResult` in crate `async_graphql` ``, or `FieldError` | [Exports that are gone](#exports-that-are-gone) |
 | ``cannot find `async_trait` in `async_graphql` ``, ``unresolved import `async_graphql::static_assertions_next` `` | [Exports that are gone](#exports-that-are-gone) |
@@ -1877,7 +1878,7 @@ Now:
 # async fn main() {
 # let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 # let response = schema.execute("{ value }").await;
-// The engine of the features. A float without a value is an error and not `null`.
+// A float without a value is an error and not `null`.
 let text = json::to_string(&response).unwrap();
 assert_eq!(text, r#"{"data":{"value":1}}"#);
 assert!(json::to_string(&f64::NAN).is_err());
@@ -3687,7 +3688,7 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 
 ## What stays the same
 
-- The cursors of `OpaqueCursor`: those that a client kept can still be read. New ones have the same text, whichever JSON library is used.
+- The cursors of `OpaqueCursor`: those that a client kept can still be read. New ones have the same text.
 - The request format, batches, the multipart request protocol, and both WebSocket protocols.
 
 ## Worth a look
@@ -3701,7 +3702,6 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 - `Lookahead::on::<T>()` and `Lookahead::for_type` ask what is selected for one type of an [interface or a union](context.md#interfaces-and-unions). Without them `look_ahead` still answers for any type, so a resolver that loads by it may read more than a request needs.
 - [Conditional GET requests](cache_control.md#requests-for-what-has-changed): with `RequestOptions::conditional_get(true)`, a response has an `ETag`, and a client that has it already gets the status 304.
 - `Extension::wants` and `Extension::has_resolve` say which fields an [extension](extensions.md) is told of. One that is told of few costs less.
-- The feature `sonic-rs`. Responses are written by this library itself with either engine, so the choice is about reading: request bodies, variables, and JSON scalars. It can pay off for a server that reads large ones, and makes little difference for small queries. Measure it with your own requests. `serde_json` is still built if `axum` has its feature `json`, and always with `actix-web`.
 - The features `hash-rapidhash` and `hash-siphash`. The default is foldhash, which is fast and has a random seed in each process. Take `hash-siphash` if your policy asks for the hasher of the standard library.
 
 ## Checklist

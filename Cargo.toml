@@ -83,8 +83,8 @@ resolvers = [
 raw_value = ["serde_json", "graphql-turbo-value/raw_value"]
 # `@defer` and `@stream`, after a draft of the specification.
 incremental-delivery = ["resolvers", "graphql-turbo-parser/incremental-delivery"]
-# JSON is read and written with one of these two, and with sonic-rs if both are
-# enabled. The first one also brings the conversions from and to its types.
+# Read and write JSON, and convert from and to the types of serde_json. Requests are read
+# and responses are written without that crate, which does the rest.
 serde_json = ["dep:serde_json", "graphql-turbo-value/serde_json"]
 regex = ["dep:regex", "dep:regex-syntax"]
 # Resolve the events of a subscription once for all subscribers that ask for the same.
@@ -92,7 +92,9 @@ shared-subscriptions = [
   "graphql-turbo-derive/shared-subscriptions",
   "graphql-turbo-value/shared-text",
 ]
-sonic-rs = ["graphql-turbo-value/sonic-rs"]
+# Deprecated: the same as `serde_json`. Nothing uses the crate sonic-rs any more, and the
+# name is kept for the builds that have it.
+sonic-rs = ["serde_json"]
 
 [[bench]]
 name = "incremental_delivery"

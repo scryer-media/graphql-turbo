@@ -6,7 +6,7 @@
 use std::fmt;
 
 use bytes::Bytes;
-use graphql_turbo_value::json::{self, Limited, Refused};
+use graphql_turbo_value::json::{self, DocumentSeed, Limited, Reader, Refused};
 use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use super::{Protocols, WsMessage};
@@ -38,8 +38,18 @@ pub(super) enum Received {
 
 /// `max_values` is how many values it may have.
 pub(super) fn read(message: &[u8], max_values: usize) -> Received {
+    match Reader::new(message, max_values).and_then(|message| ClientMessage::read(&message)) {
+        Some(message) => Received::Message(message),
+        None => read_or_say_why(message, max_values),
+    }
+}
+
+/// Starts again to find out what is wrong with the message, and where.
+#[cold]
+#[inline(never)]
+fn read_or_say_why(message: &[u8], max_values: usize) -> Received {
     match Limited::from_slice(message, max_values) {
-        Ok(message) => match ClientMessage::parse(message) {
+        Ok(message) => match ClientMessage::parse(&message) {
             Ok(message) => Received::Message(message),
             Err(err) => Received::Invalid(err),
         },
@@ -234,11 +244,27 @@ wire_names! {
 }
 
 impl ClientMessage {
-    fn parse(message: Limited<'_>) -> json::Result<Self> {
-        let request = ReadRequest(ReadVariables::AsTheyAre(message.document_seed()));
+    fn parse(message: &Limited<'_>) -> json::Result<Self> {
+        Self::by(message.document_seed(), |visitor| {
+            message.read_kept(visitor)
+        })
+    }
+
+    /// `None` if the message is refused, without the reason.
+    fn read(message: &Reader<'_>) -> Option<Self> {
+        let read = |visitor: Message<'_>| message.read(visitor).ok_or(());
+        Self::by(message.document_seed(), read).ok()
+    }
+
+    /// `read` reads the text that the seed is of.
+    fn by<'a, E>(
+        variables: DocumentSeed<'a>,
+        read: impl Fn(Message<'a>) -> Result<Read, E>,
+    ) -> Result<Self, E> {
+        let request = ReadRequest(ReadVariables::AsTheyAre(variables));
         let mut ty = None;
         loop {
-            match message.read_kept(Message { ty, request })? {
+            match read(Message { ty, request })? {
                 Read::Message(message) => return Ok(message),
                 Read::Again(known) => ty = Some(known),
             }
@@ -376,8 +402,107 @@ mod tests {
         }
     }
 
+    /// Reads it both ways, which are the same.
     fn from_bytes(text: impl AsRef<[u8]>) -> json::Result<ClientMessage> {
-        ClientMessage::parse(Limited::with_any_values(text.as_ref())?)
+        let text = text.as_ref();
+        let why = Limited::with_any_values(text).and_then(|text| ClientMessage::parse(&text));
+        let read = Reader::new(text, usize::MAX).and_then(|text| ClientMessage::read(&text));
+        let text = text.escape_ascii().to_string();
+        match (read, why) {
+            (Some(read), Ok(why)) => {
+                assert_eq!(shown(&read), shown(&why), "{text}");
+                Ok(read)
+            }
+            // These are no value, so what they are in may only be ignored. The reader leaves
+            // that to the library.
+            (None, Ok(why)) => {
+                assert!(text.contains("e999") || text.contains("ud800"), "{text}");
+                Ok(why)
+            }
+            (None, Err(why)) => Err(why),
+            (Some(_), Err(why)) => panic!("{text} is refused: {why}"),
+        }
+    }
+
+    fn shown(message: &ClientMessage) -> String {
+        match message {
+            ClientMessage::ConnectionInit { payload } => format!("init {payload:?}"),
+            ClientMessage::Start { id, payload } => format!("start {id:?} {payload:?}"),
+            ClientMessage::Subscribe { id, payload } => format!("subscribe {id:?} {payload:?}"),
+            ClientMessage::Stop { id } => format!("stop {id:?}"),
+            ClientMessage::Complete { id } => format!("complete {id:?}"),
+            ClientMessage::ConnectionTerminate => "terminate".to_owned(),
+            ClientMessage::Ping { payload } => format!("ping {payload:?}"),
+            ClientMessage::Pong => "pong".to_owned(),
+        }
+    }
+
+    /// With spaces everywhere, in every order, and cut off at every byte.
+    #[test]
+    fn a_message_is_read_as_a_whole_or_not_at_all() {
+        let query = r#"{"query":"{ a(b: \"c\") }","variables":{"v":[1,{}]},"extensions":{"e":1}}"#;
+        let junk = r#"[{"id":[1,"]"],"type":{}},null]"#;
+        for ty in ["subscribe", "start"] {
+            let members = [
+                ("type", format!("{ty:?}")),
+                ("id", "\"7\"".to_owned()),
+                ("payload", query.to_owned()),
+                ("more", junk.to_owned()),
+            ];
+            for start in 0..members.len() {
+                let mut members = members.clone();
+                members.rotate_left(start);
+                for is_reversed in [false, true] {
+                    if is_reversed {
+                        members.reverse();
+                    }
+                    for space in ["", " ", "\n\t", "\r\n                    "] {
+                        let fields: Vec<_> = (members.iter())
+                            .map(|(name, value)| {
+                                format!("{space}\"{name}\"{space}:{space}{value}{space}")
+                            })
+                            .collect();
+                        let text = format!("{space}{{{}}}{space}", fields.join(","));
+                        let (id, request) = request_of(&text).unwrap();
+                        assert_eq!(id, "7");
+                        assert_eq!(request.query, "{ a(b: \"c\") }");
+                        assert_eq!(
+                            request.variables,
+                            Variables::from_value(value!({"v": [1, {}]}))
+                        );
+                        assert_eq!(request.extensions["e"], value!(1));
+                        if space.len() <= 1 {
+                            for end in 0..text.trim_end().len() {
+                                assert!(from_bytes(&text[..end]).is_err(), "{text} to {end}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The message, its members, and the values in them.
+    #[test]
+    fn the_values_of_a_message_are_counted_once() {
+        for (text, values) in [
+            (r#"{"type":"ping"}"#, 2),
+            (r#"{"type":"ping","payload":{"a":[1,2]}}"#, 6),
+            (r#"{"payload":{"a":[1,2]},"type":"ping"}"#, 6),
+            (
+                r#"{"payload":{"query":"{a}","variables":{"b":1}},"id":"1","type":"start"}"#,
+                7,
+            ),
+            (r#"{"type":"stop","id":"1","more":[[],{}]}"#, 6),
+        ] {
+            for max in 1..values + 3 {
+                let fits = max >= values;
+                let own = Reader::new(text.as_bytes(), max).unwrap();
+                assert_eq!(ClientMessage::read(&own).is_some(), fits, "{text}, {max}");
+                let is_past = matches!(read(text.as_bytes(), max), Received::TooManyValues);
+                assert_eq!(is_past, !fits, "{text}, {max}");
+            }
+        }
     }
 
     fn request_of(text: &str) -> Option<(String, Request)> {

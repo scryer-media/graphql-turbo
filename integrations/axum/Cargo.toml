@@ -15,7 +15,8 @@ version = "2.2.0"
 [features]
 default = ["serde_json", "sonic-rs"]
 serde_json = ["graphql-turbo/serde_json"]
-sonic-rs = ["graphql-turbo/sonic-rs"]
+# Deprecated: the same as `serde_json`, and kept for the builds that have it.
+sonic-rs = ["serde_json"]
 # The answer to a query with `@defer` or `@stream` in parts.
 incremental-delivery = ["graphql-turbo/incremental-delivery"]
 # Subscriptions over WebSockets.

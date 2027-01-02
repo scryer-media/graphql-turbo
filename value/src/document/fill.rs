@@ -53,14 +53,14 @@ pub(crate) struct Found {
 
 /// A list or an object whose end is not read yet.
 #[derive(Clone, Copy)]
-struct Open {
+pub(crate) struct Open {
     at: usize,
     steps: usize,
 }
 
 /// Which names an object may have already, a bit for each.
 #[derive(Clone, Copy, Default)]
-struct Names {
+pub(crate) struct Names {
     bits: u128,
     may_repeat: bool,
 }
@@ -69,7 +69,7 @@ impl Names {
     /// Most objects have few names, which mostly differ in their length or in one of three
     /// bytes. So for most of them nothing else is looked at.
     #[inline]
-    fn add(&mut self, name: &str) {
+    pub(crate) fn add(&mut self, name: &str) {
         let name = name.as_bytes();
         let byte = |at: usize| u32::from(name.get(at).copied().unwrap_or_default());
         let last = name.len().wrapping_sub(1);
@@ -112,7 +112,7 @@ impl Filling {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn push(&mut self, entry: Entry) {
         if self.flat.entries.len() == self.flat.entries.capacity() {
             self.grow();
@@ -130,22 +130,22 @@ impl Filling {
     }
 
     #[inline]
-    fn null(&mut self) {
+    pub(crate) fn null(&mut self) {
         self.push(Entry::Null);
     }
 
     #[inline]
-    fn boolean(&mut self, value: bool) {
+    pub(crate) fn boolean(&mut self, value: bool) {
         self.push(Entry::Boolean(value));
     }
 
     #[inline]
-    fn unsigned(&mut self, value: u64) {
+    pub(crate) fn unsigned(&mut self, value: u64) {
         self.push(Entry::Unsigned(value));
     }
 
     #[inline]
-    fn signed(&mut self, value: i64) {
+    pub(crate) fn signed(&mut self, value: i64) {
         self.push(match u64::try_from(value) {
             Ok(value) => Entry::Unsigned(value),
             Err(_) => Entry::Negative(value),
@@ -154,7 +154,7 @@ impl Filling {
 
     /// Whether there is such a number.
     #[inline]
-    fn float(&mut self, value: f64) -> bool {
+    pub(crate) fn float(&mut self, value: f64) -> bool {
         // Without the sign of a zero.
         self.push(Entry::Float(value + 0.0));
         value.is_finite()
@@ -169,9 +169,26 @@ impl Filling {
         self.push(Entry::Text(Span { start, len }));
     }
 
+    /// A string or a name that `write` appends to the texts. `None` if it does not.
+    #[inline(always)]
+    pub(crate) fn text_by(
+        &mut self,
+        write: impl FnOnce(&mut String) -> Option<()>,
+    ) -> Option<&str> {
+        let start = self.flat.text.len();
+        write(&mut self.flat.text)?;
+        let len = self.flat.text.len() - start;
+        self.steps += len / BYTES_PER_VALUE;
+        self.push(Entry::Text(Span {
+            start: short(start),
+            len: short(len),
+        }));
+        self.flat.text.get(start..)
+    }
+
     /// The start of a list or an object that is in `depth` others. `None` if that is too deep.
     #[inline]
-    fn open(&mut self, depth: usize) -> Option<Open> {
+    pub(crate) fn open(&mut self, depth: usize) -> Option<Open> {
         if depth >= MAX_DEPTH {
             return None;
         }
@@ -202,13 +219,13 @@ impl Filling {
     }
 
     #[inline]
-    fn close_list(&mut self, open: Open, len: usize) {
+    pub(crate) fn close_list(&mut self, open: Open, len: usize) {
         let extent = self.extent(open, len);
         self.close(open, Entry::List(extent));
     }
 
     #[inline]
-    fn close_object(&mut self, open: Open, len: usize, names: Names) {
+    pub(crate) fn close_object(&mut self, open: Open, len: usize, names: Names) {
         let extent = self.extent(open, len);
         self.close(open, Entry::Object(extent));
         if names.may_repeat && !self.has_name_twice {
@@ -217,7 +234,6 @@ impl Filling {
     }
 
     /// The text that is the only value of an object which is read.
-    #[cfg(feature = "serde_json")]
     fn only_text(&self, open: Open) -> Option<Span> {
         match self.flat.entries.get(open.at + 1..)? {
             [_, Entry::Text(span)] => Some(*span),
@@ -227,7 +243,6 @@ impl Filling {
 
     /// Puts a number in the place of what `serde_json` hands over as an object, which has the
     /// text of it.
-    #[cfg(feature = "serde_json")]
     #[inline(never)]
     fn close_number(&mut self, open: Open, text: Span) -> Result<(), crate::ParseNumberError> {
         let number = crate::serde_json_compat::number(self.flat.text(text))?;
@@ -250,7 +265,7 @@ impl Filling {
 
     /// The document, and what was found out. `None` if there is more than it can have, which
     /// no text that may be read has.
-    fn finish(mut self) -> Option<(Document, Found)> {
+    pub(crate) fn finish(mut self) -> Option<(Document, Found)> {
         let most = u32::MAX as usize;
         if self.flat.entries.len() >= most || self.flat.text.len() > most {
             return None;
@@ -528,12 +543,9 @@ impl<'de> Visitor<'de> for Fill<'_> {
                 depth: self.depth + 1,
             })?;
             len += 1;
-            #[cfg(feature = "serde_json")]
             if is_number && let Some(span) = self.into.only_text(open) {
                 return self.into.close_number(open, span).map_err(Error::custom);
             }
-            #[cfg(not(feature = "serde_json"))]
-            let _: bool = is_number;
         }
         self.into.close_object(open, len, names);
         Ok(())
@@ -560,11 +572,7 @@ impl<'de> DeserializeSeed<'de> for FillName<'_> {
 
     #[inline]
     fn deserialize<D: Deserializer<'de>>(self, name: D) -> Result<bool, D::Error> {
-        if cfg!(feature = "serde_json") {
-            name.deserialize_newtype_struct("Name", self)
-        } else {
-            name.deserialize_str(Plain(self))
-        }
+        name.deserialize_newtype_struct("Name", self)
     }
 }
 
@@ -582,10 +590,7 @@ impl<'de> Visitor<'de> for FillName<'_> {
 
     #[inline]
     fn visit_str<E>(self, name: &str) -> Result<bool, E> {
-        #[cfg(feature = "serde_json")]
         let is_number = name == crate::serde_json_compat::NUMBER_TOKEN;
-        #[cfg(not(feature = "serde_json"))]
-        let is_number = false;
         self.add(name);
         Ok(is_number)
     }
@@ -611,7 +616,7 @@ impl<'de> Visitor<'de> for Plain<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ConstValue;
+    use crate::{ConstValue, json::Reader};
 
     fn with_serde_json(json: &str) -> serde_json::Result<Document> {
         let mut deserializer = serde_json::Deserializer::from_str(json);
@@ -620,7 +625,8 @@ mod tests {
         Ok(document)
     }
 
-    /// What the engine of this build reads, which is the same as the other one does.
+    /// What is read with little room at first, which is the same as with enough of it, and as
+    /// the reader that is used for requests does.
     fn flat(json: &str) -> Flat {
         let mut deserializer = crate::json::engine::text_deserializer(json);
         // With little room, which has to grow then.
@@ -633,6 +639,11 @@ mod tests {
             panic!("no flat document");
         };
         assert_eq!(flat, other, "{json}");
+        let reader = Reader::new(json.as_bytes(), usize::MAX).unwrap();
+        let Form::Flat(own) = reader.only_document().unwrap().0 else {
+            panic!("no flat document");
+        };
+        assert_eq!(flat, own, "{json}");
         assert!(flat.entries.len() <= json.len() && flat.text.len() <= json.len());
         let brackets = json.matches(['[', '{']).count();
         // No text here has one in a string.

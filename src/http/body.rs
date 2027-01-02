@@ -10,8 +10,9 @@ use futures_util::{
 };
 use graphql_turbo_value::{
     Variables,
-    json::{self, Limited, Refused},
+    json::{self, DocumentSeed, Limited, Reader, Refused},
 };
+use serde_core::Deserialize;
 
 #[cfg(feature = "multipart")]
 use super::multipart;
@@ -55,9 +56,7 @@ pub fn parse_query_string(
         Some(text) => {
             let text = decode(text, &mut buffer);
             let invalid = |err| invalid(ParameterError::Invalid("variables", err));
-            within(text.as_bytes(), opts, invalid)?
-                .parse()
-                .map_err(invalid)?
+            read_parameter(&text, opts, invalid)?
         }
         None => Variables::default(),
     };
@@ -68,9 +67,7 @@ pub fn parse_query_string(
                 Some(received) => received,
                 None => {
                     let invalid = |err| invalid(ParameterError::Invalid("extensions", err));
-                    within(text.as_bytes(), opts, invalid)?
-                        .parse()
-                        .map_err(invalid)?
+                    read_parameter(&text, opts, invalid)?
                 }
             }
         }
@@ -91,6 +88,21 @@ pub fn parse_query_string(
     request.variables = variables;
     extensions.put_into(&mut request);
     Ok(request)
+}
+
+/// Reads the JSON of one of the parameters.
+fn read_parameter<'a, T: Deserialize<'a>>(
+    text: &'a str,
+    opts: &RequestOptions,
+    invalid: impl Fn(json::Error) -> ParseRequestError,
+) -> Result<T, ParseRequestError> {
+    match Reader::new(text.as_bytes(), opts.max_json_values).and_then(|text| text.parse()) {
+        Some(value) => Ok(value),
+        // Starts again to find out what is wrong.
+        None => within(text.as_bytes(), opts, &invalid)?
+            .parse()
+            .map_err(invalid),
+    }
 }
 
 /// Receive a GraphQL request from a content type and body. A list of requests is
@@ -287,23 +299,10 @@ pub(crate) fn parse_batch(
     data: &[u8],
     opts: &RequestOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
-    let invalid = |err: json::Error| match err.kind() {
-        json::ErrorKind::Structure => ParseRequestError::NotARequest(Box::new(err)),
-        _ => ParseRequestError::InvalidRequest(Box::new(err)),
+    let mut batch = match read_batch(data, opts) {
+        Some(batch) => batch,
+        None => read_batch_or_say_why(data, opts)?,
     };
-    let data = within(data, opts, invalid)?;
-    let mut refusal = None;
-    let visitor = BatchVisitor {
-        max: opts.allow_batch.then_some(opts.max_batch_size),
-        refusal: &mut refusal,
-        request: ReadRequest(ReadVariables::AsTheyAre(data.document_seed())),
-    };
-    let batch = data.read_kept(visitor);
-    let mut batch = batch.map_err(|err| match refusal {
-        // The text is read up to there, and may be too deep after it.
-        Some(refusal) => data.check_depth().err().map_or(refusal, invalid),
-        None => invalid(err),
-    })?;
     if opts.statuses != Statuses::default() {
         for request in batch.iter_mut() {
             request.statuses = opts.statuses;
@@ -311,6 +310,49 @@ pub(crate) fn parse_batch(
     }
     Ok(batch)
 }
+
+/// `None` if the body is refused, without the reason.
+fn read_batch(data: &[u8], opts: &RequestOptions) -> Option<BatchRequest> {
+    let data = Reader::new(data, opts.max_json_values)?;
+    data.read(visitor(opts, &mut None, data.document_seed()))
+}
+
+/// Starts again to find out what is wrong with the body, in which order things are wrong,
+/// and where.
+#[cold]
+#[inline(never)]
+fn read_batch_or_say_why(
+    data: &[u8],
+    opts: &RequestOptions,
+) -> Result<BatchRequest, ParseRequestError> {
+    let invalid = |err: json::Error| match err.kind() {
+        json::ErrorKind::Structure => ParseRequestError::NotARequest(Box::new(err)),
+        _ => ParseRequestError::InvalidRequest(Box::new(err)),
+    };
+    let data = within(data, opts, invalid)?;
+    let mut refusal = None;
+    let batch = data.read_kept(visitor(opts, &mut refusal, data.document_seed()));
+    batch.map_err(|err| match refusal {
+        // The text is read up to there, and may be too deep after it.
+        Some(refusal) => data.check_depth().err().map_or(refusal, invalid),
+        None => invalid(err),
+    })
+}
+
+fn visitor<'a>(
+    opts: &RequestOptions,
+    refusal: &'a mut Option<ParseRequestError>,
+    variables: DocumentSeed<'a>,
+) -> BatchVisitor<'a> {
+    BatchVisitor {
+        max: opts.allow_batch.then_some(opts.max_batch_size),
+        refusal,
+        request: ReadRequest(ReadVariables::AsTheyAre(variables)),
+    }
+}
+
+#[cfg(test)]
+mod envelope_tests;
 
 #[cfg(test)]
 mod tests {

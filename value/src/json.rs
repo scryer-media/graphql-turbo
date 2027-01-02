@@ -3,34 +3,17 @@
 
 //! JSON as this crate reads and writes it.
 //!
-//! It is read with `sonic-rs` when that feature is enabled, and with
-//! `serde_json` otherwise. Which of them it is makes no difference to what is
-//! accepted, to the values, or to the text of an error.
+//! What a client sends is read by [`Reader`], and responses are written here as well.
+//! `serde_json` reads what the reader refuses, to say why, and it reads and writes the values
+//! of other types.
 //!
 //! What is read may be at most [`MAX_DEPTH`] lists and objects deep and
 //! [`MAX_LEN`] bytes long.
 
 mod check;
-/// The library that reads and writes JSON. This is the one place that says which it is: both
-/// files have the same items, and nothing else asks.
-#[cfg_attr(
-    all(
-        feature = "sonic-rs",
-        not(target_arch = "x86"),
-        any(target_pointer_width = "64", not(feature = "serde_json"))
-    ),
-    path = "json/engine/sonic.rs"
-)]
-#[cfg_attr(
-    not(all(
-        feature = "sonic-rs",
-        not(target_arch = "x86"),
-        any(target_pointer_width = "64", not(feature = "serde_json"))
-    )),
-    path = "json/engine/serde.rs"
-)]
 pub(crate) mod engine;
 mod limits;
+mod reader;
 
 use std::fmt;
 
@@ -38,6 +21,8 @@ pub(crate) use check::check;
 use limits::check_limits;
 #[doc(hidden)]
 pub use limits::{DocumentSeed, Limited, Refused, has_more_values};
+#[doc(hidden)]
+pub use reader::Reader;
 use serde_core::{Deserialize, Deserializer, Serialize, de::Visitor};
 
 use crate::{ConstValue, escape};
@@ -128,8 +113,8 @@ impl Error {
         }
     }
 
-    /// Why a library refused `json`. Libraries put parts of the text in their
-    /// errors, and each has its own names for what can be wrong.
+    /// Why the library refused `json`. It puts parts of the text in its errors, and
+    /// has its own names for what can be wrong.
     #[cold]
     fn refused(json: &[u8], line: usize, column: usize) -> Self {
         check(json).err().unwrap_or(Self {
@@ -148,7 +133,7 @@ impl fmt::Display for Error {
             ErrorKind::TooDeep => "JSON is nested too deep",
             ErrorKind::NumberOutOfRange => "JSON number is out of range",
             ErrorKind::TooLong => return f.write_str("JSON is too long"),
-            // Where depends on the library.
+            // Where depends on how it is read.
             ErrorKind::Structure => {
                 return f.write_str("JSON does not have the expected structure");
             }
@@ -175,7 +160,7 @@ pub fn check_len(len: usize) -> Result<()> {
 ///
 /// When the text is not JSON or not a `T`.
 pub fn from_slice<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T> {
-    // Once for all of it, and not again for each string. A library may not look
+    // Once for all of it, and not again for each string. `serde_json` does not look
     // at strings that nothing reads.
     Limited::with_any_values(json)?.parse()
 }
@@ -253,7 +238,7 @@ pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     engine::to_vec(value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
-/// The libraries write `null` for a float that JSON has no text for, and all that there is
+/// The library writes `null` for a float that JSON has no text for, and all that there is
 /// also if there is no room for it.
 fn check_writable<T: Serialize + ?Sized>(value: &T) -> Result<()> {
     if crate::finite::can_be_written(value) {
@@ -505,7 +490,7 @@ mod tests {
 
     #[test]
     fn negative_zero_is_read_as_zero() {
-        // `sonic-rs` has one float for all of these.
+        // `serde_json` reads the integer as a float.
         for json in ["-0", "-0.0", "-0e5", "-0.000E-3", "0.0"] {
             let ConstValue::Number(number) = read(json).unwrap() else {
                 panic!("{json}");

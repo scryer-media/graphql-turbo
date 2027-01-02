@@ -22,7 +22,7 @@ It is a hard fork of [async-graphql](https://github.com/async-graphql/async-grap
 - **Ultra fast codegen and compile times.** The macros generate little code, so a crate that defines a schema builds quickly, also on a small CI machine.
 - **Fast at run time, with minimal memory overhead.** A request is answered with as little work and as little memory as it needs.
 
-The fork also takes in fixes that are waiting to be merged into async-graphql, and it reads and writes JSON with [sonic-rs](https://github.com/cloudwego/sonic-rs) by default, and with `serde_json` on targets with 32 bits or when you choose it.
+The fork also takes in fixes that are waiting to be merged into async-graphql, and it reads requests and writes responses with code of its own for JSON. `serde_json` reads and writes all other JSON.
 
 ## Compile time
 
@@ -42,7 +42,7 @@ These are from an Apple M1 Max with Rust 1.97.1, the better of two builds. `carg
 
 ## Run time
 
-What a server does for a request once it has the query: run it and write the response as JSON. One schema and the same requests with both libraries, in the `release` profile, with sonic-rs as the JSON engine of graphql-turbo, as by default, and the features `dataloader`, `dynamic-schema` and `tokio` of both. Memory is the most that is allocated at once for the request:
+What a server does for a request once it has the query: run it and write the response as JSON. One schema and the same requests with both libraries, in the `release` profile, with the features `dataloader`, `dynamic-schema` and `tokio` of both. Memory is the most that is allocated at once for the request:
 
 | Case | graphql-turbo | async-graphql 8.0.0-rc.5 | Times as long | Memory, graphql-turbo | Memory, async-graphql |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -55,7 +55,7 @@ What a server does for a request once it has the query: run it and write the res
 
 Behind axum on the same machine, with 16 clients, the query of a real application is answered 8,269 times a second, against 3,735, and the 100 objects 71,820 times, against 7,967.
 
-These are from the same Apple M1 Max, the best of five rounds. `cargo run --release` in `benches/versus` measures them again, and with `http` the requests over HTTP.
+These are of graphql-turbo 2.1.1, which read JSON with sonic-rs, from the same Apple M1 Max, the best of five rounds. `cargo run --release` in `benches/versus` measures them again, and with `http` the requests over HTTP.
 
 ## Coming from async-graphql
 
@@ -217,7 +217,7 @@ With actix-web, a server that sends multipart responses should set `HttpServer::
 
 ## Crate features
 
-Only `resolvers`, `serde_json` and `sonic-rs` are on by default. The integration crates have the features `serde_json` and `sonic-rs`, which turn on the features of the same names in this crate, and `ws`. They have `incremental-delivery` too, which does the same.
+Only `resolvers` and `serde_json` are on by default. The integration crates have the feature `serde_json`, a default that turns on the one of the same name in this crate, and `ws`. They have `incremental-delivery` too, which does the same.
 
 The **adds** column is what a feature costs to build. It is what the feature adds to a debug build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 on an Apple M5 Max (`cargo xtask compile-bench features`). For scale, the build takes 166.1 with `resolvers` and `serde_json`, and 95.3 with no feature. When reading the column:
 
@@ -249,8 +249,8 @@ The **adds** column is what a feature costs to build. It is what the feature add
 | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |    34.1 |
 | **`resolvers`**                | Compile the resolvers, and all else that executes a request. Activated by default. Without it, a program can only write `Schema::sdl` to a file.                                              |    59.2 |
 | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |     0.9 |
-| **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |    11.6 |
-| **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated. Activated by default.                                                          |    70.3 |
+| **`serde_json`**               | Read and write JSON, with [`serde_json`](https://crates.io/crates/serde_json) for what is no request or response, and convert from and to its types. Activated by default.                    |    11.6 |
+| **`sonic-rs`**                 | Deprecated: the same as `serde_json`. The crate `sonic-rs` is not used any more.                                                                                                              |     0.0 |
 | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |     5.6 |
 | **`time`**                     | The dates, times and durations of the [`time` crate](https://github.com/time-rs/time), version 0.3.                                                                                           |    16.9 |
 | **`tokio`**                    | Provide the spawner and the timer for [`tokio`](https://crates.io/crates/tokio). The integration crates activate it.                                                                          |     7.8 |
@@ -265,16 +265,18 @@ The **adds** column is what a feature costs to build. It is what the feature add
 
 ### JSON
 
-A build with `resolvers` needs at least one of `serde_json` and `sonic-rs`, and both are on by default. When both are on, sonic-rs is the one that reads and writes JSON on a target with 64 bits, and `serde_json` on one with 32 bits. sonic-rs has no code for x86 with 32 bits, where `serde_json` has to be on. To read and write with `serde_json` everywhere, turn the default features off and name `resolvers` and `serde_json`. To build without `serde_json` at all, turn them off and name the features you need:
+A build with `resolvers` needs `serde_json`, and both are on by default. The library reads requests and writes responses itself. The crate `serde_json` reads and writes all other JSON, such as values of your own types, and says what is wrong with a request that is refused.
+
+The feature `sonic-rs` chose another crate for JSON. That crate is not used any more. The feature is kept for the builds that name it, and does nothing but turn `serde_json` on. It is still among the default features, which are the ones of 2.2.
+
+If you turn the default features off, name both and the others that you need:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.2.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
-graphql-turbo-axum = { version = "2.2.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "2.2.0", default-features = false, features = ["resolvers", "serde_json", "graphiql", "tempfile"] }
+graphql-turbo-axum = { version = "2.2.0", default-features = false, features = ["serde_json", "ws"] }
 axum = "0.8"
 ```
-
-Your web server may still bring `serde_json` into the build: axum's own `json` feature, one of its defaults, uses it, and `actix-web` always does.
 
 ### Extra extensions
 

@@ -20,7 +20,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = ["email-address", "serde_json", "sonic-rs"]
 serde_json = ["graphql-turbo/serde_json"]
-sonic-rs = ["graphql-turbo/sonic-rs"]
+# Deprecated: the same as `serde_json`, and kept for the builds that have it.
+sonic-rs = ["serde_json"]
 email-address = ["dep:email_address"]
 opentelemetry = ["dep:opentelemetry"]
 

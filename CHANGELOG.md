@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The JSON of a request is read by the library itself: a body, a batch, a WebSocket
+  message, the `variables` and `extensions` of a GET request and the `map` of a multipart
+  request. It was read through `serde` by `serde_json` or sonic-rs. The limits on values
+  and on depth are checked in the same pass, and a text that is refused is refused with the
+  error it had. A body of a form with 2,000 items in 331 kB is read in 204 µs on an Intel
+  i5-1240P, where it took 412 µs with sonic-rs and 339 µs with `serde_json`; 9,000 input
+  objects in 617 kB take 687 µs, and took 1,420 µs and 1,154 µs. On an Apple M1 Max the
+  form takes 285 µs, and took 303 µs and 380 µs. The text is searched with NEON, SSE2 or
+  AVX2.
+- Nothing depends on the crate sonic-rs any more, nor on the 15 crates that only it needed.
+  JSON that is no request or response, such as a value of your own type, is read and
+  written with `serde_json` in every build.
+
+### Deprecated
+
+- The feature `sonic-rs` of `graphql-turbo`, `graphql-turbo-value`, `graphql-turbo-axum`,
+  `graphql-turbo-actix-web` and `graphql-turbo-extras` does nothing but turn `serde_json`
+  on. It is still a default feature where it was one, and a build that names it compiles. A
+  value of a type that only the serializer of sonic-rs knows, such as its `LazyValue`, is
+  written as `serde_json` writes it.
+
 - A subscriber that waits for an event takes less memory. One of a field with
   `#[graphql(shared)]` took about 1,530 bytes and takes about 750, which is less than one
   that has its events for itself. That one took about 890 bytes and takes about 830. An event

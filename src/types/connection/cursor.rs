@@ -431,7 +431,7 @@ where
         let out = out.text_mut();
         out.push(b'"');
         let start = out.len();
-        // The JSON is made where the text goes, as both libraries are quickest at
+        // The JSON is made where the text goes, as the library is quickest at
         // writing to a `Vec`, and then moves out of its way.
         if let Err(err) = json::append(out, &self.0) {
             out.truncate(start - 1);

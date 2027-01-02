@@ -7,8 +7,8 @@
 //! cargo bench --bench request_stages --features jiff
 //! ```
 //!
-//! With `sonic-rs` among the features, JSON is read with that. With
-//! `persisted-queries`, there are requests that have the hash of the query.
+//! With `persisted-queries` among the features, there are requests that have the hash of
+//! the query.
 
 #[path = "../tests/support/mod.rs"]
 mod support;

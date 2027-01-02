@@ -16,7 +16,7 @@ graphql-turbo-axum = "2.2.0"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
 
-The default JSON engine is `serde_json`. See [Cargo features](features.md) for alternatives.
+The library reads requests and writes responses itself, and uses `serde_json` for all other JSON. See [Cargo features](features.md#json).
 
 ## Write a schema
 
