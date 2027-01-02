@@ -6,7 +6,7 @@ The default features are `resolvers` and `serde_json`. This example adds batchin
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.2.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
+graphql-turbo = { version = "2.3.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
 ```
 
 ## Requests
@@ -72,8 +72,8 @@ If you turn the default features off, name `resolvers` and `serde_json`:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.2.0", default-features = false, features = ["resolvers", "serde_json"] }
-graphql-turbo-axum = { version = "2.2.0", default-features = false, features = ["serde_json"] }
+graphql-turbo = { version = "2.3.0", default-features = false, features = ["resolvers", "serde_json"] }
+graphql-turbo-axum = { version = "2.3.0", default-features = false, features = ["serde_json"] }
 ```
 
 ## Hash tables
