@@ -810,8 +810,10 @@ mod tests {
     #[test]
     fn digits_are_read_at_every_length() {
         let all = all_digits();
+        // The interpreter has time for two of the digits to begin with.
+        let firsts = if cfg!(miri) { 7 } else { 1 };
         for len in (0..=200).step_by(EACH) {
-            for first in 0..10 {
+            for first in (0..10).step_by(firsts) {
                 let text: Vec<u8> = (0..len)
                     .map(|at| b'0' + ((first + 7 * at) % 10) as u8)
                     .collect();
