@@ -9,6 +9,7 @@ mod export_sdl;
 mod federation_directives;
 #[cfg(feature = "resolvers")]
 mod input_guards;
+mod known_scalar;
 #[macro_use]
 mod rows;
 #[allow(unsafe_code)]
@@ -36,6 +37,8 @@ pub use federation_directives::{FederationDirective, FederationVersion};
 use input_guards::InputGuardFn;
 #[cfg(feature = "resolvers")]
 pub(crate) use input_guards::{GuardedInputs, InputGuard, InputGuards};
+#[doc(hidden)]
+pub use known_scalar::KnownScalar;
 pub(crate) use macros::*;
 #[cfg(all(feature = "resolvers", feature = "shared-subscriptions"))]
 pub(crate) use rows::UnsharedBy;
@@ -500,9 +503,10 @@ pub type ScalarCheckFn = Arc<dyn Fn(&Value) -> InputValueResult<()> + Send + Syn
 #[doc(hidden)]
 #[must_use]
 pub fn scalar_check<T: ScalarType>() -> Option<ScalarCheckFn> {
-    Some(Arc::new(|value| {
-        T::check(value).map_err(InputValueError::retyped)
-    }))
+    Some(match T::KNOWN {
+        Some(known) => known.check(),
+        None => known_scalar::check_of::<T>(),
+    })
 }
 
 pub struct MetaDirective {

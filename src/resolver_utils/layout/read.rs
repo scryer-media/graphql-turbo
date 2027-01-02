@@ -28,7 +28,7 @@ use crate::{
     registry::{
         InputFields, InputMore, InputObjectDesc, Kept, Text, Texts, TypeKind, TypeRef, TypeTable,
     },
-    resolver_utils::{ObjectName, Source, Supplied},
+    resolver_utils::{ObjectName, Source, Supplied, supplied::InOrder},
     types::plain_whole,
 };
 
@@ -1221,13 +1221,14 @@ unsafe fn read_all(
     if !value.is_object() {
         return Some(value.unexpected(type_name.get()));
     }
+    let mut order = InOrder::of(&value.from);
     let mut filled = Filled {
         object,
         fields: &[],
     };
     for (index, field) in fields.iter().enumerate() {
         let options = &field.options;
-        let mut value = field.value(value);
+        let mut value = field.value(value, &mut order);
         let given = !matches!(value.from, Source::Absent);
         // SAFETY: `fields` is right, so there is room for the field, and nothing is
         // there yet, since each one is in there once.
@@ -1263,11 +1264,11 @@ unsafe fn read_all(
 }
 
 impl ReadField {
-    /// The value of this field in `object`.
+    /// The value of this field in `object`, which `order` was made of.
     #[cfg_attr(not(unoptimized), inline(always))]
-    fn value<'a>(&self, object: &'a mut Supplied<'_>) -> Supplied<'a> {
+    fn value<'a, 'v>(&self, object: &'a mut Supplied<'v>, order: &mut InOrder<'v>) -> Supplied<'a> {
         match self.options.role {
-            Role::Named => object.field_in_loop(self.name),
+            Role::Named => object.field_in_loop(self.name, order),
             Role::Flattened => object.lend(),
             Role::Skipped => object.part(Source::Absent),
         }
@@ -1692,6 +1693,13 @@ unsafe fn read_list(
         Source::Lent(Value::List(values)) => Some(items.start_with(values)),
         Source::Owned(Value::List(values)) => Some(items.start_with(values)),
         Source::WrittenList(values, _) => Some(values.len()),
+        Source::Json(node) if node.is_list() => {
+            // Each item is taken from these, and not from the list again.
+            let list = node.items();
+            let len = list.len();
+            value.from = Source::JsonItems(list);
+            Some(len)
+        }
         _ if value.is_null() => return Some(value.unexpected(ops.name())),
         _ => None,
     };
@@ -1734,6 +1742,7 @@ fn item_of<'a>(list: &'a mut Supplied<'_>, index: usize) -> Option<Supplied<'a>>
         Source::Lent(Value::List(values)) => Source::Lent(values.get(index)?),
         Source::Owned(Value::List(values)) => Source::Owned(std::mem::take(values.get_mut(index)?)),
         Source::WrittenList(values, env) => Source::written_item(values.get(index)?, env),
+        Source::JsonItems(items) => Source::Json(items.next()?),
         _ => return None,
     };
     Some(Supplied::new(from, values, charged))

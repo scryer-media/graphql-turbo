@@ -2877,9 +2877,8 @@ mod tests {
         kernels.push(("serde_json", |out, value| {
             serde_json::to_writer(out, value).unwrap()
         }));
-        #[cfg(all(feature = "sonic-rs", not(target_arch = "x86")))]
-        kernels.push(("sonic-rs", |out, value| {
-            sonic_rs::to_writer(out, value).unwrap()
+        kernels.push(("the engine", |out, value| {
+            crate::json::engine::to_writer(out, value).unwrap()
         }));
 
         let every = |step: usize| -> String {

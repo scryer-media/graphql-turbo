@@ -11,6 +11,25 @@
 //! [`MAX_LEN`] bytes long.
 
 mod check;
+/// The library that reads and writes JSON. This is the one place that says which it is: both
+/// files have the same items, and nothing else asks.
+#[cfg_attr(
+    all(
+        feature = "sonic-rs",
+        not(target_arch = "x86"),
+        any(target_pointer_width = "64", not(feature = "serde_json"))
+    ),
+    path = "json/engine/sonic.rs"
+)]
+#[cfg_attr(
+    not(all(
+        feature = "sonic-rs",
+        not(target_arch = "x86"),
+        any(target_pointer_width = "64", not(feature = "serde_json"))
+    )),
+    path = "json/engine/serde.rs"
+)]
+pub(crate) mod engine;
 mod limits;
 
 use std::fmt;
@@ -18,7 +37,7 @@ use std::fmt;
 pub(crate) use check::check;
 use limits::check_limits;
 #[doc(hidden)]
-pub use limits::{Limited, Refused, has_more_values};
+pub use limits::{DocumentSeed, Limited, Refused, has_more_values};
 use serde_core::{Deserialize, Deserializer, Serialize, de::Visitor};
 
 use crate::{ConstValue, escape};
@@ -150,44 +169,6 @@ pub fn check_len(len: usize) -> Result<()> {
     Ok(())
 }
 
-/// The JSON library: `sonic-rs`.
-#[cfg(all(
-    feature = "sonic-rs",
-    not(target_arch = "x86"),
-    any(target_pointer_width = "64", not(feature = "serde_json"))
-))]
-mod engine {
-    pub use sonic_rs::{Error, from_str, to_string, to_vec, to_writer};
-
-    pub fn deserializer(json: &[u8]) -> sonic_rs::Deserializer<sonic_rs::Read<'_>> {
-        sonic_rs::Deserializer::from_slice(json)
-    }
-
-    /// It does not look again whether the text is UTF-8.
-    pub fn text_deserializer(json: &str) -> sonic_rs::Deserializer<sonic_rs::Read<'_>> {
-        sonic_rs::Deserializer::from_str(json)
-    }
-}
-
-/// The JSON library: `serde_json`.
-#[cfg(not(all(
-    feature = "sonic-rs",
-    not(target_arch = "x86"),
-    any(target_pointer_width = "64", not(feature = "serde_json"))
-)))]
-mod engine {
-    pub use serde_json::{Error, from_str, to_string, to_vec, to_writer};
-
-    pub fn deserializer(json: &[u8]) -> serde_json::Deserializer<serde_json::de::SliceRead<'_>> {
-        serde_json::Deserializer::from_slice(json)
-    }
-
-    /// It does not look again whether the text is UTF-8.
-    pub fn text_deserializer(json: &str) -> serde_json::Deserializer<serde_json::de::StrRead<'_>> {
-        serde_json::Deserializer::from_str(json)
-    }
-}
-
 /// Reads a value from the bytes of a JSON text.
 ///
 /// # Errors
@@ -196,7 +177,7 @@ mod engine {
 pub fn from_slice<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T> {
     // Once for all of it, and not again for each string. A library may not look
     // at strings that nothing reads.
-    read_text(Limited::with_any_values(json)?.text())
+    Limited::with_any_values(json)?.parse()
 }
 
 /// Reads a value from a JSON text.
@@ -670,7 +651,7 @@ mod tests {
                         Limited::with_any_values(&json).err(),
                         match Limited::from_slice(&json, 100) {
                             Ok(text) => {
-                                assert_eq!(text.text().as_bytes(), json);
+                                assert_eq!(text.text.as_bytes(), json);
                                 None
                             }
                             Err(Refused::Json(err)) => Some(err),

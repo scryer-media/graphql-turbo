@@ -11,8 +11,8 @@ Use Rust 1.97 or later. Run `cargo new sum-server`, then `cd sum-server`. Replac
 ```toml
 [dependencies]
 axum = "0.8"
-graphql-turbo = { version = "2.1.1", features = ["graphiql"] }
-graphql-turbo-axum = "2.1.1"
+graphql-turbo = { version = "2.2.0", features = ["graphiql"] }
+graphql-turbo-axum = "2.2.0"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
 

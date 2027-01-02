@@ -8,7 +8,7 @@
 mod weight;
 
 pub(crate) use self::weight::{SMALL_ROOM, literal_weight, room_weight, text_weight, weight};
-use crate::{Pos, ServerError, Value, error::InputErrorParts};
+use crate::{Pos, ServerError, error::InputErrorParts};
 
 #[derive(Copy, Clone)]
 pub(crate) struct Values<'a>(std::marker::PhantomData<&'a ()>);
@@ -36,12 +36,14 @@ impl Values<'_> {
         Some(Charged(()))
     }
 
-    pub(crate) const fn lend<'v>(
+    pub(crate) fn lend<'v>(
         &self,
-        value: &'v Value,
+        value: graphql_turbo_value::Node<'v>,
         _pos: Pos,
-    ) -> Result<(&'v Value, Charged), Box<ServerError>> {
-        Ok((value, Charged(())))
+        into: &mut crate::resolver_utils::Source<'v>,
+    ) -> Result<Charged, Box<ServerError>> {
+        into.put(crate::resolver_utils::Source::of_node(value));
+        Ok(Charged(()))
     }
 
     /// There is never one, as nothing is refused.

@@ -6,7 +6,7 @@
 //! What the system adds to an allocation is not counted, and a name that is
 //! shared is counted at every place.
 
-use graphql_turbo_value::{ConstValue, Name, Value};
+use graphql_turbo_value::{ConstValue, Name, Node, Seen, Value};
 
 use super::KnownDocument;
 use crate::{
@@ -58,9 +58,14 @@ pub(super) fn document(document: &ExecutableDocument) -> usize {
 
 /// What a map takes beside what its keys and values point to.
 pub(super) fn map<K, V>(map: &IndexMap<K, V>) -> usize {
+    map_of::<K, V>(map.capacity())
+}
+
+/// The same for a map with room for so many.
+const fn map_of<K, V>(entries: usize) -> usize {
     // An entry has its hash next to it, and its number in a table that is at
     // most half full right after it grew.
-    map.capacity() * (size_of::<(usize, K, V)>() + 2 * size_of::<usize>())
+    entries * (size_of::<(usize, K, V)>() + 2 * size_of::<usize>())
 }
 
 /// The description of a part.
@@ -146,7 +151,12 @@ fn list<T>(items: &[T]) -> usize {
 }
 
 fn name(name: &Name) -> usize {
-    COUNTS + name.len().next_multiple_of(size_of::<usize>())
+    name_of(name.len())
+}
+
+/// The same for one of this length.
+const fn name_of(len: usize) -> usize {
+    COUNTS + len.next_multiple_of(size_of::<usize>())
 }
 
 fn of_type(of: &Type) -> usize {
@@ -196,12 +206,12 @@ impl RequestSize {
 }
 
 pub(crate) fn request(request: &Request) -> RequestSize {
-    let variables = request.variables.iter();
+    let variables = request.variables.entries();
     let extensions = request.extensions.iter();
     let name_of_operation = request.operation_name.as_ref().map_or(0, String::capacity);
     let own = name_of_operation
         + variables
-            .map(|(key, held)| size_of::<(Name, ConstValue)>() + name(key) + const_value(held))
+            .map(|(key, held)| size_of::<(Name, ConstValue)>() + name_of(key.len()) + node(held))
             .sum::<usize>()
         + extensions
             .map(|(key, held)| size_of::<(String, ConstValue)>() + key.len() + const_value(held))
@@ -216,6 +226,29 @@ pub(crate) fn request(request: &Request) -> RequestSize {
             .saturating_add(size_of::<KnownDocument>() + size_of::<ExecutableDocument>())
     };
     RequestSize { document, own }
+}
+
+/// The value of a variable. It counts as the [`ConstValue`] that it stands for if it is none:
+/// it takes no more, and how it was read makes no difference to what a client may send.
+fn node(of: Node<'_>) -> usize {
+    if let Some(value) = of.as_value() {
+        return const_value(value);
+    }
+    match of.seen() {
+        Seen::Null | Seen::Number(_) | Seen::Boolean(_) | Seen::Opaque => 0,
+        Seen::Enum(of) => name_of(of.len()),
+        Seen::String(text) => text.len(),
+        Seen::List => {
+            let items = of.items();
+            items.len() * size_of::<ConstValue>() + items.map(node).sum::<usize>()
+        }
+        Seen::Object => {
+            map_of::<Name, ConstValue>(of.len_of_fields())
+                + of.fields()
+                    .map(|(key, field)| name_of(key.len()) + node(field))
+                    .sum::<usize>()
+        }
+    }
 }
 
 fn const_value(of: &ConstValue) -> usize {

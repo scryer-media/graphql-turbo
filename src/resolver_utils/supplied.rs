@@ -3,7 +3,7 @@
 
 use std::{borrow::Cow, mem::take};
 
-use graphql_turbo_value::Value as InputValue;
+use graphql_turbo_value::{Fields, Items, Node, Value as InputValue};
 
 #[cfg(feature = "resolvers")]
 use crate::context::FlatArguments;
@@ -41,6 +41,12 @@ pub(crate) enum Source<'a> {
     #[default]
     Absent,
     Lent(&'a Value),
+    /// A value of a variable, or something in one, that is no [`Value`]. It is read where it
+    /// is, and a [`Value`] is only made of it if a type asks for one. See
+    /// [`of_node`](Self::of_node).
+    Json(Node<'a>),
+    /// The items of a list that is one, which are left for the one that reads them.
+    JsonItems(Items<'a>),
     Owned(Value),
     WrittenList(&'a [InputValue], &'a QueryEnv),
     WrittenObject(&'a IndexMap<Name, InputValue>, &'a QueryEnv),
@@ -55,7 +61,7 @@ impl<'a> Source<'a> {
     pub(crate) fn written(value: &'a InputValue, env: &'a QueryEnv) -> Self {
         Self::Owned(match value {
             InputValue::Variable(name) => {
-                return env.value_of(name).map_or(Self::Absent, Self::Lent);
+                return env.value_of(name).map_or(Self::Absent, Self::of_node);
             }
             InputValue::List(items) => return Self::WrittenList(items, env),
             InputValue::Object(fields) => return Self::WrittenObject(fields, env),
@@ -78,6 +84,20 @@ impl<'a> Source<'a> {
         }
     }
 
+    /// Takes the place of one that is absent, which has nothing to drop. So nothing asks
+    /// whether it has, for each argument that is read.
+    #[inline(always)]
+    pub(crate) fn put(&mut self, from: Self) {
+        debug_assert!(matches!(self, Self::Absent));
+        std::mem::forget(std::mem::replace(self, from));
+    }
+
+    /// The value of a variable.
+    #[inline]
+    pub(crate) fn of_node(node: Node<'a>) -> Self {
+        node.as_value().map_or(Self::Json(node), Self::Lent)
+    }
+
     #[cfg(feature = "dynamic-schema")]
     pub(crate) fn into_cow(self, charged: Charged) -> Option<Cow<'a, Value>> {
         match self {
@@ -91,6 +111,8 @@ impl<'a> Source<'a> {
         match self {
             Self::Absent => Source::Absent,
             Self::Lent(value) => Source::Lent(value),
+            Self::Json(node) => Source::Json(*node),
+            Self::JsonItems(items) => Source::JsonItems(items.clone()),
             Self::Owned(value) => Source::Lent(value),
             Self::WrittenList(items, env) => Source::WrittenList(items, env),
             Self::WrittenObject(fields, env) => Source::WrittenObject(fields, env),
@@ -104,6 +126,8 @@ impl<'a> Source<'a> {
         match self {
             Self::Absent => None,
             Self::Lent(value) => Some(value.clone()),
+            Self::Json(node) => Some(node.to_value()),
+            Self::JsonItems(items) => Some(Value::List(items.map(Node::to_value).collect())),
             Self::Owned(value) => Some(value),
             Self::WrittenList(items, env) => {
                 let copies = items
@@ -127,6 +151,52 @@ impl From<Option<Value>> for Source<'_> {
     #[inline]
     fn from(value: Option<Value>) -> Self {
         value.map_or(Self::Absent, Self::Owned)
+    }
+}
+
+/// Finds the fields of an input object of JSON, for one who asks for each of them once and in
+/// the order of the type. They are mostly given in that order as well. So the one after the
+/// last that was found is looked at first, and they are only searched if it is another one.
+///
+/// A search goes from name to name, past each value at once, and looks at the text of few of
+/// them. There are no more than the type has fields, so that is less than a table would take.
+pub(super) struct InOrder<'a> {
+    /// `None` for what is no such object.
+    fields: Option<Fields<'a>>,
+    next: Option<(&'a str, Node<'a>)>,
+}
+
+impl<'a> InOrder<'a> {
+    #[inline]
+    pub(super) fn of(from: &Source<'a>) -> Self {
+        let mut fields = match from {
+            Source::Json(node) => Some(node.fields()),
+            _ => None,
+        };
+        let next = fields.as_mut().and_then(Iterator::next);
+        Self { fields, next }
+    }
+
+    /// The field with this name of `object`, which is the one that this was made of.
+    #[inline]
+    fn find(&mut self, object: Node<'a>, name: &str) -> Option<Node<'a>> {
+        match self.next {
+            Some((next, value)) if next == name => {
+                self.next = self.fields.as_mut().and_then(Iterator::next);
+                Some(value)
+            }
+            _ => self.search(object, name),
+        }
+    }
+
+    /// Goes on after the one that it finds. If there is none, the next one is likely still
+    /// that of a field which comes later in the type.
+    #[inline(never)]
+    fn search(&mut self, object: Node<'a>, name: &str) -> Option<Node<'a>> {
+        let (value, mut fields) = object.field_and_rest(name)?;
+        self.next = fields.next();
+        self.fields = Some(fields);
+        Some(value)
     }
 }
 
@@ -242,10 +312,11 @@ impl<'a> Supplied<'a> {
     /// Whether it is left out or null.
     #[inline]
     pub(crate) fn is_null(&self) -> bool {
-        matches!(
-            self.from,
-            Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null)
-        )
+        match self.from {
+            Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null) => true,
+            Source::Json(node) => node.is_null(),
+            _ => false,
+        }
     }
 
     /// Whether it is a copy of a list or an object, with that of the variables in it.
@@ -261,6 +332,8 @@ impl<'a> Supplied<'a> {
         match &self.from {
             Source::Lent(Value::List(items)) | Source::Owned(Value::List(items)) => items.len(),
             Source::WrittenList(items, _) => items.len(),
+            Source::JsonItems(items) => items.len(),
+            Source::Json(node) if node.is_list() => node.items().len(),
             _ => usize::from(!self.is_null()),
         }
     }
@@ -273,7 +346,8 @@ impl<'a> Supplied<'a> {
             Source::Lent(Value::Object(_))
                 | Source::Owned(Value::Object(_))
                 | Source::WrittenObject(..)
-        ) || self.is_arguments()
+        ) || matches!(self.from, Source::Json(node) if node.is_object())
+            || self.is_arguments()
     }
 
     #[inline]
@@ -301,6 +375,11 @@ impl<'a> Supplied<'a> {
                 let (name, _) = given.next()?;
                 given.next().is_none().then_some(name)?
             }
+            Source::Json(node) => {
+                let mut fields = node.fields();
+                let (name, _) = fields.next()?;
+                return fields.next().is_none().then_some(name);
+            }
             #[cfg(feature = "resolvers")]
             Source::Arguments(arguments) => return arguments.only(),
             _ => return None,
@@ -312,6 +391,10 @@ impl<'a> Supplied<'a> {
     #[inline]
     pub(crate) fn enum_name(&mut self) -> Option<&str> {
         // Of a request, what a variable has is lent. So it made this for what is written.
+        // A string of a variable is the name, wherever it is.
+        if let Source::Json(node) = self.from {
+            return node.text();
+        }
         let is_written =
             matches!(self.from, Source::Owned(Value::String(_))) && self.values.are_counted();
         enum_name(self.get(), || is_written)
@@ -322,12 +405,11 @@ impl<'a> Supplied<'a> {
     #[inline]
     pub(crate) fn get(&mut self) -> &Value {
         static NULL: Value = Value::Null;
-        let is_written = matches!(
+        if !matches!(
             self.from,
-            Source::WrittenList(..) | Source::WrittenObject(..)
-        );
-        if is_written || self.is_arguments() {
-            self.copy_written();
+            Source::Absent | Source::Lent(_) | Source::Owned(_)
+        ) {
+            self.make_value();
         }
         match &self.from {
             Source::Lent(value) => value,
@@ -336,12 +418,25 @@ impl<'a> Supplied<'a> {
         }
     }
 
-    /// Puts a copy in place of a list or an object that is written in the query. It is not in
-    /// [`get`](Self::get), as the reader of each scalar has that.
-    #[cold]
+    /// Puts a [`Value`] in place of what is none, for a type that looks at one.
     #[inline(never)]
-    fn copy_written(&mut self) {
-        self.from = Source::from(self.take());
+    fn make_value(&mut self) {
+        self.from = match self.from {
+            Source::Json(node) => Source::Owned(node.to_value()),
+            _ => Source::from(self.take()),
+        };
+    }
+
+    /// [`get`](Self::get) for the reader of a scalar, which has looked for a value itself.
+    #[inline(never)]
+    fn get_made(&mut self) -> &Value {
+        self.get()
+    }
+
+    /// The same for one that needs it whole.
+    #[inline(never)]
+    fn take_made(&mut self) -> Value {
+        self.take().unwrap_or_default()
     }
 
     /// The value of a field of an input object, each of which is read once. What was
@@ -349,13 +444,23 @@ impl<'a> Supplied<'a> {
     /// it.
     #[inline]
     pub(crate) fn field(&mut self, name: &str) -> Self {
-        self.field_in_loop(name)
+        self.find_field(name, |object| object.field(name))
     }
 
     /// The same for the one loop that reads all of the fields of a table, which has no call
-    /// for it.
+    /// for it. `order` was made of this.
     #[cfg_attr(not(unoptimized), inline(always))]
-    pub(super) fn field_in_loop(&mut self, name: &str) -> Self {
+    pub(super) fn field_in_loop(&mut self, name: &str, order: &mut InOrder<'a>) -> Self {
+        self.find_field(name, |object| order.find(object, name))
+    }
+
+    /// `of_json` finds it in an object of JSON.
+    #[cfg_attr(not(unoptimized), inline(always))]
+    fn find_field(
+        &mut self,
+        name: &str,
+        of_json: impl FnOnce(Node<'a>) -> Option<Node<'a>>,
+    ) -> Self {
         let from = match &mut self.from {
             Source::Lent(Value::Object(values)) => {
                 find_field(values, name).map_or(Source::Absent, Source::Lent)
@@ -366,6 +471,7 @@ impl<'a> Supplied<'a> {
             Source::WrittenObject(fields, env) => {
                 find_field(fields, name).map_or(Source::Absent, |value| Source::written(value, env))
             }
+            Source::Json(node) => of_json(*node).map_or(Source::Absent, Source::Json),
             #[cfg(feature = "resolvers")]
             Source::Arguments(arguments) => return arguments.find(name, self.values),
             _ => Source::Absent,
@@ -378,17 +484,22 @@ impl<'a> Supplied<'a> {
         self.part(self.from.lend())
     }
 
-    /// Drops it. Most values have nothing to drop, and need no call for it then.
-    #[inline]
-    pub(super) fn discard(self) {
-        match self.from {
-            Source::Owned(value)
-                if !matches!(value, Value::Null | Value::Number(_) | Value::Boolean(_)) =>
-            {
-                drop(value);
-            }
-            value => std::mem::forget(value),
+    /// Drops what it has, for one that is forgotten then. Most values have nothing to drop, and
+    /// need no call for it.
+    // It is for each argument of a lot of objects, so only the question is part of the caller.
+    // It does not take the value, which would be copied for that.
+    #[inline(always)]
+    pub(super) fn free(&mut self) {
+        if let Source::Owned(value) = &self.from
+            && !matches!(value, Value::Null | Value::Number(_) | Value::Boolean(_))
+        {
+            self.clear();
         }
+    }
+
+    #[inline(never)]
+    fn clear(&mut self) {
+        self.from = Source::Absent;
     }
 
     /// That it is not a value of the type.
@@ -422,16 +533,15 @@ impl From<Option<Value>> for Supplied<'_> {
 #[doc(hidden)]
 #[inline]
 pub fn read_scalar<T: ScalarType>(value: &mut Supplied<'_>) -> Result<T, Box<InputErrorParts>> {
-    let read = if T::LOOKS {
-        T::parse_ref(value.get())
-    } else {
-        let charged = value.charged();
-        match take(&mut value.from) {
-            Source::Owned(value) => T::parse(value),
-            Source::Lent(value) => T::parse_ref(value),
-            Source::Absent => T::parse(Value::Null),
-            value => T::parse(value.into_value(charged).unwrap_or_default()),
-        }
+    // It asks once what there is. What is taken leaves null in its place, so that there is
+    // nothing to drop here, and the caller sees that there is nothing either.
+    let read = match &mut value.from {
+        Source::Owned(value) if T::LOOKS => T::parse_ref(value),
+        Source::Owned(value) => T::parse(take(value)),
+        Source::Lent(value) => T::parse_ref(value),
+        Source::Json(node) if let Some(read) = T::parse_node(*node) => return Ok(read),
+        _ if T::LOOKS => T::parse_ref(value.get_made()),
+        _ => T::parse(value.take_made()),
     };
     match read {
         Ok(value) => Ok(value),

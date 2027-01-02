@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.1]
+## [2.2.0]
 
 ### Changed
 
@@ -16,6 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes, set `default-features = false` and name `resolvers` and `serde_json`.
 - On a target with 32 bits, `serde_json` reads and writes JSON when both features are on.
   It was sonic-rs there too. With `sonic-rs` alone it is still sonic-rs.
+- The variables of a request that comes as JSON are read into one compact form, with
+  `serde_json` as with sonic-rs, and the check of the variables and the arguments of
+  resolvers read them from there. The values of the library are no longer made of them
+  first, which was most of the time that a request with large variables took before its
+  resolvers ran. With either library, a form of 331 KB that is sent to a mutation, with
+  2,000 input objects in it, took 1.77 ms from its bytes to the argument of the resolver and
+  takes 0.84 ms, on an Apple M1 Max. With sonic-rs, 9,000 input objects in 0.9 MB took
+  8.7 ms and take 4.0 ms, and 120,000 numbers in 1.2 MB took 4.1 ms and take 3.3 ms.
+  Nothing changes for a program: `Request::variables` is the same map, which is made when
+  something reads it, as a logger of variables, an input guard that is given the whole value
+  and a shared subscription do. A dynamic schema still gets values.
+- `Variables` is one pointer, where it was three. One that is not empty has its map in an
+  allocation of its own, which its clones share until one of them is changed.
 
 ### Fixed
 

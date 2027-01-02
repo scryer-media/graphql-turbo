@@ -5,12 +5,14 @@
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use graphql_turbo_value::{Value as InputValue, Variables};
+use graphql_turbo_value::{Kind, Node, Value as InputValue, Variables};
 
 use super::{
     Batch, BatchValues, Counters, Requested, ValueMeter,
-    weight::{literal_weight, literal_weight_of_items, weight, weight_of_items},
+    weight::{literal_weight, literal_weight_of_items, node_weight, weight, weight_of_items},
 };
+#[cfg(feature = "resolvers")]
+use crate::resolver_utils::Source;
 use crate::{ErrorCode, Pos, ServerError, Value, error::InputErrorParts};
 
 impl Requested {
@@ -152,6 +154,7 @@ impl Charged {
         Self(())
     }
 
+    #[cfg(feature = "dynamic-schema")]
     #[inline]
     pub(crate) fn copy(self, value: &Value) -> Value {
         value.clone()
@@ -375,18 +378,57 @@ impl Values<'_> {
         }
     }
 
-    /// The same for the value of a variable that is at `pos`, which is lent.
+    /// The same for the value of a variable that is at `pos`, which is lent `into` what is
+    /// absent.
     #[cfg(feature = "resolvers")]
     #[inline(always)]
     pub(crate) fn lend<'v>(
         &self,
-        value: &'v Value,
+        node: Node<'v>,
         pos: Pos,
-    ) -> Result<(&'v Value, Charged), Box<ServerError>> {
-        match self.spend(value) {
-            Some(charged) => Ok((value, charged)),
-            None => Err(Box::new(self.error(Some(pos)))),
+        into: &mut Source<'v>,
+    ) -> Result<Charged, Box<ServerError>> {
+        let Some(value) = node.as_value() else {
+            return self.lend_node(node, pos, into);
+        };
+        let Some(charged) = self.spend(value) else {
+            return Err(self.error_at(pos));
+        };
+        into.put(Source::Lent(value));
+        Ok(charged)
+    }
+
+    /// The same for a value that is no [`Value`]. It is not in the one before, which a value
+    /// that a program gives is read with as well.
+    #[cfg(feature = "resolvers")]
+    #[inline(never)]
+    fn lend_node<'v>(
+        &self,
+        node: Node<'v>,
+        pos: Pos,
+        into: &mut Source<'v>,
+    ) -> Result<Charged, Box<ServerError>> {
+        let Some(charged) = self.spend_node(node) else {
+            return Err(self.error_at(pos));
+        };
+        into.put(Source::Json(node));
+        Ok(charged)
+    }
+
+    #[cfg(feature = "resolvers")]
+    #[cold]
+    #[inline(never)]
+    fn error_at(&self, pos: Pos) -> Box<ServerError> {
+        Box::new(self.error(Some(pos)))
+    }
+
+    /// [`spend`](Self::spend) for a value that is no [`Value`].
+    #[cfg(feature = "resolvers")]
+    fn spend_node(&self, node: Node<'_>) -> Option<Charged> {
+        if matches!(node.kind(), Kind::List | Kind::Object) && self.is_used_up() {
+            return None;
         }
+        self.add(node_weight(node))
     }
 
     /// Does not look into a value once all is used up. So all that is looked at is
@@ -452,7 +494,8 @@ const TOO_MANY_READ: &str = "The fields of the request read too many values of a
 
 #[inline(never)]
 fn weight_of_all(variables: &Variables) -> usize {
-    variables.values().map(weight).sum()
+    let values = variables.entries().map(|(_, value)| value);
+    values.map(node_weight).sum()
 }
 
 #[cfg(test)]

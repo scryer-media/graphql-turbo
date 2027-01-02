@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+use graphql_turbo_value::Node;
+
 use crate::{
     InputType, InputValueError, InputValueResult, IntWidth, JsonWriter, Number, Scalar, ScalarType,
     Value,
@@ -88,12 +90,15 @@ pub(crate) fn check_whole<T: InputType>(
 #[inline]
 pub(crate) fn plain_whole<T: TryFrom<i32>>(value: &Value) -> Option<T> {
     match value {
-        Value::Number(number) => {
-            let number = i32::try_from(number.as_i64()?).ok()?;
-            T::try_from(number).ok()
-        }
+        Value::Number(number) => plain_number(number),
         _ => None,
     }
+}
+
+#[inline]
+fn plain_number<T: TryFrom<i32>>(number: &Number) -> Option<T> {
+    let number = i32::try_from(number.as_i64()?).ok()?;
+    T::try_from(number).ok()
 }
 
 macro_rules! integers {
@@ -135,6 +140,11 @@ macro_rules! integers {
 
             fn check_long(value: &Value) -> Result<(), InputValueError<Self>> {
                 check_whole(value, As::Long, ($ty::MIN as i128, $ty::MAX as i128), true)
+            }
+
+            #[inline]
+            fn parse_node(value: Node<'_>) -> Option<Self> {
+                plain_number(&value.number()?)
             }
 
             fn to_value(&self) -> Value {

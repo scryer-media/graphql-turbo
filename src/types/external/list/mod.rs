@@ -104,9 +104,15 @@ fn for_each_item(
             .map(|value| supplied(Source::written_item(value, env)))
             .enumerate()
             .find_map(read_at),
+        Source::Json(node) if node.is_list() => node
+            .items()
+            .map(|node| supplied(Source::Json(node)))
+            .enumerate()
+            .find_map(read_at),
         Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null) => {
             Some(value.unexpected(list_name()))
         }
+        Source::Json(node) if node.is_null() => Some(value.unexpected(list_name())),
         _ => match value.spend_list_of_one() {
             Ok(_) => read(None, value),
             Err(error) => Some(error),

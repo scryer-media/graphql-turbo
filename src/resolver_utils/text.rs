@@ -10,10 +10,10 @@
 
 use std::borrow::Cow;
 
-use graphql_turbo_value::Value as InputValue;
+use graphql_turbo_value::{Node, Seen, Value as InputValue};
 
 use crate::{
-    Context, ErrorCode, ServerError, Value, budget::weight::text_weight, context::is_same_name,
+    Context, ErrorCode, ServerError, budget::weight::text_weight, context::is_same_name,
     parser::types::Field, resolver_utils::some_args,
 };
 
@@ -43,10 +43,15 @@ fn given<'a, const FIRST: bool>(ctx: &Context<'a>, name: &str) -> Given<'a> {
             Given::Other
         }
     };
-    let of_value = |value: &'a Value| match value {
-        Value::String(text) => counted(text_weight(text), Given::Text(text)),
-        Value::Null => counted(1, Given::Null),
-        _ => Given::Other,
+    let of_value = |value: Node<'a>| match value.seen() {
+        Seen::String(text) => counted(text_weight(text), Given::Text(text)),
+        Seen::Null => counted(1, Given::Null),
+        Seen::Boolean(_)
+        | Seen::Number(_)
+        | Seen::Enum(_)
+        | Seen::List
+        | Seen::Object
+        | Seen::Opaque => Given::Other,
     };
     let nothing = || {
         if FIRST {
@@ -68,8 +73,8 @@ fn given<'a, const FIRST: bool>(ctx: &Context<'a>, name: &str) -> Given<'a> {
                 return Given::Other;
             };
             let definition = &definition.node;
-            let default = || definition.default_value.as_ref().map(|it| &it.node);
-            match env.variables.get(&definition.name.node).or_else(default) {
+            let default = || Some(Node::from(&definition.default_value.as_ref()?.node));
+            match env.variables.lent(&definition.name.node).or_else(default) {
                 Some(value) => of_value(value),
                 None => nothing(),
             }

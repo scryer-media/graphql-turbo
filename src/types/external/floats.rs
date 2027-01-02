@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+use graphql_turbo_value::Node;
+
 use crate::{
     InputType, InputValueError, InputValueResult, JsonWriter, Number, Result, Scalar, ScalarType,
     Value,
+    registry::KnownScalar,
     resolver_utils::{Returned, Shown, View, not_finite},
 };
 
@@ -31,6 +34,8 @@ fn read_single(value: &Value) -> InputValueResult<f32> {
 impl ScalarType for f32 {
     const LOOKS: bool = true;
 
+    const KNOWN: Option<KnownScalar> = Some(KnownScalar::Single);
+
     const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
 
     fn parse(value: Value) -> InputValueResult<Self> {
@@ -39,6 +44,12 @@ impl ScalarType for f32 {
 
     fn parse_ref(value: &Value) -> InputValueResult<Self> {
         read_single(value)
+    }
+
+    #[inline]
+    fn parse_node(value: Node<'_>) -> Option<Self> {
+        let single = value.float()? as Self;
+        single.is_finite().then_some(single)
     }
 
     fn to_value(&self) -> Value {
@@ -79,6 +90,8 @@ impl ScalarType for f32 {
 impl ScalarType for f64 {
     const LOOKS: bool = true;
 
+    const KNOWN: Option<KnownScalar> = Some(KnownScalar::Float);
+
     const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
 
     fn parse(value: Value) -> InputValueResult<Self> {
@@ -87,6 +100,11 @@ impl ScalarType for f64 {
 
     fn parse_ref(value: &Value) -> InputValueResult<Self> {
         read(value).map(|number| number as Self)
+    }
+
+    #[inline]
+    fn parse_node(value: Node<'_>) -> Option<Self> {
+        value.float()
     }
 
     fn to_value(&self) -> Value {

@@ -7,7 +7,7 @@ use std::cell::OnceCell;
 
 use graphql_turbo_value::Value as InputValue;
 
-use super::{Argument, Arguments, QueryEnv, is_same_name};
+use super::{Argument, Arguments, FindVariable, QueryEnv, is_same_name};
 use crate::{
     PathSegment, Pos, Positioned, ServerError, Value, budget::Values, error::InputErrorParts,
     hash::IndexMap, resolver_utils::Supplied,
@@ -46,8 +46,9 @@ impl<'a> FlatArguments<'a> {
         values: &'v Values<'v>,
     ) -> Supplied<'v> {
         let mut supplied = Supplied::absent(values);
-        let variable = |name: &str, pos| self.env.var_value(values, name, pos);
-        let error = Argument::default().find_into(value, Some(self.env), &variable, &mut supplied);
+        let variable: &FindVariable<'_, '_> =
+            &|name, pos, into| self.env.var_value(values, name, pos, into);
+        let error = Argument::default().find_into(value, Some(self.env), variable, &mut supplied);
         match error {
             None => supplied,
             Some(error) => {

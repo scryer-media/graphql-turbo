@@ -163,7 +163,8 @@ impl<'a> Finder<'a> {
     ) {
         let given = match given {
             Literal::Variable(name) => {
-                let Some(value) = self.env.value_of(name) else {
+                // Each value is known by where it is, and looked at as a `Value`.
+                let Some(value) = self.env.whole_value_of(name) else {
                     return;
                 };
                 let is_new =

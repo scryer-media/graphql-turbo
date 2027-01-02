@@ -6,7 +6,7 @@ The default features are `resolvers`, `serde_json` and `sonic-rs`. This example 
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.1.1", features = ["dataloader", "tokio", "graphiql", "uuid"] }
+graphql-turbo = { version = "2.2.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
 ```
 
 ## Requests
@@ -70,8 +70,8 @@ To build without `serde_json`:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "2.1.1", default-features = false, features = ["resolvers", "sonic-rs"] }
-graphql-turbo-axum = { version = "2.1.1", default-features = false, features = ["sonic-rs"] }
+graphql-turbo = { version = "2.2.0", default-features = false, features = ["resolvers", "sonic-rs"] }
+graphql-turbo-axum = { version = "2.2.0", default-features = false, features = ["sonic-rs"] }
 ```
 
 ## Hash tables

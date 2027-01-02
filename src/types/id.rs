@@ -7,11 +7,12 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-use graphql_turbo_value::ConstValue;
+use graphql_turbo_value::{ConstValue, Node, Seen};
 
 use crate::{
     InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
     members::transparent,
+    registry::KnownScalar,
     resolver_utils::{Returned, Shown, View},
 };
 
@@ -129,6 +130,8 @@ impl PartialEq<&str> for ID {
 
 #[Scalar(internal, name = "ID")]
 impl ScalarType for ID {
+    const KNOWN: Option<KnownScalar> = Some(KnownScalar::Id);
+
     const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
 
     fn parse(value: Value) -> InputValueResult<Self> {
@@ -151,6 +154,19 @@ impl ScalarType for ID {
             Value::Number(n) if n.is_i64() => Ok(()),
             Value::String(_) => Ok(()),
             _ => Err(InputValueError::expected_type(value.clone())),
+        }
+    }
+
+    fn parse_node(value: Node<'_>) -> Option<Self> {
+        match value.seen() {
+            Seen::String(text) => Some(Self(text.to_owned())),
+            Seen::Number(number) => Some(Self(number.as_i64()?.to_string())),
+            Seen::Null
+            | Seen::Boolean(_)
+            | Seen::Enum(_)
+            | Seen::List
+            | Seen::Object
+            | Seen::Opaque => None,
         }
     }
 

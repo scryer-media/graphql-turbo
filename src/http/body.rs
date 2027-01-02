@@ -21,7 +21,9 @@ use super::{
     request_options::{BodyType, needed},
 };
 use crate::{
-    BatchRequest, ParseRequestError, Request, persisted_queries::Received, request::BatchVisitor,
+    BatchRequest, ParseRequestError, Request,
+    persisted_queries::Received,
+    request::{BatchVisitor, ReadRequest, ReadVariables},
 };
 
 /// Parse a GraphQL request from the query string of a `GET` request.
@@ -294,10 +296,14 @@ pub(crate) fn parse_batch(
     let visitor = BatchVisitor {
         max: opts.allow_batch.then_some(opts.max_batch_size),
         refusal: &mut refusal,
+        request: ReadRequest(ReadVariables::AsTheyAre(data.document_seed())),
     };
-    let mut batch = data
-        .read(visitor)
-        .map_err(|err| refusal.unwrap_or_else(|| invalid(err)))?;
+    let batch = data.read_kept(visitor);
+    let mut batch = batch.map_err(|err| match refusal {
+        // The text is read up to there, and may be too deep after it.
+        Some(refusal) => data.check_depth().err().map_or(refusal, invalid),
+        None => invalid(err),
+    })?;
     if opts.statuses != Statuses::default() {
         for request in batch.iter_mut() {
             request.statuses = opts.statuses;
