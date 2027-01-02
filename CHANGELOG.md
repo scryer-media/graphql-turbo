@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing depends on the crate sonic-rs any more, nor on the 15 crates that only it needed.
   JSON that is no request or response, such as a value of your own type, is read and
   written with `serde_json` in every build.
+- A subscriber that waits for an event takes less memory. One of a field with
+  `#[graphql(shared)]` took about 1,530 bytes and takes about 750, which is less than one
+  that has its events for itself. That one took about 890 bytes and takes about 830. An event
+  that is resolved once for a group costs its subscribers what it did.
+- An event of a hub that is resolved for a group may be dropped as soon as its answer is
+  made. The members of the group that waited for the answer kept it until each had sent it.
 
 ### Deprecated
 
@@ -29,13 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on. It is still a default feature where it was one, and a build that names it compiles. A
   value of a type that only the serializer of sonic-rs knows, such as its `LazyValue`, is
   written as `serde_json` writes it.
-
-- A subscriber that waits for an event takes less memory. One of a field with
-  `#[graphql(shared)]` took about 1,530 bytes and takes about 750, which is less than one
-  that has its events for itself. That one took about 890 bytes and takes about 830. An event
-  that is resolved once for a group costs its subscribers what it did.
-- An event of a hub that is resolved for a group may be dropped as soon as its answer is
-  made. The members of the group that waited for the answer kept it until each had sent it.
 
 ## [2.2.0]
 
